@@ -13,7 +13,7 @@ import MobileExplanation from "@/components/MobileExplanation";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { IconFilter } from "@tabler/icons-react";
+import { IconFilter, IconFilterOff } from "@tabler/icons-react";
 import { fmtMoney, fmtNum, fmtPrice, fmtQty, fmtTradePrice } from "@/lib/format";
 import { marketMeta, type Quote, type TradeOrder } from "@/lib/types";
 import MarketIcon from "@/components/MarketIcon";
@@ -442,7 +442,7 @@ export default function TradeOrdersPanel({
   const [searchOpen, setSearchOpen] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
   const [pageIndex, setPageIndex] = useState(0);
-  const pageSize = tab === "history" ? 5 : 9;
+  const pageSize = readOnly ? 10 : tab === "history" ? 5 : 9;
   const [importOpen, setImportOpen] = useState(false);
   const [importPhase, setImportPhase] = useState<"preview" | "submit" | "receipt" | null>(null);
   const importing = importPhase !== null;
@@ -1063,7 +1063,7 @@ export default function TradeOrdersPanel({
     const price = order.orderPrice === undefined
       ? (order.executionModel === "source_registered_history" ? null : order.price) : order.orderPrice;
     const filled = order.filledQty ?? (order.status === "filled" ? order.qty : null);
-    return <button className={styles.orderQueryRow} type="button" key={order.id} aria-label={`查看 ${order.name} 订单详情`}
+    return <button className={`${styles.orderQueryRow} ${styles.queryRow}`} type="button" key={order.id} aria-label={`查看 ${order.name} 订单详情`}
       onClick={event => { event.currentTarget.focus({ preventScroll: true }); setDetailOrder(order); }}>
       <span className={styles.orderQueryIdentity}>
         <span className="relative flex-none">
@@ -1433,9 +1433,7 @@ export default function TradeOrdersPanel({
           aria-label="重置筛选"
           className="ml-auto inline-flex h-8 w-8 flex-none items-center justify-center rounded-[9px] border border-edge bg-white text-muted transition-colors hover:border-edge-strong hover:text-ink dark:border-white/10 dark:bg-[#1c222d] dark:text-white/70 dark:hover:text-white"
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">
-            <path d="M3 6h18M8 6V4h8v2m-9 2 1 12h8l1-12" />
-          </svg>
+          <IconFilterOff size={16} stroke={1.8} aria-hidden="true" />
         </button>
       </div>}
 

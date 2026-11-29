@@ -18,7 +18,7 @@ const root=path.resolve(__dirname,'..');
  if(url==='/api/quotes')return Response.json({quotes:{}});
  if(url==='/api/rates'){window.rateReads++;const data={base:'USD',rates:window.fixtureRates,quoted:Object.keys(window.fixtureRates),updatedAt:null};if(window.rateMode==='hold')return new Promise(resolve=>window.releaseRates=()=>{window.releaseRates=null;resolve(Response.json(data));});if(window.rateMode==='failed')return Response.json({message:'汇率服务暂时不可用'},{status:503});return Response.json(data);}
  if(url.includes('/funds')){if(window.fundFailure)return Response.json({message:'资金暂时无法读取'},{status:503});const balances=Object.fromEntries(FUND_CURRENCIES.map(c=>[c,c==='USD'?50:0]));return Response.json({code:0,data:{balances,cardCash:{USD:0},summaries:Object.fromEntries(FUND_CURRENCIES.map(c=>[c,{openingAsset:0,cashNetFlow:0,stockNetFlow:0,otherNetFlow:0}])),transactions:[],pagination:{total:0}}});}
- if(url.startsWith('/api/v1/orders?')){const owner=new Headers(init.headers).get('X-Alcor-Expected-Account');if(owner!==window.owner)return Response.json({message:'账号已变化'},{status:403});return Response.json({code:0,data:{orders:[window.archiveOrder],coverage:{truncated:false}}});}
+ if(url.startsWith('/api/v1/orders?')){const owner=new Headers(init.headers).get('X-Alcor-Expected-Account');if(owner!==window.owner)return Response.json({message:'账号已变化'},{status:403});return Response.json({code:0,data:{orders:[window.archiveOrder,...(window.extraArchiveOrders??[])],coverage:{truncated:false}}});}
  if(url.startsWith('/api/personal-data-transfer/daily-results')){
   const params=new URL(url,location.origin).searchParams;
   const day={day:'2026-11-13',revision:1,state:'complete',pnl:'5',equity:'200',currency:'USD'};
@@ -27,9 +27,21 @@ const root=path.resolve(__dirname,'..');
     window.releaseDeniedFile=()=>resolve(Response.json({error:'此快照的权限已变更'},{status:409}));
   });
   if(params.has('day'))return Response.json({...day,cutoff:'2026-11-14T00:00:00Z',capturedAt:'2026-11-14T00:30:00Z',revisions:[1],positions,cashPostings:[],cashOpenings:[],fx:{},missing:[]});
-  return Response.json({items:params.has('month')?[day]:params.has('year')?[{year:2026,month:11,count:1}]:[{year:2026,count:1}],next:null});
+  if(params.get('kind')==='simulated')return Response.json({items:[],next:null});
+  if(params.has('folders'))return Response.json({items:params.has('year')?[{year:2026,month:11,count:1}]:[{year:2026,count:1}],next:null});
+  if(params.has('month'))return Response.json({items:[day],next:null});
+  return Response.json(params.has('before')?{items:[{...day,day:'2026-11-12',pnl:null,state:'partial'}],next:null}:{items:[day],next:day.day});
  }
- if(url.startsWith('/api/personal-data-transfer/records'))return Response.json({items:[],next:null});
+ if(url.startsWith('/api/personal-data-transfer/records')){
+  const params=new URL(url,location.origin).searchParams;
+  const position={id:'aapl',type:'position',at:'2026-11-13T16:00:00Z',data:{name:'Apple Position',code:'AAPL',market:'US',qty:'10',cost:'15.0068'}};
+  const deposit={id:'fixture-deposit',type:'cash',at:'2026-11-13T16:00:00Z',data:{kind:'external_deposit',amount:'25.00000001',currency:'USD'}};
+  const native={id:'fixture-native',type:'nativeCash',at:'2026-11-12T16:00:00Z',data:{revision:'2',event:{kind:'trade',cash:[{currency:'USD',balanceBefore:'25.00000001',balanceAfter:'0'},{currency:'HKD',brokerAccountId:'fixture-broker',balanceBefore:null,balanceAfter:'-12.3456789'}]}}};
+  if(params.has('id')){const row=[position,deposit,native].find(item=>item.id===params.get('id'));return row?Response.json({...row,links:[]}):Response.json({error:'没有这条记录'},{status:404});}
+  if(params.get('section')==='positions')return Response.json({items:params.has('groupBy')?[{market:'US',count:1}]:[position],next:null});
+  if(params.get('section')==='funds')return Response.json({items:[deposit,native],next:null});
+  return Response.json({items:[],next:null});
+ }
  if(url.includes('/portfolio-series'))return Response.json({closes:{'row-uuid':[{d:'2026-10-01',c:10},{d:'2026-10-02',c:20}]},orders:[],days:330,at:Date.now()});
  if(url.includes('/kline/full'))return Response.json({items:[]});
  if(url.includes('/watch-groups'))return Response.json({code:0,data:{groups:[]}});
@@ -107,10 +119,27 @@ const root=path.resolve(__dirname,'..');
   await page.setViewportSize({width:1280,height:900});
   await page.setViewportSize({width:390,height:680});
   await page.goto(base+'/?dailyfile');
+  const dailyQuery=page.getByRole('region',{name:'盈亏查询'});
+  await dailyQuery.getByRole('button',{name:/2026-11-13/}).waitFor();
+  assert.match(await dailyQuery.getByRole('button',{name:/2026-11-13/}).innerText(),/\+5\s+USD/);
+  assert.deepEqual(await page.evaluate(()=>window.investmentReads),['/api/personal-data-transfer/daily-results?kind=real'],'first paint loads the flat daily query only');
+  if(process.env.UI_CAPTURE_DIR)await dailyQuery.screenshot({path:path.join(process.env.UI_CAPTURE_DIR,'daily-query.png')});
+  await dailyQuery.getByRole('button',{name:'下一页'}).click();
+  await dailyQuery.getByRole('button',{name:/2026-11-12.*待补依据/}).waitFor();
+  await dailyQuery.getByRole('button',{name:'上一页'}).click();
+  await dailyQuery.getByRole('button',{name:/2026-11-13/}).click();
+  await page.getByRole('heading',{name:/2026-11-13/}).waitFor();
+  await page.getByRole('button',{name:'返回列表',exact:true}).click();
+  await dailyQuery.getByRole('button',{name:'账户类型'}).click();
+  await page.getByRole('option',{name:'模拟账户'}).click();
+  await dailyQuery.getByText('暂无已保存的日终快照').waitFor();
+  await dailyQuery.getByRole('button',{name:'账户类型'}).click();
+  await page.getByRole('option',{name:'真实账户'}).click();
+  await page.getByRole('button',{name:'文件目录',exact:true}).click();
   const yearFolder=page.getByRole('button',{name:/2026 年/});
   await yearFolder.waitFor();
   await page.waitForTimeout(400);
-  assert.deepEqual(await page.evaluate(()=>window.investmentReads),['/api/personal-data-transfer/daily-results?kind=real&folders=true'],'first paint requests only the displayed directory');
+  assert.equal(await page.evaluate(()=>window.investmentReads.filter(url=>url.includes('kind=real&folders=true')).length),1,'the directory loads when opened');
   await yearFolder.hover();
   await page.waitForFunction(()=>window.investmentReads.some(url=>url.includes('folders=true&year=2026')));
   await yearFolder.click();
@@ -193,11 +222,13 @@ const root=path.resolve(__dirname,'..');
   assert.equal(await fileReads(),2,'an account change revalidates the selected snapshot');
   await page.setViewportSize({width:390,height:900});
   await page.getByRole('button',{name:'成交与订单',exact:true}).click();
-  await page.getByRole('button',{name:'全部订单',exact:true}).click();
+  await page.getByRole('button',{name:'历史订单',exact:true}).click();
   const orderFilters=page.getByRole('button',{name:'订单筛选'});
   assert.equal(await orderFilters.getAttribute('aria-expanded'),'false');
   await orderFilters.click();
-  await page.getByRole('button',{name:'重置筛选'}).waitFor();
+  const resetFilter=page.getByRole('button',{name:'重置筛选'});
+  await resetFilter.waitFor();
+  assert(await resetFilter.locator('svg.tabler-icon-filter-off').isVisible());
   await orderFilters.click();
   assert.equal(await page.getByRole('button',{name:'重置筛选'}).count(),0);
   const orderSearch=page.getByRole('textbox',{name:'搜索证券名称或代码'});
@@ -268,6 +299,50 @@ const root=path.resolve(__dirname,'..');
   assert.equal(await page.getByText('正在加载订单…',{exact:true}).count(),0);
   await page.getByRole('button',{name:'刷新订单',exact:true}).click();
   await page.waitForFunction(()=>window.investmentReads.filter(url=>url.startsWith('/api/v1/orders?')&&!url.includes('recordId=')).length===3);
+  await orderSearch.fill('');
+  await orderSearch.press('Enter');
+  await page.evaluate(()=>{
+   window.extraArchiveOrders=Array.from({length:12},(_,i)=>({...window.archiveOrder,id:'extra-'+i,name:'示例订单 '+i,code:'TEST'+i}));
+   window.dispatchEvent(new Event('fire:orders-updated'));
+  });
+  await queryCard.getByText('第 1 / 2 页 · 共 13 笔').waitFor();
+  assert.equal(await queryCard.getByRole('button',{name:/查看.*订单详情/}).count(),10);
+  await archivedOrder.hover();
+  assert.equal(await archivedOrder.evaluate(el=>getComputedStyle(el,'::before').borderRadius),'9px');
+  assert.equal(await archivedOrder.evaluate(el=>getComputedStyle(el,'::before').opacity),'1');
+  if(process.env.UI_CAPTURE_DIR)await archivedOrder.screenshot({path:path.join(process.env.UI_CAPTURE_DIR,'order-query-hover.png')});
+  await queryCard.getByRole('button',{name:'下一页'}).click();
+  await queryCard.getByText('第 2 / 2 页 · 共 13 笔').waitFor();
+  assert.equal(await queryCard.getByRole('button',{name:/查看.*订单详情/}).count(),3);
+  await page.getByRole('button',{name:'持仓',exact:true}).click();
+  const positionQuery=page.getByRole('region',{name:'持仓查询'});
+  const positionRow=positionQuery.getByRole('button',{name:/Apple Position.*15.0068/});
+  await positionRow.waitFor();
+  await positionQuery.getByRole('button',{name:'持仓市场'}).click();
+  await page.getByRole('option',{name:'美股'}).click();
+  await page.waitForFunction(()=>window.investmentReads.some(url=>url.includes('section=positions&market=US')));
+  if(process.env.UI_CAPTURE_DIR)await positionQuery.screenshot({path:path.join(process.env.UI_CAPTURE_DIR,'position-query.png')});
+  await positionRow.click();
+  await page.getByText('单位成本',{exact:true}).last().waitFor();
+  await page.getByRole('button',{name:'记录 JSON',exact:true}).click();
+  assert((await page.getByLabel('JSON 文件内容').textContent()).includes('15.0068'));
+  await page.getByRole('button',{name:'返回列表',exact:true}).click();
+  assert(await positionRow.evaluate(el=>el===document.activeElement));
+  await page.getByRole('button',{name:'资金流水',exact:true}).click();
+  const fundsQuery=page.getByRole('region',{name:'流水查询'});
+  await fundsQuery.getByRole('button',{name:/入金.*25.00000001/}).waitFor();
+  await fundsQuery.getByRole('button',{name:/交易资金变动.*USD.*HKD/}).click();
+  const changes=page.getByRole('table',{name:'原币余额变动'});
+  await changes.getByRole('cell',{name:'-12.3456789'}).waitFor();
+  assert(await changes.getByRole('cell',{name:'0',exact:true}).isVisible());
+  assert(await changes.getByRole('cell',{name:'—',exact:true}).isVisible());
+  await page.getByRole('button',{name:'返回列表',exact:true}).click();
+  for(const width of [1280,320])for(const dark of [false,true]){
+   await page.setViewportSize({width,height:900});
+   await page.evaluate(d=>document.documentElement.classList.toggle('dark',d),dark);
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'fund query fits the viewport');
+   if(process.env.UI_CAPTURE_DIR)await fundsQuery.screenshot({path:path.join(process.env.UI_CAPTURE_DIR,`fund-query-${width}-${dark?'dark':'light'}.png`)});
+  }
   assert.equal(await page.evaluate(()=>window.writes),0,JSON.stringify(await page.evaluate(()=>window.writePaths)));
   await page.setViewportSize({width:1280,height:900});
   await page.goto(base+'/?directory');

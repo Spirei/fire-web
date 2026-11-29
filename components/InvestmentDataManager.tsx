@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import AppSelect from "@/components/AppSelect";
 import { Capsule } from "@/components/Capsule";
 import LedgerReconcilePanel from "@/components/LedgerReconcilePanel";
+import InvestmentRecordQuery, { InvestmentLedgerSummary, investmentRecordTitle, isVisualLedger, type DailyRow, type LedgerRow } from "@/components/InvestmentRecordQuery";
 import InvestmentSnapshotHoldings from "@/components/InvestmentSnapshotHoldings";
 import SnapshotPositionProfit from "@/components/SnapshotPositionProfit";
 import { copyText } from "@/lib/clipboard";
@@ -31,8 +32,6 @@ type Folder = typeof FOLDERS[number]["key"];
 type AccountKind = "real" | "simulated";
 type DailyPath = { year?: number; month?: number };
 type Data = Record<string, unknown>;
-type LedgerRow = { type: string; id: string; at: string; data: Data };
-type DailyRow = { day: string; revision: number; state: string; pnl: string | null; currency: string };
 type PeriodFolder = { year: number; month?: number; count: number };
 type MarketFolder = { market: string; count: number };
 type Row = LedgerRow | DailyRow | PeriodFolder | MarketFolder;
@@ -45,19 +44,25 @@ const FIRST_PAGE = { index: 0, starts: [null] as Cursor[] };
 const MARKET_NAMES = new Map([...MARKET_BADGE_ITEMS.map(({ key, name }) => [key, name] as const),
   ["CN", "A 股"], ["ASSET", "其他资产"], ["brokers", "券商"]]);
 const marketName = (market: string) => MARKET_NAMES.get(market) ?? market;
+const QUERY_LABELS = { daily: "盈亏查询", positions: "持仓查询", trades: "订单查询", funds: "流水查询" };
+type QueryFolder = keyof typeof QUERY_LABELS;
 
-function directoryPath(folder: Folder, kind: AccountKind, { year, month }: DailyPath, cursor: Cursor, market?: string) {
+function isQueryFolder(folder: Folder): folder is QueryFolder {
+  return Object.hasOwn(QUERY_LABELS, folder);
+}
+
+function directoryPath(folder: Folder, kind: AccountKind, { year, month }: DailyPath, cursor: Cursor, market?: string, query = false) {
   if (folder === "archive" || folder === "reconcile") return null;
   const daily = folder === "daily";
   const params = new URLSearchParams(daily ? { kind } : { section: folder });
   if (daily) {
-    if (month === undefined) params.set("folders", "true");
+    if (!query && month === undefined) params.set("folders", "true");
     if (year !== undefined) params.set("year", String(year));
     if (month !== undefined) params.set("month", String(month));
   }
   if (folder === "positions") {
-    if (market === undefined) params.set("groupBy", "market");
-    else params.set("market", market);
+    if (market !== undefined) params.set("market", market);
+    else if (!query) params.set("groupBy", "market");
   }
   if (typeof cursor === "string") params.set("before", cursor);
   if (Array.isArray(cursor)) {
@@ -419,12 +424,14 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
   const foreground = useWorkspaceForeground();
   const [folder, setFolder] = useState<Folder>(resumeBackup ? "archive" : "daily");
   const [kind, setKind] = useState<AccountKind>("real");
-  const [tradeView, setTradeView] = useState<"query" | "files">("query");
-  const showOrderQuery = folder === "trades" && tradeView === "query";
+  const [fileDirectories, setFileDirectories] = useState<Partial<Record<QueryFolder, boolean>>>({});
+  const showOrderQuery = folder === "trades" && !fileDirectories.trades;
+  const queryFolder = isQueryFolder(folder) && folder !== "trades" && !fileDirectories[folder] ? folder : null;
   const [ordersOpened, setOrdersOpened] = useState(false);
   const [dailyPaths, setDailyPaths] = useState<Record<AccountKind, DailyPath>>({ real: {}, simulated: {} });
   const { year, month } = dailyPaths[kind];
   const [positionMarket, setPositionMarket] = useState<string>();
+  const [queryMarket, setQueryMarket] = useState<string>();
   const [pagination, setPagination] = useState(FIRST_PAGE);
   const resetPage = useCallback(() => setPagination(FIRST_PAGE), []);
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -449,17 +456,25 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
   const fileCache = useRef(new Map<string, FileDetail>());
   const selectedPath = selection ? detailPath(selection, kind) : null;
   const previewScope = useMemo(() => ({}), [ownerId, sessionCsrf]);
-  const path = showOrderQuery ? null : directoryPath(folder, kind, { year, month }, pagination.starts[pagination.index] ?? null, positionMarket);
+  const listPath = (cursor: Cursor) => showOrderQuery ? null : queryFolder ? directoryPath(queryFolder, kind, {}, cursor, queryMarket, true)
+    : directoryPath(folder, kind, { year, month }, cursor, positionMarket);
+  const path = listPath(pagination.starts[pagination.index] ?? null);
   const readDirectory = useCallback(async (key: string, signal: AbortSignal): Promise<DirectoryPage> => {
     const response = await ownRequest(ownerId, key, signal, sessionCsrf);
     return response.json();
   }, [ownerId, sessionCsrf]);
   const listForeground = foreground && !selection;
-  const { page, accessBlocked, error: listError, recheck, preload } = useInvestmentDirectoryPages({
+  const { page, accessBlocked: listBlocked, error: listError, recheck, preload } = useInvestmentDirectoryPages({
     path, foreground: listForeground, read: readDirectory, resetPage,
   });
+  const { page: markets, accessBlocked: marketsBlocked, error: marketsError, recheck: recheckMarkets } = useInvestmentDirectoryPages({
+    path: queryFolder === "positions" ? directoryPath("positions", kind, {}, null) : null,
+    foreground: listForeground, read: readDirectory, resetPage,
+  });
+  const accessBlocked = listBlocked || (queryFolder === "positions" && marketsBlocked);
+  const availableMarkets = markets?.items.filter((row): row is MarketFolder => "market" in row) ?? [];
   const next = page?.next;
-  const nextPath = next ? directoryPath(folder, kind, { year, month }, next, positionMarket) : null;
+  const nextPath = next ? listPath(next) : null;
   const loading = !page && !listError;
   const showPagination = pagination.index > 0 || pagination.starts.length > 1 || !!next;
   const showFile = workspaceActive && !accessBlocked && !!selection;
@@ -568,9 +583,15 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
   function resetList(nextFolder: Folder) {
     openedBy.current = null;
     setFolder(nextFolder);
-    if (nextFolder === "trades" && tradeView === "query") setOrdersOpened(true);
+    if (nextFolder === "trades" && !fileDirectories.trades) setOrdersOpened(true);
     resetPage();
     closeFile();
+  }
+  function switchDirectory(key: QueryFolder, files: boolean) {
+    if (!!fileDirectories[key] === files) return;
+    setFileDirectories(current => ({ ...current, [key]: files }));
+    if (key === "trades" && !files) setOrdersOpened(true);
+    resetPage();
   }
   function openMarket(market?: string) {
     setPositionMarket(market);
@@ -646,14 +667,35 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
   const profitPosition = snapshot?.positions.find(position => position.recordId === profitRecord);
   const dailyVersions = snapshot?.revisions ?? [];
   const original = detail && "type" in detail ? detail.file : undefined;
-  const fileTitle = original?.name ?? (selection && ("day" in selection ? dailyFilename(selection.day)
-    : selection.filename ?? (detail ? `${status(selection.type)}.json` : status(selection.type))));
+  const visualRecord = detail && "type" in detail && isVisualLedger(detail.type) ? detail : null;
+  const fileTitle = original?.name ?? (selection && ("day" in selection ? (queryFolder === "daily" ? selection.day : dailyFilename(selection.day))
+    : selection.filename ?? (visualRecord ? investmentRecordTitle(visualRecord.type, visualRecord.data, display)
+      : detail ? `${status(selection.type)}.json` : status(selection.type))));
   const dailyFolder = folder === "daily" && month === undefined;
   const dailyFiles = folder === "daily" && month !== undefined;
   const marketFolders = folder === "positions" && positionMarket === undefined;
   const folderTitle = FOLDERS.find(({ key }) => key === folder)?.title;
   const currentVersion = dailySelection?.revision ?? (detail && "type" in detail ? detail.version?.revision : undefined);
   const empty = folder === "daily" ? "暂无已保存的日终快照" : "暂无记录";
+  const refreshQuery = () => {
+    recheck();
+    if (queryFolder === "positions") recheckMarkets();
+  };
+  const pageNav = showPagination && <nav className={styles.pageNav} aria-label={queryFolder ? "查询结果分页" : "文件列表分页"}>
+    <Capsule size="sm" variant="ghost" aria-label="上一页" disabled={pagination.index === 0}
+      onClick={() => setPagination(state => ({ ...state, index: state.index - 1 }))}><IconChevronLeft size={17} aria-hidden="true" /></Capsule>
+    <span aria-current="page" aria-live="polite">第 {pagination.index + 1} 页</span>
+    <Capsule size="sm" variant="ghost" aria-label="下一页" disabled={!next}
+      onPointerEnter={event => { if (event.pointerType === "mouse") queuePreload(nextPath); }} onPointerLeave={cancelPreload}
+      onFocus={() => queuePreload(nextPath)} onBlur={cancelPreload} onClick={nextPage}><IconChevronRight size={17} aria-hidden="true" /></Capsule>
+  </nav>;
+  const accountSelect = <AppSelect ariaLabel="账户类型" value={kind} options={[{ value: "real", label: "真实账户" }, { value: "simulated", label: "模拟账户" }]}
+    onChange={(value) => {
+      if ((value === "real" || value === "simulated") && value !== kind) {
+        setKind(value);
+        resetList("daily");
+      }
+    }} />;
 
   return <div className={styles.workspace}>
     <div className={styles.layout}>
@@ -668,13 +710,13 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
         <Capsule size="sm" variant="ghost" aria-label="刷新账本核准" title="刷新账本核准" onClick={() => setReconcileToken((v) => v + 1)}>
           <IconRefresh size={16} aria-hidden="true" />
         </Capsule>
-      ) : folder !== "archive" && !showOrderQuery && <Capsule size="sm" variant="ghost" aria-label="重新读取列表" title="重新读取列表" disabled={loading} onClick={recheck}>
+      ) : folder !== "archive" && !showOrderQuery && !queryFolder && <Capsule size="sm" variant="ghost" aria-label="重新读取列表" title="重新读取列表" disabled={loading} onClick={recheck}>
         <IconRefresh size={16} aria-hidden="true" />
       </Capsule>}
     </div>
-    {folder === "trades" && !showFile && <nav className={`${styles.previewNav} ${styles.tradeViewNav}`} aria-label="成交与订单视图">
-      <button type="button" aria-pressed={showOrderQuery} onClick={() => { setOrdersOpened(true); setTradeView("query"); }}>订单查询</button>
-      <button type="button" aria-pressed={!showOrderQuery} onClick={() => setTradeView("files")}>文件目录</button>
+    {isQueryFolder(folder) && !showFile && <nav className={`${styles.previewNav} ${styles.tradeViewNav}`} aria-label={`${folderTitle}视图`}>
+      <button type="button" aria-pressed={!fileDirectories[folder]} onClick={() => switchDirectory(folder, false)}>{QUERY_LABELS[folder]}</button>
+      <button type="button" aria-pressed={!!fileDirectories[folder]} onClick={() => switchDirectory(folder, true)}>文件目录</button>
     </nav>}
     {ordersOpened && <ArchivedOrderQuery ownerId={ownerId} active={showOrderQuery && workspaceActive} />}
     {showOrderQuery ? null : folder === "reconcile" ? <LedgerReconcilePanel ownerId={ownerId} refreshToken={reconcileToken} /> : folder === "archive" ? <div className={styles.archive}>
@@ -696,6 +738,22 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
       {preview && <div className={styles.archivePreview}><strong>{preview.name}</strong><Values data={{ "导出时间": preview.timestamp,
         "文件校验": preview.digestChecked ? "SHA-256 已核对" : "当前连接可核对清单，SHA-256 待验证", ...Object.fromEntries(preview.counts) }} /></div>}
       {archiveActions}
+    </div> : queryFolder ? <div hidden={showFile}>
+      <InvestmentRecordQuery folder={queryFolder} label={QUERY_LABELS[queryFolder]} loading={loading} display={display} onRefresh={refreshQuery}
+        controls={queryFolder === "daily" ? accountSelect : queryFolder === "positions" && availableMarkets.length > 0 ?
+          <AppSelect ariaLabel="持仓市场" value={queryMarket ?? ""} options={[{ value: "", label: "全部市场" },
+            ...availableMarkets.map(row => ({ value: row.market, label: marketName(row.market) }))]}
+            onChange={value => { setQueryMarket(value || undefined); resetPage(); }} /> : undefined}
+        rows={accessBlocked ? [] : page?.items.filter((row): row is DailyRow | LedgerRow => "day" in row || "data" in row) ?? []}
+        footer={accessBlocked ? undefined : pageNav}
+        state={listError || marketsBlocked ? <ReadError message={listError ?? marketsError ?? "读取失败，请重试"} onRetry={refreshQuery} />
+          : loading ? <p className={styles.notice} role="status">正在读取记录…</p>
+            : !page?.items.length ? <p className={styles.empty}>{empty}</p> : null}
+        onOpen={(row, trigger) => {
+          openedBy.current = trigger;
+          setPrevious([]);
+          readFile("day" in row ? { day: row.day, revision: row.revision } : { type: row.type, id: row.id }, "file");
+        }} />
     </div> : <div hidden={showFile}>
       {folder === "daily" && <div className={styles.toolbar}>
         <nav aria-label="每日盈亏目录" className={styles.breadcrumb}>
@@ -705,13 +763,7 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
           </>}
           {month !== undefined && <><IconChevronRight size={13} aria-hidden="true" /><span aria-current="page">{month} 月</span></>}
         </nav>
-        <AppSelect ariaLabel="账户类型" value={kind} options={[{ value: "real", label: "真实账户" }, { value: "simulated", label: "模拟账户" }]}
-          onChange={(value) => {
-            if ((value === "real" || value === "simulated") && value !== kind) {
-              setKind(value);
-              resetList("daily");
-            }
-          }} />
+        {accountSelect}
       </div>}
       {folder === "positions" && <nav className={styles.marketPath} aria-label="持仓市场目录">
         {marketFolders ? <span aria-current="page">全部市场</span> : <>
@@ -754,14 +806,7 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
         {listError ? <ReadError message={listError} onRetry={recheck} /> : loading ? (
           <div className={styles.placeholder} role="status" aria-label="正在读取文件列表"><i /><i /><i /></div>
         ) : !page?.items.length ? <p className={styles.empty}><IconFolder size={22} stroke={1.5} aria-hidden="true" />{empty}</p> : null}
-        {showPagination && <nav className={styles.pageNav} aria-label="文件列表分页">
-          <Capsule size="sm" variant="ghost" aria-label="上一页" disabled={pagination.index === 0}
-            onClick={() => setPagination(state => ({ ...state, index: state.index - 1 }))}><IconChevronLeft size={17} aria-hidden="true" /></Capsule>
-          <span aria-current="page" aria-live="polite">第 {pagination.index + 1} 页</span>
-          <Capsule size="sm" variant="ghost" aria-label="下一页" disabled={!next}
-            onPointerEnter={event => { if (event.pointerType === "mouse") queuePreload(nextPath); }} onPointerLeave={cancelPreload}
-            onFocus={() => queuePreload(nextPath)} onBlur={cancelPreload} onClick={nextPage}><IconChevronRight size={17} aria-hidden="true" /></Capsule>
-        </nav>}
+        {pageNav}
       </div>
     </div>}
     <section id="investment-file-preview" aria-label="文件预览" hidden={!showFile} className={styles.filePreview}>
@@ -781,8 +826,8 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
       <div ref={previewContent} className={dailySelection ? styles.snapshotContent : undefined}>
         {(dailySelection || detail) && <div className={styles.previewToolbar}>
           <nav className={styles.previewNav} aria-label="文件视图">
-            <button type="button" aria-pressed={view === "file"} onClick={() => showView("file")}>{dailySelection ? "持仓视图" : original ? "原始文件" : "文件内容"}</button>
-            {(dailySelection || original) && <button type="button" aria-pressed={view === "json"} onClick={() => showView("json")}>{dailySelection ? "原始 JSON" : "记录 JSON"}</button>}
+            <button type="button" aria-pressed={view === "file"} onClick={() => showView("file")}>{dailySelection ? "持仓视图" : original ? "原始文件" : visualRecord ? "记录详情" : "文件内容"}</button>
+            {(dailySelection || original || visualRecord) && <button type="button" aria-pressed={view === "json"} onClick={() => showView("json")}>{dailySelection ? "原始 JSON" : "记录 JSON"}</button>}
             <button type="button" aria-pressed={view === "sources"} onClick={() => showView("sources")}>数据依据</button>
           </nav>
           {dailySelection && dailyVersions.length > 1 && <AppSelect ariaLabel="日终快照版本"
@@ -799,7 +844,8 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
               positions={snapshot.positions} calendar={snapshot.calendar}
               onOpen={(id, revision) => choose({ type: "position", id, revision })}
               onProfit={openProfit} />}
-            {(view === "json" || view === "file" && !original && !snapshot) && <JsonPreview key={"day" in detail ? `${detail.day}:${detail.revision}` : `${detail.id}:${detail.version?.revision ?? "current"}`} source={activeFile.source} format />}
+            {view === "file" && visualRecord && <InvestmentLedgerSummary type={visualRecord.type} data={visualRecord.data} display={display} />}
+            {(view === "json" || view === "file" && !original && !snapshot && !visualRecord) && <JsonPreview key={"day" in detail ? `${detail.day}:${detail.revision}` : `${detail.id}:${detail.version?.revision ?? "current"}`} source={activeFile.source} format />}
             {view === "file" && original && "type" in detail && <OriginalPreview key={detail.id} ownerId={ownerId} detail={detail} file={original} />}
             {view === "sources" && ("day" in detail ? <DailyEvidence result={detail} choose={choose} /> : <Values data={{ "记录编号": detail.id, ...detail.data }} />)}
             {!("day" in detail) && detail.links.length > 0 && <Evidence title="关联记录">{detail.links.map((link, index) => <button type="button" className={styles.link}

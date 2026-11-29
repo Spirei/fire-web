@@ -8488,7 +8488,7 @@ const V0_1_91_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_92_ENTRY: VersionEntry = {
   ...V0_1_91_ENTRY,
   version: "v0.1.92", date: "2026-11-28", summary: "保留部分卖出后的持仓成本",
   software: V0_1_91_ENTRY.software.map(item => ({ ...item, version: "v0.1.92" })),
@@ -8518,10 +8518,21 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_92_ENTRY,
+  version: "v0.1.93", date: "2026-11-29", summary: "数据管理可直接查询盈亏、持仓和资金流水",
+  software: V0_1_92_ENTRY.software.map(item => ({ ...item, version: "v0.1.93" })),
+  changes: [
+    { kind: "feature", title: "盈亏、持仓和资金流水查询", desc: "数据管理默认显示每日盈亏、持仓和资金流水的结构化列表。可查看日终快照、按市场筛选持仓、核对原币金额与余额变动，并通过文件目录打开原件。" },
+    { kind: "fix", title: "优化数据管理订单查询", desc: "当日和历史订单每页显示 10 笔，改善行悬停反馈，使用带斜线的漏斗表示重置筛选。" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_92_ENTRY,
   V0_1_91_ENTRY,
   V0_1_90_ENTRY,
   V0_1_89_ENTRY,

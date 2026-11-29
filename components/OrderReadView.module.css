@@ -10,6 +10,7 @@
   --order-toolbar-fill: #f5f7fa;
   --order-toolbar-edge: #dfe6ee;
   --order-toolbar-hover: #eaf1f7;
+  --order-row-hover: #f2f6f9;
   color: var(--order-ink);
 }
 :global(.dark) .archivedOrders, :global(.dark) .compactOrders, :global(.dark) .orderModal {
@@ -24,6 +25,7 @@
   --order-toolbar-fill: #263440;
   --order-toolbar-edge: #384854;
   --order-toolbar-hover: #314350;
+  --order-row-hover: #25333f;
 }
 .archivedOrders {
   border-radius: 18px;
@@ -158,9 +160,26 @@ html:root .archivedOrders .orderTabs button[aria-pressed="true"] { color: var(--
 .orderQueryColumns { padding-block: 9px; color: var(--order-muted); font-size: 10px; }
 .orderQueryColumns span { white-space: nowrap; }
 .orderQueryColumns span:first-child { text-align: start; }
-.orderQueryRow { width: 100%; min-height: 56px; padding-block: 10px; border-top: 1px solid var(--order-line); font-size: 11px; font-variant-numeric: tabular-nums; }
-.orderQueryRow:focus-visible { background: var(--order-control); }
-@media (hover: hover) { .orderQueryRow:hover { background: var(--order-control); } }
+.orderQueryRow { width: 100%; min-height: 56px; padding-block: 10px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.queryRow {
+  position: relative;
+  isolation: isolate;
+  cursor: pointer;
+  border-top: 1px solid var(--order-line);
+}
+.queryRow::before {
+  content: "";
+  position: absolute;
+  inset: 3px -6px 2px;
+  z-index: -1;
+  border-radius: 9px;
+  background: var(--order-row-hover);
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.queryRow:focus-visible::before { opacity: 1; }
+@media (hover: hover) { .queryRow:hover::before { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .queryRow::before { transition: none; } }
 .orderQueryRow > :is(span, time) { min-width: 0; overflow-wrap: anywhere; }
 .orderQueryRow time small span { display: inline-block; white-space: nowrap; }
 .orderQueryRow small { display: block; margin-top: 2px; color: var(--order-muted); font-size: 10px; }
@@ -174,6 +193,69 @@ html:root .archivedOrders .orderTabs button[aria-pressed="true"] { color: var(--
   font-weight: 550;
 }
 .orderQueryIcon { display: grid; width: 24px; height: 24px; place-items: center; border-radius: 50%; background: var(--order-control); color: var(--order-muted); }
+.recordQuery { container-type: inline-size; }
+.recordQueryToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px clamp(10px, 3vw, 18px) 8px;
+}
+.recordQueryToolbar > :last-child { margin-inline-start: auto; }
+.recordQueryList { padding-inline: clamp(10px, 3vw, 18px); }
+.recordQueryList[data-folder="daily"] { --record-columns: minmax(0, 1.05fr) repeat(2, minmax(0, 1fr)) minmax(0, .8fr); }
+.recordQueryList[data-folder="positions"] { --record-columns: minmax(0, 1.5fr) minmax(0, .55fr) minmax(0, .72fr) minmax(0, 1fr); }
+.recordQueryList[data-folder="funds"] { --record-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, .9fr); }
+.recordQueryColumns, .recordQueryRow {
+  display: grid;
+  grid-template-columns: var(--record-columns) 14px;
+  align-items: center;
+  gap: clamp(4px, 1.4vw, 14px);
+  text-align: end;
+}
+.recordQueryColumns { padding-block: 9px; color: var(--order-muted); font-size: 11px; }
+.recordQueryColumns > :first-child, .recordQueryRow > :first-child { text-align: start; }
+.recordQueryRow {
+  width: 100%;
+  min-height: 52px;
+  padding-block: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.recordQueryRow > * { min-width: 0; overflow-wrap: anywhere; }
+.recordQueryRow .orderQueryIdentity { align-items: center; }
+.recordQueryRow svg { flex: none; color: var(--order-muted); }
+.recordQueryRow small, .ledgerSummary small { display: block; color: var(--order-muted); font-size: 10px; }
+.ledgerSummary { padding: 4px 14px 12px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.ledgerSummary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 8px 16px; padding-block: 9px; }
+.ledgerSummary dl > div { min-width: 0; overflow-wrap: anywhere; }
+.ledgerSummary dt { color: var(--order-muted); font-size: 11px; }
+.ledgerSummary dd { margin-block-start: 3px; }
+.ledgerSummary table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: end; overflow-wrap: anywhere; }
+.ledgerSummary :is(th, td) { border-top: 1px solid var(--order-line); padding: 8px 3px; font-weight: inherit; }
+.ledgerSummary thead { color: var(--order-muted); font-size: 11px; }
+.ledgerSummary tr > :first-child { text-align: start; }
+@container (max-width: 420px) {
+  .recordQueryColumns, .recordQueryRow { grid-template-columns: var(--record-columns); }
+  .recordQueryColumns > :last-child, .recordQueryRow > svg:last-child { display: none; }
+  .recordQueryList[data-folder="daily"] .orderQueryIdentity > svg { display: none; }
+  .recordQueryColumns, .recordQueryRow { font-size: 11px; }
+}
+@container (max-width: 300px) {
+  .recordQueryList[data-folder="daily"] { --record-columns: minmax(0, 1.15fr) repeat(2, minmax(0, 1fr)); }
+  .recordQueryList[data-folder="positions"] { --record-columns: minmax(0, 1.5fr) minmax(0, .65fr) minmax(0, .95fr); }
+  .recordQueryList[data-folder="funds"] { --record-columns: repeat(2, minmax(0, 1fr)); }
+  .recordQueryList .recordQueryColumns > :nth-last-child(2) { display: none; }
+  .recordQueryRow { row-gap: 2px; }
+  .recordQueryRow > :nth-last-child(2) {
+    grid-column: 1;
+    text-align: start;
+    color: var(--order-muted);
+    font-size: 10px;
+  }
+  .recordQueryList[data-folder="funds"] .recordQueryRow > time { padding-inline-start: 24px; }
+  .recordQueryList[data-folder="positions"] .recordQueryRow > :nth-last-child(2) { padding-inline-start: 29px; }
+}
 .orderDetailIdentity, .orderDetailCard, .orderDetailHistory, .orderDetailFees { border-radius: 16px; background: var(--order-control); padding: 12px 13px; }
 .orderDetailIdentity { display: flex; align-items: center; gap: 8px; }
 .orderDetailName { display: block; overflow-wrap: anywhere; font-weight: 650; }
