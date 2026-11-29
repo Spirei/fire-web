@@ -24,7 +24,7 @@ from .legacy_flat_orders import FlatOrders, TransactionDB, order_identity, packe
 from .legacy_order_workbooks import MAX_BYTES, read_sheet
 from .notification_security import principal
 from .profile_http import bounded_body
-from .security import lock_mutation_identity
+from .security import lock_mutation_identity, lock_read_identity
 from .trading import MARKET_CURRENCY, Trading
 
 MARKETS = {
@@ -160,6 +160,31 @@ def verified_longbridge_archive(raw):
     except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
         raise HTTPException(422, "仅可保存已经分笔核对的长桥成交文件") from exc
     return rows
+
+
+LONG_BRIDGE_ARCHIVE = "longbridge-verified.xlsx"
+REVIEWED_INCOME_ARCHIVE = "broker-income-v1.json"
+REVIEWED_INCOME_LIMIT = 2 * 1024 * 1024
+
+
+def reviewed_income_archive(raw, expected_owner):
+    try:
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+        positions = value["positions"]
+        if (type(value["schema"]) is not int or value["schema"] != 1
+                or value["owner"] != expected_owner
+                or not isinstance(positions, list) or not 1 <= len(positions) <= 100):
+            raise ValueError()
+        identities = set()
+        for position in positions:
+            market, symbol, events = position["market"], position["code"], position["events"]
+            if (market not in {"CN", "HK", "US"} or not isinstance(symbol, str) or not 1 <= len(symbol) <= 64
+                    or not isinstance(events, list) or not 1 <= len(events) <= 5000
+                    or any(not isinstance(event, dict) for event in events) or (market, symbol) in identities):
+                raise ValueError()
+            identities.add((market, symbol))
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise HTTPException(422, "已核对历史流水格式无效") from exc
 
 
 def economic_signature(order):
@@ -737,7 +762,7 @@ def mount_order_import(app, db):
                 await conn.execute(
                     """INSERT INTO legacy_order_import_sources(owner_id,id,filename,sha256,raw,rows,principal,origin_instance)
                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(owner_id,id) DO NOTHING""",
-                    (who.id, identifier, "longbridge-verified.xlsx", digest, raw, Jsonb(rows), principal(who), instance),
+                    (who.id, identifier, LONG_BRIDGE_ARCHIVE, digest, raw, Jsonb(rows), principal(who), instance),
                 )
             saved = await (await conn.execute(
                 """SELECT raw,sha256,origin_instance,created_at,jsonb_array_length(rows) AS count
@@ -752,6 +777,72 @@ def mount_order_import(app, db):
                                  "orderCount": saved["count"], "savedAt": saved["created_at"].isoformat()},
                                 headers={"Cache-Control": "no-store, private"})
 
+    async def latest_archive(conn, owner, filename):
+        return await (await conn.execute(
+            """SELECT id,raw,sha256 FROM legacy_order_import_sources
+               WHERE owner_id=%s AND origin_instance=%s AND filename=%s
+               ORDER BY created_at DESC,id DESC LIMIT 1""", (owner, db.settings.instance_id, filename),
+        )).fetchone()
+
+    def archive_bytes(row, *, owner, kind):
+        raw = bytes(row["raw"])
+        digest = row["sha256"]
+        identity = uuid5(NAMESPACE_URL, f"fire:{kind}:{db.settings.instance_id}:{owner}:{digest}")
+        if row["id"] != identity or hashlib.sha256(raw).hexdigest() != digest:
+            raise HTTPException(409, "保存记录完整性核对失败")
+        return raw
+
+    @app.get("/api/trading/history/import/longbridge-archive-current")
+    @app.get("/api/trading/history/import/reviewed-income-archive-current")
+    async def current_archive(request: Request):
+        who = await order_identity(request, db)
+        income = request.url.path.endswith("/reviewed-income-archive-current")
+        filename = REVIEWED_INCOME_ARCHIVE if income else LONG_BRIDGE_ARCHIVE
+        headers = {"Cache-Control": "no-store, private"}
+        async with db.connection() as conn, conn.transaction():
+            await lock_read_identity(conn, who)
+            row = await latest_archive(conn, who.id, filename)
+            if not row:
+                return Response(status_code=204, headers=headers)
+            headers["X-Content-SHA256"] = row["sha256"]
+            kind = "reviewed-income-archive" if income else "longbridge-archive"
+            return Response(archive_bytes(row, owner=who.id, kind=kind), headers=headers, media_type="application/json" if income else
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+    @app.put("/api/trading/history/import/reviewed-income-archive/{digest}")
+    async def save_reviewed_income(request: Request, digest: str):
+        who = await order_identity(request, db, write=True)
+        base = request.headers.get("X-Fire-Archive-Base", "")
+        if not re.fullmatch(r"[a-f0-9]{64}", digest) or not re.fullmatch(r"none|[a-f0-9]{64}", base):
+            raise HTTPException(400, "文件版本无效")
+        if not await app.state.rate_limit(db, "reviewed-income-archive:" + who.id, 10, window_seconds=60):
+            raise HTTPException(429, "保存过于频繁，请稍后重试")
+        raw = await bounded_body(request, REVIEWED_INCOME_LIMIT)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise HTTPException(422, "上传文件完整性校验失败")
+        origin = db.settings.public_origin.rstrip("/")
+        owner_digest = hashlib.sha256(f"{origin}|{who.id}".encode()).hexdigest()
+        await asyncio.to_thread(reviewed_income_archive, raw, owner_digest)
+        instance = db.settings.instance_id
+        identifier = uuid5(NAMESPACE_URL, f"fire:reviewed-income-archive:{instance}:{who.id}:{digest}")
+        async with db.connection() as conn, conn.transaction():
+            await lock_mutation_identity(conn, who, require_admin=False)
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("reviewed-income-archive:" + who.id,))
+            previous = await latest_archive(conn, who.id, REVIEWED_INCOME_ARCHIVE)
+            if previous and previous["sha256"] == digest:
+                archive_bytes(previous, owner=who.id, kind="reviewed-income-archive")
+            else:
+                if base != (previous["sha256"] if previous else "none"):
+                    raise HTTPException(409, "历史流水已有更新，请重新核对")
+                inserted = await (await conn.execute(
+                    """INSERT INTO legacy_order_import_sources(owner_id,id,filename,sha256,raw,rows,principal,origin_instance)
+                       VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(owner_id,id) DO NOTHING RETURNING id""",
+                    (who.id, identifier, REVIEWED_INCOME_ARCHIVE, digest, raw, Jsonb([]), principal(who), instance),
+                )).fetchone()
+                if not inserted:
+                    raise HTTPException(409, "该历史版本已被后续版本取代")
+            return JSONResponse({"saved": True, "sha256": digest}, headers={"Cache-Control": "no-store, private"})
+
     @app.get("/api/trading/history/import/sources/{source_id}/original")
     async def original(request: Request, source_id: UUID):
         who = await order_identity(request, db)
@@ -759,8 +850,8 @@ def mount_order_import(app, db):
             await Trading(db).lock(conn, who)
             row = await (
                 await conn.execute(
-                    "SELECT raw,sha256 FROM legacy_order_import_sources WHERE owner_id=%s AND id=%s",
-                    (who.id, source_id),
+                    "SELECT raw,sha256 FROM legacy_order_import_sources WHERE owner_id=%s AND id=%s AND filename<>%s",
+                    (who.id, source_id, REVIEWED_INCOME_ARCHIVE),
                 )
             ).fetchone()
             if not row:

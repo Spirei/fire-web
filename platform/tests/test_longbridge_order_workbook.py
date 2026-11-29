@@ -1,6 +1,7 @@
 from decimal import Decimal
 import asyncio
 import hashlib
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,6 +59,81 @@ async def test_archive_persists_once_without_posting_any_trade(client, admin, db
     assert receipt["saved"] and receipt["sha256"] == digest and receipt["orderCount"] == (433 if fixture else 1)
     original = await client.get("/api/trading/history/import/sources/"+receipt["sourceId"]+"/original", headers=headers)
     assert original.status_code == 200 and original.content == raw
+    current = await client.get("/api/trading/history/import/longbridge-archive-current", headers=read_only)
+    assert current.status_code == 200 and current.content == raw
+    assert current.headers["x-content-sha256"] == digest
+    async with db.connection() as conn:
+        for table in ("trade_ledger", "legacy_order_import_links", "cash_ledger_entries"):
+            row = await (await conn.execute("SELECT count(*) n FROM " + table + " WHERE owner_id=%s", (admin,))).fetchone()
+            assert row["n"] == 0
+
+
+async def test_reviewed_income_is_owner_private_and_rejects_a_stale_update(client, admin, db, settings):
+    from alcor_api.cli import create_user
+
+    other = await create_user(settings, "ArchiveOther", "Synthetic9Pass", email="archive-other@example.invalid")
+    writer = await native_headers(db, admin)
+    reader = await native_headers(db, admin, scope="portfolio.read orders.read")
+    outsider = await native_headers(db, other, scope="portfolio.read orders.read")
+    prefix = "/api/trading/history/import/reviewed-income-archive"
+
+    owner_digest = hashlib.sha256(f"{settings.public_origin}|{admin}".encode()).hexdigest()
+
+    async def save(symbol, headers, base="none", owner=owner_digest):
+        raw = json.dumps({"schema": 1, "owner": owner, "positions": [
+            {"market": "HK", "code": symbol, "events": [{"id": "fixture"}]},
+        ]}).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        result = await client.put(prefix + "/" + digest, content=raw,
+                                  headers={**headers, "X-Fire-Archive-Base": base})
+        return result, raw, digest
+
+    assert (await client.get(prefix + "-current", headers=reader)).status_code == 204
+    forbidden, _, _ = await save("00111", reader)
+    assert forbidden.status_code in (401, 403)
+    malformed, _, _ = await save("00111", writer, owner="a" * 64)
+    assert malformed.status_code == 422
+    first, first_bytes, first_hash = await save("00111", writer)
+    assert first.status_code == 200, first.text
+    assert first.json() == {"saved": True, "sha256": first_hash}
+    repeat, _, _ = await save("00111", writer)
+    assert repeat.status_code == 200
+    assert (await client.get(prefix + "-current", headers=outsider)).status_code == 204
+    latest = await client.get(prefix + "-current", headers=reader)
+    assert latest.content == first_bytes and latest.headers["x-content-sha256"] == first_hash
+
+    one, two = await asyncio.gather(save("00222", writer, first_hash), save("00333", writer, first_hash))
+    assert sorted((one[0].status_code, two[0].status_code)) == [200, 409]
+    _, expected, next_hash = one if one[0].status_code == 200 else two
+    latest = await client.get(prefix + "-current", headers=reader)
+    assert latest.content == expected and latest.headers["x-content-sha256"] == next_hash
+    stale, _, _ = await save("00111", writer, next_hash)
+    assert stale.status_code == 409
+
+    fixture = os.environ.get("ALCOR_PRIVATE_REVIEWED_INCOME_QA_FILE")
+    if fixture:
+        positions = json.loads(Path(fixture).read_bytes())["positions"]
+    else:
+        symbols = ([("CN", str(600100 + i)) for i in range(3)]
+                   + [("HK", f"{100 + i:05d}") for i in range(7)]
+                   + [("US", f"QA{i:02d}") for i in range(23)])
+        positions = [
+            {"market": market, "code": symbol, "events": [
+                {"id": f"{market}:{symbol}:{index}", "kind": ("buy", "sell", "dividend", "dividend-tax")[index % 4],
+                 "date": "2026-01-02", "amount": "10.55", "fee": "0.23"}
+                for index in range(20 if number < 20 else 19)
+            ]}
+            for number, (market, symbol) in enumerate(symbols)
+        ]
+    raw = json.dumps({"schema": 1, "owner": owner_digest, "positions": positions}, ensure_ascii=False).encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    bulk = await client.put(prefix + "/" + digest, content=raw,
+                            headers={**writer, "X-Fire-Archive-Base": next_hash})
+    assert bulk.status_code == 200, bulk.text
+    roundtrip = await client.get(prefix + "-current", headers=reader)
+    assert roundtrip.status_code == 200
+    assert roundtrip.headers["x-content-sha256"] == digest and roundtrip.content == raw
+    assert (await client.get(prefix + "-current", headers=outsider)).status_code == 204
     async with db.connection() as conn:
         for table in ("trade_ledger", "legacy_order_import_links", "cash_ledger_entries"):
             row = await (await conn.execute("SELECT count(*) n FROM " + table + " WHERE owner_id=%s", (admin,))).fetchone()
