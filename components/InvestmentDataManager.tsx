@@ -41,6 +41,21 @@ const PREVIEW_FRESH_FOR = 30_000;
 const MAX_PREVIEWS = 4;
 const MAX_PREVIEW_LENGTH = 256_000;
 const FIRST_PAGE = { index: 0, starts: [null] as Cursor[] };
+type Pagination = typeof FIRST_PAGE;
+function rememberRow(trigger: HTMLButtonElement, list?: HTMLElement | null) {
+  const workspace = trigger.closest<HTMLElement>(".records-content");
+  return { trigger, workspace, workspaceTop: workspace?.scrollTop ?? 0, pageTop: window.scrollY,
+    list, listTop: list?.scrollTop ?? 0 };
+}
+
+function restoreRow({ trigger, workspace, workspaceTop, pageTop, list, listTop }: ReturnType<typeof rememberRow>) {
+  if (!trigger.getClientRects().length) return;
+  window.scrollTo({ top: pageTop, behavior: "instant" });
+  workspace?.scrollTo({ top: workspaceTop, behavior: "instant" });
+  list?.scrollTo({ top: listTop, behavior: "instant" });
+  trigger.focus({ preventScroll: true });
+}
+
 const MARKET_NAMES = new Map([...MARKET_BADGE_ITEMS.map(({ key, name }) => [key, name] as const),
   ["CN", "A 股"], ["ASSET", "其他资产"], ["brokers", "券商"]]);
 const marketName = (market: string) => MARKET_NAMES.get(market) ?? market;
@@ -432,8 +447,8 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
   const { year, month } = dailyPaths[kind];
   const [positionMarket, setPositionMarket] = useState<string>();
   const [queryMarket, setQueryMarket] = useState<string>();
-  const [pagination, setPagination] = useState(FIRST_PAGE);
-  const resetPage = useCallback(() => setPagination(FIRST_PAGE), []);
+  const [pages, setPages] = useState<Record<string, Pagination>>({});
+  const resetPage = useCallback(() => setPages({}), []);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [file, setDetail] = useState<FileDetail | null>(null);
   const [detailError, setDetailError] = useState<PreviewError>();
@@ -448,8 +463,9 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
   const exportRequest = useRef<AbortController | null>(null);
   const previewContent = useRef<HTMLDivElement>(null);
   const previewTitle = useRef<HTMLHeadingElement>(null);
-  const openedBy = useRef<HTMLButtonElement>(null);
-  const profitReturn = useRef<{ trigger: HTMLButtonElement; scroller: HTMLElement | null; scrollTop: number; pageTop: number } | null>(null);
+  const listReturn = useRef<ReturnType<typeof rememberRow>>(null);
+  const profitReturn = useRef<ReturnType<typeof rememberRow>>(null);
+  const queryResults = useRef<HTMLElement>(null);
   const listItems = useRef<HTMLDivElement>(null);
   const preloadTimer = useRef<ReturnType<typeof setTimeout>>(null);
   const preloading = useRef(false);
@@ -458,6 +474,9 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
   const previewScope = useMemo(() => ({}), [ownerId, sessionCsrf]);
   const listPath = (cursor: Cursor) => showOrderQuery ? null : queryFolder ? directoryPath(queryFolder, kind, {}, cursor, queryMarket, true)
     : directoryPath(folder, kind, { year, month }, cursor, positionMarket);
+  const firstPath = listPath(null);
+  const pagingKey = firstPath && `${queryFolder ? "query" : "files"}:${firstPath}`;
+  const pagination = (pagingKey && pages[pagingKey]) || FIRST_PAGE;
   const path = listPath(pagination.starts[pagination.index] ?? null);
   const readDirectory = useCallback(async (key: string, signal: AbortSignal): Promise<DirectoryPage> => {
     const response = await ownRequest(ownerId, key, signal, sessionCsrf);
@@ -472,6 +491,7 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
     foreground: listForeground, read: readDirectory, resetPage,
   });
   const accessBlocked = listBlocked || (queryFolder === "positions" && marketsBlocked);
+  const queryRows = useMemo(() => accessBlocked ? [] : page?.items.filter((row): row is DailyRow | LedgerRow => "day" in row || "data" in row) ?? [], [accessBlocked, page]);
   const availableMarkets = markets?.items.filter((row): row is MarketFolder => "market" in row) ?? [];
   const next = page?.next;
   const nextPath = next ? listPath(next) : null;
@@ -481,17 +501,19 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
 
   useLayoutEffect(() => { listItems.current?.scrollTo(0, 0); }, [path]);
   useLayoutEffect(() => {
+    if (!workspaceActive) return;
     if (showFile) previewTitle.current?.focus();
-    else if (openedBy.current?.getClientRects().length) openedBy.current.focus({ preventScroll: true });
-  }, [showFile]);
+    else if (listReturn.current) {
+      const position = listReturn.current;
+      listReturn.current = null;
+      if (!accessBlocked) restoreRow(position);
+    }
+  }, [accessBlocked, showFile, workspaceActive]);
   useLayoutEffect(() => {
     if (profitRecord || !showFile || !profitReturn.current) return;
-    const { trigger, scroller, scrollTop, pageTop } = profitReturn.current;
+    const position = profitReturn.current;
     profitReturn.current = null;
-    if (!trigger.getClientRects().length) return;
-    scroller?.scrollTo({ top: scrollTop, behavior: "instant" });
-    window.scrollTo({ top: pageTop, behavior: "instant" });
-    trigger.focus({ preventScroll: true });
+    restoreRow(position);
   }, [profitRecord, showFile]);
   useEffect(() => {
     if (!accessBlocked) return;
@@ -581,25 +603,27 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
     setPrevious([]);
   }
   function resetList(nextFolder: Folder) {
-    openedBy.current = null;
+    listReturn.current = null;
     setFolder(nextFolder);
     if (nextFolder === "trades" && !fileDirectories.trades) setOrdersOpened(true);
-    resetPage();
     closeFile();
   }
   function switchDirectory(key: QueryFolder, files: boolean) {
     if (!!fileDirectories[key] === files) return;
     setFileDirectories(current => ({ ...current, [key]: files }));
     if (key === "trades" && !files) setOrdersOpened(true);
-    resetPage();
   }
   function openMarket(market?: string) {
     setPositionMarket(market);
     resetList("positions");
   }
-  function nextPage() {
-    if (!next) return;
-    setPagination(({ index, starts }) => ({ index: index + 1, starts: [...starts.slice(0, index + 1), next] }));
+  function changePage(direction: -1 | 1) {
+    const index = pagination.index + direction;
+    if (!pagingKey || index < 0 || (direction === 1 && !next)) return;
+    const starts = direction === 1 && next ? [...pagination.starts.slice(0, index), next] : pagination.starts;
+    setPages(current => ({ ...current, [pagingKey]: { index, starts } }));
+    queryResults.current?.scrollIntoView({ block: "start", behavior: "instant" });
+    queryResults.current?.focus({ preventScroll: true });
   }
   function openPeriod(nextYear?: number, nextMonth?: number) {
     setDailyPaths((paths) => ({ ...paths, [kind]: { year: nextYear, month: nextMonth } }));
@@ -610,9 +634,13 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
     previewContent.current?.scrollTo(0, 0);
   }
   function openProfit(recordId: string, trigger: HTMLButtonElement) {
-    const scroller = trigger.closest<HTMLElement>(".records-content");
-    profitReturn.current = { trigger, scroller, scrollTop: scroller?.scrollTop ?? 0, pageTop: window.scrollY };
+    profitReturn.current = rememberRow(trigger);
     setProfitRecord(recordId);
+  }
+  function openListRecord(item: Selection, trigger: HTMLButtonElement) {
+    listReturn.current = rememberRow(trigger, listItems.current);
+    setPrevious([]);
+    readFile(item, "file");
   }
   function readFile(item: Selection, nextView: FileView) {
     profitReturn.current = null;
@@ -683,13 +711,14 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
   };
   const pageNav = showPagination && <nav className={styles.pageNav} aria-label={queryFolder ? "查询结果分页" : "文件列表分页"}>
     <Capsule size="sm" variant="ghost" aria-label="上一页" disabled={pagination.index === 0}
-      onClick={() => setPagination(state => ({ ...state, index: state.index - 1 }))}><IconChevronLeft size={17} aria-hidden="true" /></Capsule>
+      onClick={() => changePage(-1)}><IconChevronLeft size={17} aria-hidden="true" /></Capsule>
     <span aria-current="page" aria-live="polite">第 {pagination.index + 1} 页</span>
     <Capsule size="sm" variant="ghost" aria-label="下一页" disabled={!next}
       onPointerEnter={event => { if (event.pointerType === "mouse") queuePreload(nextPath); }} onPointerLeave={cancelPreload}
-      onFocus={() => queuePreload(nextPath)} onBlur={cancelPreload} onClick={nextPage}><IconChevronRight size={17} aria-hidden="true" /></Capsule>
+      onFocus={() => queuePreload(nextPath)} onBlur={cancelPreload} onClick={() => changePage(1)}><IconChevronRight size={17} aria-hidden="true" /></Capsule>
   </nav>;
-  const accountSelect = <AppSelect ariaLabel="账户类型" value={kind} options={[{ value: "real", label: "真实账户" }, { value: "simulated", label: "模拟账户" }]}
+  const accountSelect = <AppSelect ariaLabel="账户类型" className={queryFolder === "daily" ? styles.querySelect : undefined}
+    value={kind} options={[{ value: "real", label: "真实账户" }, { value: "simulated", label: "模拟账户" }]}
     onChange={(value) => {
       if ((value === "real" || value === "simulated") && value !== kind) {
         setKind(value);
@@ -739,21 +768,17 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
         "文件校验": preview.digestChecked ? "SHA-256 已核对" : "当前连接可核对清单，SHA-256 待验证", ...Object.fromEntries(preview.counts) }} /></div>}
       {archiveActions}
     </div> : queryFolder ? <div hidden={showFile}>
-      <InvestmentRecordQuery folder={queryFolder} label={QUERY_LABELS[queryFolder]} loading={loading} display={display} onRefresh={refreshQuery}
+      <InvestmentRecordQuery ref={queryResults} folder={queryFolder} label={QUERY_LABELS[queryFolder]} loading={loading} display={display} onRefresh={refreshQuery}
         controls={queryFolder === "daily" ? accountSelect : queryFolder === "positions" && availableMarkets.length > 0 ?
-          <AppSelect ariaLabel="持仓市场" value={queryMarket ?? ""} options={[{ value: "", label: "全部市场" },
+          <AppSelect ariaLabel="持仓市场" className={styles.querySelect} value={queryMarket ?? ""} options={[{ value: "", label: "全部市场" },
             ...availableMarkets.map(row => ({ value: row.market, label: marketName(row.market) }))]}
-            onChange={value => { setQueryMarket(value || undefined); resetPage(); }} /> : undefined}
-        rows={accessBlocked ? [] : page?.items.filter((row): row is DailyRow | LedgerRow => "day" in row || "data" in row) ?? []}
+            onChange={value => setQueryMarket(value || undefined)} /> : undefined}
+        rows={queryRows}
         footer={accessBlocked ? undefined : pageNav}
         state={listError || marketsBlocked ? <ReadError message={listError ?? marketsError ?? "读取失败，请重试"} onRetry={refreshQuery} />
           : loading ? <p className={styles.notice} role="status">正在读取记录…</p>
             : !page?.items.length ? <p className={styles.empty}>{empty}</p> : null}
-        onOpen={(row, trigger) => {
-          openedBy.current = trigger;
-          setPrevious([]);
-          readFile("day" in row ? { day: row.day, revision: row.revision } : { type: row.type, id: row.id }, "file");
-        }} />
+        onOpen={(row, trigger) => openListRecord("day" in row ? { day: row.day, revision: row.revision } : { type: row.type, id: row.id }, trigger)} />
     </div> : <div hidden={showFile}>
       {folder === "daily" && <div className={styles.toolbar}>
         <nav aria-label="每日盈亏目录" className={styles.breadcrumb}>
@@ -795,7 +820,7 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
           const item: Selection = daily ? { day: row.day, revision: row.revision } :
             { type: row.type, id: row.id, filename: title };
           return <button type="button" className={styles.listRow} key={daily ? row.day : `${row.type}:${row.id}`} aria-controls="investment-file-preview"
-            onClick={(event) => { openedBy.current = event.currentTarget; setPrevious([]); readFile(item, "file"); }}>
+            onClick={(event) => openListRecord(item, event.currentTarget)}>
             <span className={styles.fileName}><IconFileDescription size={19} stroke={1.65} aria-hidden="true" />{title}</span>
             {daily ? <span className={styles.amount}>{row.pnl === null ? <small>{status(row.state)}</small> : <><b className={amountTone(row.pnl)}>{row.pnl}</b> <small>{row.currency}</small></>}</span>
               : <span className={styles.secondary}>{datePart(row.at)}</span>}

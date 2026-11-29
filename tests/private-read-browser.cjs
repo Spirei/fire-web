@@ -37,9 +37,10 @@ const root=path.resolve(__dirname,'..');
   const position={id:'aapl',type:'position',at:'2026-11-13T16:00:00Z',data:{name:'Apple Position',code:'AAPL',market:'US',qty:'10',cost:'15.0068'}};
   const deposit={id:'fixture-deposit',type:'cash',at:'2026-11-13T16:00:00Z',data:{kind:'external_deposit',amount:'25.00000001',currency:'USD'}};
   const native={id:'fixture-native',type:'nativeCash',at:'2026-11-12T16:00:00Z',data:{revision:'2',event:{kind:'trade',cash:[{currency:'USD',balanceBefore:'25.00000001',balanceAfter:'0'},{currency:'HKD',brokerAccountId:'fixture-broker',balanceBefore:null,balanceAfter:'-12.3456789'}]}}};
-  if(params.has('id')){const row=[position,deposit,native].find(item=>item.id===params.get('id'));return row?Response.json({...row,links:[]}):Response.json({error:'没有这条记录'},{status:404});}
+  const moreFunds=window.longFunds?Array.from({length:20},(_,i)=>({...deposit,id:'extra-cash-'+i,data:{...deposit.data,amount:String(100+i)}})):[];
+  if(params.has('id')){const row=[position,deposit,native,...moreFunds].find(item=>item.id===params.get('id'));return row?Response.json({...row,links:[]}):Response.json({error:'没有这条记录'},{status:404});}
   if(params.get('section')==='positions')return Response.json({items:params.has('groupBy')?[{market:'US',count:1}]:[position],next:null});
-  if(params.get('section')==='funds')return Response.json({items:[deposit,native],next:null});
+  if(params.get('section')==='funds')return Response.json({items:[deposit,native,...moreFunds],next:null});
   return Response.json({items:[],next:null});
  }
  if(url.includes('/portfolio-series'))return Response.json({closes:{'row-uuid':[{d:'2026-10-01',c:10},{d:'2026-10-02',c:20}]},orders:[],days:330,at:Date.now()});
@@ -125,6 +126,12 @@ const root=path.resolve(__dirname,'..');
   assert.deepEqual(await page.evaluate(()=>window.investmentReads),['/api/personal-data-transfer/daily-results?kind=real'],'first paint loads the flat daily query only');
   if(process.env.UI_CAPTURE_DIR)await dailyQuery.screenshot({path:path.join(process.env.UI_CAPTURE_DIR,'daily-query.png')});
   await dailyQuery.getByRole('button',{name:'下一页'}).click();
+  await dailyQuery.getByRole('button',{name:/2026-11-12.*待补依据/}).waitFor();
+  assert(await dailyQuery.evaluate(el=>document.activeElement===el),'paging focuses the query results');
+  await page.getByRole('button',{name:'文件目录',exact:true}).click();
+  await page.getByRole('button',{name:/2026 年/}).waitFor();
+  await page.getByRole('button',{name:'盈亏查询',exact:true}).click();
+  await dailyQuery.getByText('第 2 页',{exact:true}).waitFor();
   await dailyQuery.getByRole('button',{name:/2026-11-12.*待补依据/}).waitFor();
   await dailyQuery.getByRole('button',{name:'上一页'}).click();
   await dailyQuery.getByRole('button',{name:/2026-11-13/}).click();
@@ -314,6 +321,22 @@ const root=path.resolve(__dirname,'..');
   await queryCard.getByRole('button',{name:'下一页'}).click();
   await queryCard.getByText('第 2 / 2 页 · 共 13 笔').waitFor();
   assert.equal(await queryCard.getByRole('button',{name:/查看.*订单详情/}).count(),3);
+  await page.evaluate(()=>{
+   window.extraArchiveOrders=Array.from({length:84},(_,i)=>({...window.archiveOrder,id:'extra-'+i,name:'示例订单 '+i,code:'TEST'+i}));
+   window.dispatchEvent(new Event('fire:orders-updated'));
+  });
+  await queryCard.getByText('第 2 / 9 页 · 共 85 笔').waitFor();
+  const orderPager=queryCard.getByRole('navigation',{name:'订单分页'});
+  const pageButtons=orderPager.getByRole('button',{name:/^第 \d+ 页$/});
+  await page.setViewportSize({width:320,height:560});
+  assert.equal(await pageButtons.count(),3,'the narrow order card keeps three page numbers');
+  assert(await orderPager.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'mobile pagination fits within the card');
+  await orderPager.getByRole('button',{name:'第 3 页',exact:true}).click();
+  await orderPager.getByText('第 3 / 9 页 · 共 85 笔').waitFor();
+  assert.equal(await orderPager.locator('[aria-current="page"]').textContent(),'3');
+  assert(await queryCard.getByRole('region',{name:'订单结果'}).evaluate(el=>el===document.activeElement && el.getBoundingClientRect().top>=0 && el.getBoundingClientRect().top<innerHeight/2),'paging scrolls to the order results');
+  await page.setViewportSize({width:1280,height:800});
+  assert.equal(await pageButtons.count(),7,'the wide order card shows seven page numbers');
   await page.getByRole('button',{name:'持仓',exact:true}).click();
   const positionQuery=page.getByRole('region',{name:'持仓查询'});
   const positionRow=positionQuery.getByRole('button',{name:/Apple Position.*15.0068/});
@@ -347,6 +370,22 @@ const root=path.resolve(__dirname,'..');
    await page.evaluate(d=>document.documentElement.classList.toggle('dark',d),dark);
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'fund query fits the viewport');
    if(process.env.UI_CAPTURE_DIR)await fundsQuery.screenshot({path:path.join(process.env.UI_CAPTURE_DIR,`fund-query-${width}-${dark?'dark':'light'}.png`)});
+  }
+  await page.evaluate(()=>{window.longFunds=true;window.dispatchEvent(new Event('fire:funds-updated'));});
+  const distantFund=fundsQuery.getByRole('button',{name:/入金.*\+119\.00 USD/});
+  await distantFund.waitFor();
+  const scrollPosition=()=>page.evaluate(()=>({page:scrollY,workspace:document.querySelector('.records-content').scrollTop}));
+  for(const width of [390,1280]){
+   await page.setViewportSize({width,height:590});
+   await distantFund.scrollIntoViewIfNeeded();
+   const before=await scrollPosition();
+   assert(Math.max(before.page,before.workspace)>500,'the fixture reaches a deeply scrolled row');
+   await distantFund.click();
+   await page.getByRole('region',{name:'文件预览'}).getByText('119',{exact:true}).waitFor();
+   await page.getByRole('button',{name:'返回列表',exact:true}).click();
+   const after=await scrollPosition();
+   assert(Math.abs(after.page-before.page)<=2 && Math.abs(after.workspace-before.workspace)<=2,'returning restores document and workspace scroll positions');
+   assert(await distantFund.evaluate(el=>document.activeElement===el),'returning restores focus to the originating row');
   }
   assert.equal(await page.evaluate(()=>window.writes),0,JSON.stringify(await page.evaluate(()=>window.writePaths)));
   await page.setViewportSize({width:1280,height:900});

@@ -441,6 +441,7 @@ export default function TradeOrdersPanel({
   const [searchInput, setSearchInput] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
+  const compactResults = useRef<HTMLDivElement>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const pageSize = readOnly ? 10 : tab === "history" ? 5 : 9;
   const [importOpen, setImportOpen] = useState(false);
@@ -589,6 +590,15 @@ export default function TradeOrdersPanel({
   // ---- 分页 ----
   const totalPages = Math.max(1, Math.ceil(searchedOrders.length / pageSize));
   const safePage = Math.min(pageIndex, totalPages - 1);
+  const nearbyStart = Math.max(0, Math.min(safePage - 1, totalPages - 3));
+  function changePage(nextPage: number) {
+    if (nextPage < 0 || nextPage >= totalPages || nextPage === safePage) return;
+    setPageIndex(nextPage);
+    if (readOnly) {
+      compactResults.current?.scrollIntoView({ block: "start", behavior: "instant" });
+      compactResults.current?.focus({ preventScroll: true });
+    }
+  }
   const pageOrders = useMemo(
     () => searchedOrders.slice(safePage * pageSize, safePage * pageSize + pageSize),
     [searchedOrders, safePage, pageSize]
@@ -1108,7 +1118,7 @@ export default function TradeOrdersPanel({
   const Wrapper = bare ? "div" : "section";
   return (
     <Wrapper role={readOnly && bare ? "region" : undefined} aria-label={readOnly ? "订单列表" : undefined}
-      className={readOnly ? styles.archivedOrders : bare ? "overflow-hidden" : "card overflow-hidden"}>
+      className={readOnly ? `${styles.archivedOrders} ${styles.orderCard}` : bare ? "overflow-hidden" : "card overflow-hidden"}>
       <div className={`${styles.orderToolbar} trade-orders-toolbar flex flex-wrap items-center justify-between gap-3 border-b border-edge px-5 py-3.5`}>
         <div className={`${styles.orderTabs} flex items-center gap-5`}>
           {([["today", "当日订单"], ["history", "历史订单"], ["strategy", "策略订单"]] as const).map(([key, label]) => (
@@ -1448,7 +1458,8 @@ export default function TradeOrdersPanel({
         </div>
       ) : (
         <>
-        <div className={styles.compactOrders} data-tab={tab}>
+        <div ref={compactResults} role={readOnly ? "region" : undefined} aria-label={readOnly ? "订单结果" : undefined}
+          tabIndex={readOnly ? -1 : undefined} className={styles.compactOrders} data-tab={tab}>
           <div className={styles.orderQueryColumns} aria-hidden="true">
             {(tab === "today" ? ["名称/代码", "委托/现价", "总量/已成", "方向/状态"]
               : ["名称/代码", "总量/委托", "方向/状态", "时间"]).map(label => <span key={label}>{label}</span>)}
@@ -1507,15 +1518,15 @@ export default function TradeOrdersPanel({
           </table>
         </div>
         {totalPages > 1 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-edge px-5 py-2.5">
-            <span className="text-[11px] text-faint">
+          <nav aria-label="订单分页" className={`flex flex-wrap items-center justify-between gap-2 border-t border-edge px-5 py-2.5 ${readOnly ? styles.orderPagination : ""}`}>
+            <span aria-live="polite" className="text-[11px] text-faint">
               第 {safePage + 1} / {totalPages} 页 · 共 {searchedOrders.length} 笔
             </span>
             <div className="flex items-center gap-1">
               <IconButton size="sm" framed
                 type="button"
                 disabled={safePage === 0}
-                onClick={() => setPageIndex(Math.max(0, safePage - 1))}
+                onClick={() => changePage(safePage - 1)}
                 title="上一页"
                 label="上一页"
                 className=""
@@ -1531,8 +1542,11 @@ export default function TradeOrdersPanel({
                   <button
                     key={pageNo}
                     type="button"
-                    onClick={() => setPageIndex(pageNo)}
-                    className={`inline-flex h-7 min-w-7 items-center justify-center rounded-[8px] px-1.5 text-xs transition-colors ${
+                    onClick={() => changePage(pageNo)}
+                    aria-label={`第 ${pageNo + 1} 页`}
+                    aria-current={pageNo === safePage ? "page" : undefined}
+                    data-nearby={readOnly ? pageNo >= nearbyStart && pageNo < nearbyStart + 3 : undefined}
+                    className={`${readOnly ? styles.orderPageNumber : ""} inline-flex h-7 min-w-7 items-center justify-center rounded-[8px] px-1.5 text-xs transition-colors ${
                       pageNo === safePage
                         ? "bg-ink font-semibold text-white dark:bg-white dark:text-black"
                         : "border border-edge text-muted hover:bg-bg-gray hover:text-ink dark:border-white/10 dark:hover:bg-white/10"
@@ -1545,7 +1559,7 @@ export default function TradeOrdersPanel({
               <IconButton size="sm" framed
                 type="button"
                 disabled={safePage >= totalPages - 1}
-                onClick={() => setPageIndex(Math.min(totalPages - 1, safePage + 1))}
+                onClick={() => changePage(safePage + 1)}
                 title="下一页"
                 label="下一页"
                 className=""
@@ -1553,7 +1567,7 @@ export default function TradeOrdersPanel({
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5"><path d="m9 18 6-6-6-6" /></svg>
               </IconButton>
             </div>
-          </div>
+          </nav>
         )}
         </>
       )}

@@ -1,7 +1,7 @@
 "use client";
 
 import { IconArrowsExchange, IconCalendarStats, IconChevronRight, IconRefresh } from "@tabler/icons-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, type ReactNode, type Ref } from "react";
 import { IconButton } from "@/components/Capsule";
 import EtfDoubleBadge from "@/components/EtfDoubleBadge";
 import SafeAssetImage from "@/components/SafeAssetImage";
@@ -70,7 +70,8 @@ function PositionIdentity({ data, icon, display }: { data: Data; icon?: string; 
   </span>;
 }
 
-export default function InvestmentRecordQuery({ folder, label, rows, loading, controls, footer, state, display, onRefresh, onOpen }: {
+export default function InvestmentRecordQuery({ ref, folder, label, rows, loading, controls, footer, state, display, onRefresh, onOpen }: {
+  ref?: Ref<HTMLElement>;
   folder: RecordQueryFolder; label: string; rows: (LedgerRow | DailyRow)[]; loading: boolean;
   controls?: ReactNode; footer?: ReactNode; state?: ReactNode; display: Display;
   onRefresh: () => void; onOpen: (row: LedgerRow | DailyRow, trigger: HTMLButtonElement) => void;
@@ -82,7 +83,7 @@ export default function InvestmentRecordQuery({ folder, label, rows, loading, co
       ? [{ market: text(row.data.market), code: text(row.data.code) }] : []));
   }, [folder, rows]);
 
-  return <section className={`${styles.archivedOrders} ${styles.recordQuery}`} aria-label={label} aria-busy={loading || undefined}>
+  return <section ref={ref} tabIndex={-1} className={`${styles.archivedOrders} ${styles.recordQuery}`} aria-label={label} aria-busy={loading || undefined}>
     <div className={styles.recordQueryToolbar}>
       {controls}
       <IconButton size="sm" label={`刷新${label}`} className={styles.orderQueryRefresh} disabled={loading} onClick={onRefresh}>

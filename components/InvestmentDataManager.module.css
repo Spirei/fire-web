@@ -83,6 +83,18 @@
   white-space: nowrap;
 }
 .tradeViewNav { margin-block: 4px 14px; }
+.querySelect {
+  min-height: 38px;
+  padding-inline: 11px;
+  border: 1px solid var(--order-toolbar-edge);
+  border-radius: 999px;
+  background: var(--order-toolbar-fill);
+  color: var(--order-ink);
+  font-size: 12px;
+  font-weight: 550;
+}
+.querySelect[aria-expanded="true"] { border-color: var(--order-market); }
+@media (hover: hover) { .querySelect:hover { background: var(--order-toolbar-hover); } }
 .previewNav button:hover { color: var(--data-ink); }
 .previewNav button[aria-pressed="true"] { color: var(--data-accent); font-weight: 650; }
 .previewNav button[aria-pressed="true"]::after {
