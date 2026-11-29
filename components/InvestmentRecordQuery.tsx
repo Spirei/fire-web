@@ -39,15 +39,20 @@ export function investmentRecordTitle(type: string, data: Data, display: Display
   return cashEventKind((data.event as { kind?: unknown } | null)?.kind);
 }
 
-function valueTone(value: unknown) {
-  return Number(value) > 0 ? styles.orderBuy : Number(value) < 0 ? styles.orderSell : undefined;
-}
+const moneyFormat = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-function Quantity({ value, currency, display, signed }: { value: unknown; currency?: unknown; display: Display; signed?: boolean }) {
-  const prefix = signed && Number(value) > 0 ? "+" : "";
-  return <span className={signed ? valueTone(value) : undefined}>{prefix}{display(value)}
-    {value != null && value !== "" && !!currency && <small>{display(currency)}</small>}
-  </span>;
+function MoneyAmount({ value, currency, signed }: { value: unknown; currency: unknown; signed?: boolean }) {
+  const decimal = typeof value === "string" ? value.trim() : value;
+  if (typeof decimal !== "number" && (typeof decimal !== "string" || !decimal)) return <span>—</span>;
+  const amount = Number(decimal);
+  if (!Number.isFinite(amount)) return <span>—</span>;
+
+  const prefix = signed && amount > 0 ? "+" : "";
+  const label = amount !== 0 && Math.abs(amount) < 0.01
+    ? `${amount < 0 ? "−" : prefix}<0.01`
+    : `${prefix}${moneyFormat.format(amount === 0 ? 0 : decimal as number | `${number}`)}`;
+  const tone = signed ? (amount > 0 ? styles.orderBuy : amount < 0 ? styles.orderSell : undefined) : undefined;
+  return <span className={tone}>{label}{typeof currency === "string" && currency && <small>{currency}</small>}</span>;
 }
 
 function PositionIdentity({ data, icon, display }: { data: Data; icon?: string; display: Display }) {
@@ -96,16 +101,16 @@ export default function InvestmentRecordQuery({ folder, label, rows, loading, co
           cells = <>
             <span className={styles.orderQueryIdentity}><IconCalendarStats size={19} aria-hidden="true" />
               <time dateTime={row.day}>{row.day}</time></span>
-            <Quantity value={row.pnl} currency={row.currency} display={display} signed />
-            <Quantity value={row.equity} currency={row.currency} display={display} />
+            <MoneyAmount value={row.pnl} currency={row.currency} signed />
+            <MoneyAmount value={row.equity} currency={row.currency} />
             <span>第 {row.revision} 版<small>{display(row.state)}</small></span>
           </>;
         } else if (folder === "positions") {
           const { data } = row;
           cells = <>
             <PositionIdentity data={data} display={display} icon={stockIcons[`${text(data.market).toUpperCase()}:${text(data.code).toUpperCase()}`]} />
-            <Quantity value={data.qty} display={display} />
-            <Quantity value={data.cost} display={display} />
+            <span>{display(data.qty)}</span>
+            <span>{display(data.cost)}</span>
             <span><time dateTime={row.at}>{datePart(row.at)}</time>{!!data.deleted_at && <small>已归档移除</small>}</span>
           </>;
         } else {
@@ -116,7 +121,7 @@ export default function InvestmentRecordQuery({ folder, label, rows, loading, co
             <span className={styles.orderQueryIdentity}><IconArrowsExchange size={19} aria-hidden="true" />
               <span><strong className={styles.orderQueryName}>{title}</strong><small>{native ? "App 原生账本" : "资金分录"}</small></span></span>
             {native ? <span>{changes.length ? `${changes.length} 项余额变动` : "—"}{!!currencies.length && <small>{currencies.join(" · ")}</small>}</span>
-              : <Quantity value={row.data.amount} currency={row.data.currency} display={display} signed />}
+              : <MoneyAmount value={row.data.amount} currency={row.data.currency} signed />}
             <time dateTime={row.at}>{datePart(row.at)}</time>
           </>;
         }

@@ -8525,6 +8525,7 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   changes: [
     { kind: "feature", title: "盈亏、持仓和资金流水查询", desc: "数据管理默认显示每日盈亏、持仓和资金流水的结构化列表。可查看日终快照、按市场筛选持仓、核对原币金额与余额变动，并通过文件目录打开原件。" },
     { kind: "fix", title: "优化数据管理订单查询", desc: "当日和历史订单每页显示 10 笔，改善行悬停反馈，使用带斜线的漏斗表示重置筛选。" },
+    { kind: "fix", title: "统一查询列表金额精度", desc: "每日盈亏和资金流水的列表金额显示两位小数，记录详情和 JSON 保留原始精度。" },
   ],
 };
 
