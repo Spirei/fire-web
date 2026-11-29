@@ -147,6 +147,25 @@ const server = http.createServer(async (req, res) => {
     assert.equal(routed.headers.get("server-timing"), 'backend_ttfb;dur=12.34, sql_execute;dur=4.56;desc="2 statements"');
     await routed.text();
     assert.equal(seen.at(-1).url, "/api/fire/tasks/receipts/123?limit=1");
+    const archivePath = "/api/trading/history/import/reviewed-income-archive/" + "a".repeat(64);
+    const archiveBody = '{"schema":1,"positions":[]}';
+    const archive = await proxy.PUT(new Request("https://fire.example.invalid" + archivePath, {
+      method: "PUT",
+      headers: {
+        authorization: "Bearer fake",
+        "content-type": "application/json",
+        "x-fire-archive-base": "b".repeat(64),
+        "x-unapproved-example": "ignore",
+      },
+      body: archiveBody,
+    }));
+    assert.equal(archive.status, 200);
+    await archive.text();
+    const forwardedArchive = seen.at(-1);
+    assert.equal(forwardedArchive.url, archivePath);
+    assert.equal(forwardedArchive.headers["x-fire-archive-base"], "b".repeat(64));
+    assert.equal(forwardedArchive.headers["x-unapproved-example"], undefined);
+    assert.equal(forwardedArchive.body.toString(), archiveBody);
     const binary = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 255, 128]);
     const upload = await proxy.POST(
       new Request("https://fire.example.invalid/api/app-packages", {

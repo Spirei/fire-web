@@ -32,6 +32,7 @@ const forward = [
   "content-type",
   "content-length",
   "x-file-name",
+  "x-fire-archive-base",
   "accept",
   "range",
   "if-none-match",
