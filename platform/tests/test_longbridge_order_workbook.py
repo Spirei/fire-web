@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -22,8 +23,11 @@ def order_values(status="已撤销"):
     ]
 
 
-def broker_book(events):
-    return build_xlsx([("Orders", [LONGBRIDGE_HEADERS, order_values()]), ("Trade Log", [LONGBRIDGE_LOG, *events])])
+def broker_book(events, order_no="1171109569108168704"):
+    values = order_values()
+    values[LONGBRIDGE_HEADERS.index("订单号")] = order_no
+    return build_xlsx([("Orders", [LONGBRIDGE_HEADERS, values]),
+                       ("Trade Log", [LONGBRIDGE_LOG, *[[order_no, *item[1:]] for item in events]])])
 
 
 def event(stamp, quantity, price="45", status="部分成交"):
@@ -137,6 +141,106 @@ async def test_reviewed_income_is_owner_private_and_rejects_a_stale_update(clien
     async with db.connection() as conn:
         for table in ("trade_ledger", "legacy_order_import_links", "cash_ledger_entries"):
             row = await (await conn.execute("SELECT count(*) n FROM " + table + " WHERE owner_id=%s", (admin,))).fetchone()
+            assert row["n"] == 0
+
+
+async def test_reviewed_income_reaches_order_query_without_creating_trades(client, admin, db, settings):
+    from alcor_api.cli import create_user
+    from test_trading import setup
+
+    _, record = await setup(client, name="Reviewed statement test")
+    hk_broker, hk = await setup(client, name="Reviewed allotment broker", market="HK", code="00456", currency="HKD")
+    writer = await native_headers(db, admin)
+    other = await create_user(settings, "OrdersOther", "Synthetic9Pass", email="orders-other@example.invalid")
+    other_headers = await native_headers(db, other, scope="portfolio.read orders.read")
+    owner = hashlib.sha256(f"{settings.public_origin}|{admin}".encode()).hexdigest()
+    events = [
+        {"id": "buy", "kind": "buy", "date": "2025-09-03T09:45:00", "quantity": "10", "price": "20", "amount": "201.10", "fee": "1.10"},
+        {"id": "dividend", "kind": "dividend", "date": "2025-09-04", "amount": "0.95"},
+        {"id": "sell", "kind": "sell", "date": "2025-09-05", "quantity": "10", "price": "21", "amount": "210"},
+    ]
+    allotment = [
+        {"id": "award", "kind": "buy", "date": "2025-08-27", "cashDate": "2025-08-25",
+         "quantity": "100", "price": "8", "amount": "800", "fee": "0"},
+        {"id": "sell", "kind": "sell", "date": "2025-08-28", "quantity": "100", "price": "9", "amount": "898", "fee": "2"},
+    ]
+    raw = json.dumps({"schema": 1, "owner": owner, "positions": [
+        {"market": record["market"], "code": record["code"], "recordID": record["id"],
+         "replacedRecords": [record["id"]], "endingQuantity": "0", "events": events},
+        {"market": "HK", "code": hk["code"], "recordID": hk["id"], "allocationBrokerID": hk_broker,
+         "replacedRecords": [hk["id"]], "endingQuantity": "0", "settlementCurrency": "HKD", "events": allotment,
+         "allocationSale": {"side": "sell", "date": "2025-08-28", "quantity": "100", "price": "9"}},
+    ]}).encode()
+    original = "/api/trading/history/import/reviewed-income-archive"
+    digest = hashlib.sha256(raw).hexdigest()
+    signals_before = (await client.get("/api/account/changes")).json()
+    assert signals_before["orderHistoryChange"] is None
+    saved = await client.put(f"{original}/{digest}", content=raw, headers={**writer, "X-Fire-Archive-Base": "none"})
+    assert saved.status_code == 200, saved.text
+    signals_after = (await client.get("/api/account/changes")).json()
+    assert signals_after["orderHistoryChange"]["stamp"]
+    assert signals_after["revisions"]["portfolio"] == signals_before["revisions"]["portfolio"]
+    retry = await client.put(f"{original}/{digest}", content=raw, headers={**writer, "X-Fire-Archive-Base": "none"})
+    assert retry.status_code == 200, retry.text
+    assert (await client.get("/api/account/changes")).json()["orderHistoryChange"] == signals_after["orderHistoryChange"]
+    workbook_bytes = broker_book([event("2025-08-21 09:31:01 ET", "80")])
+    workbook_digest = hashlib.sha256(workbook_bytes).hexdigest()
+    work = await client.put("/api/trading/history/import/longbridge-archive/" + workbook_digest, content=workbook_bytes, headers=writer)
+    assert work.status_code == 200, work.text
+    assert (await client.get("/api/account/changes")).json()["orderHistoryChange"] != signals_after["orderHistoryChange"]
+    path = "/api/v1/orders?scope=history&includeAppOrders=1&includeOrderHistory=1"
+    ordinary = await client.get(path, headers=writer)
+    assert ordinary.status_code == 200, ordinary.text
+    assert ordinary.json()["data"]["orders"] == []
+    managed = await client.get(path + "&includeReviewedHistory=1", headers=writer)
+    assert managed.status_code == 200, managed.text
+    data = managed.json()["data"]
+    assert data["reviewedHistory"]["unresolvedPositions"] == 0
+    assert data["reviewedHistory"]["fills"] == 4
+    assert data["longbridgeWorkbook"]["orderCount"] == 1
+    assert data["longbridgeWorkbook"]["executionCount"] == 1
+    workbook_order = next(row for row in data["orders"] if row["code"] == "TEST")
+    assert (workbook_order["orderNo"], workbook_order["qty"], workbook_order["fees"]) == ("1171109569108168704", 80, None)
+    sell, buy = [row for row in data["orders"] if row["recordId"] == record["id"]]
+    assert (sell["side"], sell["reviewedExecution"]["dateOnly"], sell["actualFeeKnown"], sell["fees"]) == ("sell", True, False, None)
+    assert (buy["side"], buy["fees"], buy["amount"], buy["settlementAmount"]) == ("buy", 1.10, 200, 201.10)
+    assert buy["orderNo"] == "" and buy["historyLocked"]
+    assert buy["recordId"] == record["id"] and buy["createdAt"] is None
+    hk_sell, hk_buy = [row for row in data["orders"] if row["recordId"] == hk["id"]]
+    assert hk_buy["reviewedExecution"]["cashDate"] == "2025-08-25"
+    assert hk_buy["brokerAccountId"] == hk_broker and hk_buy["accountMarket"] == "HK"
+    assert (hk_sell["settlementCurrency"], hk_sell["settlementAmount"], hk_sell["fees"]) == ("HKD", 898, 2)
+    download = await client.get(path + "&includeReviewedHistory=1&download=json", headers=writer)
+    assert download.status_code == 200, download.text
+    assert download.headers["content-disposition"] == 'attachment; filename="fire-orders.json"'
+    current_file = download.json()
+    assert {row["id"] for row in current_file["orders"]} == {row["id"] for row in data["orders"]}
+    assert current_file["reviewedHistory"]["positions"][0]["events"] == events
+    next_workbook = broker_book([event("2025-08-20 10:10:00 ET", "80")], "1171109569108168705")
+    next_digest = hashlib.sha256(next_workbook).hexdigest()
+    work = await client.put("/api/trading/history/import/longbridge-archive/" + next_digest, content=next_workbook, headers=writer)
+    assert work.status_code == 200, work.text
+    native = await native_headers(db, admin, scope="portfolio.read portfolio.write")
+    synced = {"tradeId": str(uuid4()), "recordId": "native-record", "market": "US", "code": "NVDA", "name": "App order",
+              "side": "buy", "quantity": "2", "price": "12.25", "orderPrice": "12.25", "fees": "1", "priceCurrency": "USD",
+              "status": "filled", "execution": "recorded", "orderType": "limit",
+              "createdAt": "2025-08-20T13:31:00Z", "filledAt": "2025-08-20T13:31:00Z"}
+    mirror = await client.post("/api/v2/account-assets/native-orders", json=synced, headers=native)
+    assert mirror.status_code == 200, mirror.text
+    next_download = await client.get(path + "&includeReviewedHistory=1&download=json", headers=writer)
+    assert next_download.status_code == 200, next_download.text
+    combined = next_download.json()
+    assert combined["longbridgeWorkbook"]["orderCount"] == 2
+    assert {row["orderNo"] for row in combined["orders"] if row["code"] == "TEST"} == {"1171109569108168704", "1171109569108168705"}
+    assert sum(row["id"] == synced["tradeId"] for row in combined["orders"]) == 1
+    assert len(combined["longbridgeWorkbook"]["orders"]) == 2
+    assert combined["appOrders"][0]["order"]["quantity"] == "2"
+    outside = await client.get(path + "&includeReviewedHistory=1", headers=other_headers)
+    assert "reviewedHistory" not in outside.json().get("data", {})
+    assert (await client.get(original + "-current", headers=writer)).content == raw
+    async with db.connection() as conn:
+        for table in ("trade_ledger", "legacy_order_import_links"):
+            row = await (await conn.execute("SELECT count(*) AS n FROM " + table + " WHERE owner_id=%s", (admin,))).fetchone()
             assert row["n"] == 0
 
 

@@ -52,12 +52,28 @@ const VALIDITY_LABEL: Record<string, string> = { day: "当日有效", gtc: "撤�
 const STATUS_LABEL: Record<string, string> = { filled: "已成交", pending: "待成交", cancelled: "已撤销", expired: "已失效", imported_suspended: "已暂停", rejected: "已拒绝" };
 function orderTypeLabel(order: TradeOrder): string {
   if (order.side === "dividend") return "股息入账";
+  if (order.reviewedExecution) return "—";
   return ORDER_TYPE_LABEL[order.orderType] ?? "限价单";
 }
 function validityLabel(order: TradeOrder): string {
-  if (order.side === "dividend") return "—";
+  if (order.side === "dividend" || order.reviewedExecution) return "—";
   if (order.executionModel === "app_order_mirror") return order.tif || "—";
   return VALIDITY_LABEL[order.tif] ?? "当日有效";
+}
+
+function executionTimeLabel(order: TradeOrder): string {
+  return order.reviewedExecution?.dateOnly
+    ? order.tradedAt.slice(0, 10).replaceAll("-", "/")
+    : formatOrderTime(order.tradedAt, order.market);
+}
+
+function orderSideLabel(order: TradeOrder): string {
+  if (order.reviewedExecution?.cashDate) return "中签";
+  return order.side === "buy" ? "买入" : order.side === "sell" ? "卖出" : "股息";
+}
+
+function orderStatusLabel(order: TradeOrder): string {
+  return order.reviewedExecution ? "账单成交" : STATUS_LABEL[order.status] ?? "状态未知";
 }
 
 type OrderColumnKey =
@@ -391,6 +407,8 @@ export default function TradeOrdersPanel({
   bare = false,
   recordId,
   onRefresh,
+  onDownloadJSON,
+  downloadingJSON = false,
   quotes,
   readOnly = false,
 }: {
@@ -409,6 +427,8 @@ export default function TradeOrdersPanel({
   recordId?: string;
   /** 刷新订单（实际重取数据） */
   onRefresh?: () => Promise<void> | void;
+  onDownloadJSON?: () => Promise<void>;
+  downloadingJSON?: boolean;
   quotes?: Record<string, Quote>;
   readOnly?: boolean;
 }) {
@@ -518,7 +538,7 @@ export default function TradeOrdersPanel({
         case "price":
         case "avgPrice": return order.price;
         case "currency": return currencyCode(order.market);
-        case "tradedAt": return new Date(order.tradedAt).getTime();
+        case "tradedAt": return new Date(order.reviewedExecution?.sortAt ?? order.tradedAt).getTime();
         case "amount": return order.amount;
         case "triggerPrice": return order.triggerPrice ?? 0;
         case "remainingQty": return order.status === "pending" ? order.qty : 0;
@@ -553,7 +573,7 @@ export default function TradeOrdersPanel({
   const searchedOrders = useMemo(() => {
     if (!searchKeyword) return sortedOrders;
     return sortedOrders.filter((order) => {
-      const haystack = [order.code, order.name, order.orderNo, order.market]
+      const haystack = [order.code, order.name, order.orderNo, order.market, ...(order.relatedOrderNos ?? [])]
         .map((value) => String(value ?? "").toLowerCase())
         .join(" ");
       return haystack.includes(searchKeyword);
@@ -569,11 +589,11 @@ export default function TradeOrdersPanel({
     for (const order of sortedOrders) {
       const code = String(order.code ?? "").toLowerCase();
       const name = String(order.name ?? "");
-      const orderNo = String(order.orderNo ?? "");
+      const orderNumbers = [order.orderNo, ...(order.relatedOrderNos ?? [])].filter(Boolean);
       const candidates: Array<{ label: string; sub: string; key: string; match: string }> = [
         { label: order.code, sub: name, key: `code:${order.code.toUpperCase()}:${order.market}`, match: code },
         { label: name, sub: order.code, key: `name:${name}`, match: name.toLowerCase() },
-        { label: order.orderNo, sub: `${order.code} · ${name}`, key: `no:${orderNo}`, match: orderNo.toLowerCase() }
+        ...orderNumbers.map(orderNo => ({label: orderNo, sub: `${order.code} · ${name}`, key: `no:${orderNo}`, match: orderNo.toLowerCase()})),
       ];
       for (const candidate of candidates) {
         if (out.length >= 8) break;
@@ -932,6 +952,7 @@ export default function TradeOrdersPanel({
     const currency = meta.currency;
     switch (key) {
       case "orderNo":
+        if (!order.orderNo) return <span className="text-muted">—</span>;
         return (
           <button
             type="button"
@@ -967,7 +988,7 @@ export default function TradeOrdersPanel({
                     : order.status === "imported_suspended" ? <path d="M4 3v6M8 3v6" /> : <path d="M3 3l6 6M9 3l-6 6" />}
               </svg>
             </span>
-            {STATUS_LABEL[order.status] ?? "状态未知"}
+            {orderStatusLabel(order)}
           </span>
         );
       case "market":
@@ -996,15 +1017,15 @@ export default function TradeOrdersPanel({
           <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold ${
             order.side === "buy" ? "bg-up-bg text-up" : order.side === "sell" ? "bg-down-bg text-down" : "bg-bg-gray text-muted"
           }`}>
-            {order.side === "buy" ? "买入" : order.side === "sell" ? "卖出" : "股息"}
+            {orderSideLabel(order)}
           </span>
         );
       case "orderType": return <span className="text-muted">{orderTypeLabel(order)}</span>;
       case "qty": return <span className="tabular-nums text-ink">{fmtQty(order.qty)}</span>;
-      case "price": return <span className="tabular-nums text-ink">{fmtPrice(order.price, currency, order.market)}</span>;
+      case "price": return <span className="tabular-nums text-ink">{order.reviewedExecution ? "—" : fmtPrice(order.price, currency, order.market)}</span>;
       case "triggerPrice": return <span className="tabular-nums text-faint">{order.triggerPrice != null ? fmtPrice(order.triggerPrice, currency, order.market) : "—"}</span>;
       case "currency": return <span className="font-mono text-muted">{currencyCode(order.market)}{order.settlementCurrency && <small className="block">结算 {order.settlementCurrency} {order.settlementAmount?.toFixed(2)}</small>}</span>;
-      case "tradedAt": return <span className="block truncate tabular-nums text-muted" title={formatOrderTime(order.tradedAt, order.market)}>{formatOrderTime(order.tradedAt, order.market)}</span>;
+      case "tradedAt": return <span className="block truncate tabular-nums text-muted" title={executionTimeLabel(order)}>{executionTimeLabel(order)}</span>;
       case "avgPrice": return <span className="tabular-nums text-ink">{order.status === "imported_suspended" ? "—" : fmtPrice(order.price, currency, order.market)}</span>;
       case "filledQty": return (
         <span className="inline-flex items-center justify-end gap-1.5 tabular-nums">
@@ -1016,7 +1037,7 @@ export default function TradeOrdersPanel({
       case "remainingQty": return <span className="tabular-nums text-muted">{order.status === "pending" ? fmtQty(order.qty) : "0"}</span>;
       case "cancelledQty": return <span className="tabular-nums text-muted">{order.status === "cancelled" || order.status === "expired" ? fmtQty(order.qty) : "0"}</span>;
       case "validity": return <span className="text-muted">{validityLabel(order)}</span>;
-      case "session": return <span className="text-muted">{order.session || "盘中+盘前盘后"}</span>;
+      case "session": return <span className="text-muted">{order.session || (order.reviewedExecution ? "—" : "盘中+盘前盘后")}</span>;
       case "triggerStatus": return <span className="text-muted">{order.triggerStatus || "—"}</span>;
       case "rejectReason": return <span className="text-faint">—</span>;
       case "actions":
@@ -1065,13 +1086,15 @@ export default function TradeOrdersPanel({
   };
 
   function compactRow(order: TradeOrder) {
-    const date = formatOrderTime(order.tradedAt, order.market);
+    const date = executionTimeLabel(order);
     const [orderDay, clock, zone] = date.split(" ");
     const today = tab === "today";
     const icon = stockIcons[`${order.market.toUpperCase()}:${order.code.toUpperCase()}`];
-    const side = order.side === "buy" ? "买入" : order.side === "sell" ? "卖出" : "股息";
-    const price = order.orderPrice === undefined
+    const side = orderSideLabel(order);
+    const status = orderStatusLabel(order);
+    const limitPrice = order.orderPrice === undefined
       ? (order.executionModel === "source_registered_history" ? null : order.price) : order.orderPrice;
+    const price = order.reviewedExecution && !today ? order.executedPrice : limitPrice;
     const filled = order.filledQty ?? (order.status === "filled" ? order.qty : null);
     return <button className={`${styles.orderQueryRow} ${styles.queryRow}`} type="button" key={order.id} aria-label={`查看 ${order.name} 订单详情`}
       onClick={event => { event.currentTarget.focus({ preventScroll: true }); setDetailOrder(order); }}>
@@ -1086,10 +1109,10 @@ export default function TradeOrdersPanel({
       {today ? <>
         <span>{fmtTradePrice(price)}<small>{fmtTradePrice(quotes?.[order.recordId]?.price)}</small></span>
         <span>{fmtQty(order.qty)}<small>{fmtQty(filled ?? "")}</small></span>
-        <span><b className={order.side === "buy" ? styles.orderBuy : order.side === "sell" ? styles.orderSell : undefined}>{side}</b><small>{STATUS_LABEL[order.status] ?? "未知状态"}</small></span>
+        <span><b className={order.side === "buy" ? styles.orderBuy : order.side === "sell" ? styles.orderSell : undefined}>{side}</b><small>{status}</small></span>
       </> : <>
         <span>{fmtQty(order.qty)}<small>{fmtTradePrice(price)}</small></span>
-        <span><b className={order.side === "buy" ? styles.orderBuy : order.side === "sell" ? styles.orderSell : undefined}>{side}</b><small>{STATUS_LABEL[order.status] ?? "未知状态"}</small></span>
+        <span><b className={order.side === "buy" ? styles.orderBuy : order.side === "sell" ? styles.orderSell : undefined}>{side}</b><small>{status}</small></span>
         <time dateTime={order.tradedAt}>{clock ? orderDay.replaceAll("/", ".") : orderDay || "—"}
           {clock && <small><span>{clock}</span>{zone && <> <span>{zone}</span></>}</small>}
         </time>
@@ -1201,6 +1224,12 @@ export default function TradeOrdersPanel({
           </div>
           {!readOnly && tab !== "strategy" && <span className="text-xs text-muted">{searchedOrders.length} 笔</span>}
           {onRefresh && tab !== "strategy" && <RefreshButton onClick={() => void onRefresh()} title="刷新订单" busy={readOnly && loading} className={readOnly ? styles.orderQueryRefresh : undefined} />}
+          {onDownloadJSON && tab === "history" && <IconButton framed size="sm" label="下载订单 JSON" title="下载订单 JSON"
+            disabled={downloadingJSON} onClick={() => void onDownloadJSON()}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden="true">
+              <path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+            </svg>
+          </IconButton>}
           {!readOnly && tab !== "strategy" && <>
           <button
             type="button"
@@ -1814,13 +1843,15 @@ export default function TradeOrdersPanel({
         const actualFee = detail.actualFeeKnown !== false && filled
           && (detail.actualFeeKnown === true || detail.feeSource === "owner_recorded" || detail.feeSource === "broker_reported");
         const settlementCurrency = detail.settlementCurrency || currency;
-        const side = detail.side === "buy" ? "买入" : detail.side === "sell" ? "卖出" : "股息";
+        const side = orderSideLabel(detail);
         const rows: [string, React.ReactNode][] = [
           ["交易账户", detail.broker || "—"], ["订单编号", detail.orderNo ? <span key="number" className="inline-flex items-center gap-1">
             {detail.orderNo}<button type="button" className="text-[10px] underline" onClick={() => void copyOrderNo(detail)}>{copiedId === detail.id ? "已复制" : "复制"}</button>
           </span> : "—"],
+          ...(detail.relatedOrderNos?.length ? [["原件订单编号", detail.relatedOrderNos.join(" · ")] as [string, string]] : []),
           ["创建时间", detail.createdAt ? formatOrderTime(detail.createdAt, detail.market) : "—"],
-          ["成交时间", filled && detail.tradedAt ? formatOrderTime(detail.tradedAt, detail.market) : "—"],
+          ["成交时间", filled && detail.tradedAt ? executionTimeLabel(detail) : "—"],
+          ...(detail.reviewedExecution?.cashDate ? [["中签扣款日期", detail.reviewedExecution.cashDate] as [string, string]] : []),
           ["订单类型", detail.side === "dividend" ? "股息入账" : ORDER_TYPE_LABEL[detail.orderType] ?? "—"],
           ["方向", <span key="side" className={detail.side === "buy" ? styles.orderBuy : detail.side === "sell" ? styles.orderSell : undefined}>{side}</span>],
           ["委托价格", unitPrice(detail.orderPrice === undefined ? (detail.orderType ? detail.price : null) : detail.orderPrice)],
@@ -1830,7 +1861,7 @@ export default function TradeOrdersPanel({
           ["已实现盈亏", detail.realizedPnl == null ? "待核对" : money(detail.realizedPnl, detail.realizedPnlCurrency || currency)],
           ["结算币种", settlementCurrency],
           ["实际结算净额", filled && detail.settlementAmount != null ? money(detail.settlementAmount, settlementCurrency) : "—"],
-          ["订单状态", STATUS_LABEL[detail.status] ?? "未知状态"],
+          ["订单状态", orderStatusLabel(detail)],
           ...(detail.tif ? [["有效期", VALIDITY_LABEL[detail.tif] ?? detail.tif] as [string, string]] : []),
           ...(!readOnly ? [["委托数量", fmtQty(detail.qty)] as [string, string]] : []),
           ...(detail.triggerPrice != null ? [["触发价", unitPrice(detail.triggerPrice)] as [string, string]] : []),
@@ -1840,7 +1871,7 @@ export default function TradeOrdersPanel({
           ...(detail.session ? [["时段", detail.session] as [string, string]] : []),
           ...(detail.note ? [["备注", detail.note] as [string, string]] : []),
         ];
-        return <AppModal title="订单详情" size="md" className={styles.orderModal} onClose={() => setDetailOrder(null)}>
+        return <AppModal title={detail.reviewedExecution ? "账单成交详情" : "订单详情"} size="md" className={styles.orderModal} onClose={() => setDetailOrder(null)}>
           <section className={styles.orderDetail}>
             <div className={styles.orderDetailIdentity}>
               <SafeAssetImage src={icon} className="h-8 w-8 shrink-0 rounded-full object-cover"
@@ -1850,10 +1881,10 @@ export default function TradeOrdersPanel({
             <h4>交易信息</h4>
             <dl className={`${styles.orderDetailCard} ${styles.orderDetailValues}`}>{rows.map(([label, value]) =>
               <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-            <div className={styles.orderDetailHistory}><OrderHistory order={detail} /></div>
+            {!detail.reviewedExecution && <div className={styles.orderDetailHistory}><OrderHistory order={detail} /></div>}
             <div className={styles.orderDetailFees}>
               <h4>费用明细</h4>
-              <dl className={styles.orderDetailValues}><div><dt>合计费用</dt><dd>{actualFee ? money(detail.fees) : "待核对"}</dd></div></dl>
+              <dl className={styles.orderDetailValues}><div><dt>合计费用</dt><dd>{actualFee ? money(detail.fees, detail.feeCurrency || currency) : "待核对"}</dd></div></dl>
             </div>
             {!readOnly && !detail.apiManaged && !detail.historyLocked && (onEdit || onDelete || detail.status === "pending") && <div className="mt-4 flex flex-wrap justify-end gap-2">
               {detail.status === "pending" && <Capsule size="sm" variant="secondary" onClick={() => void handleCancel(detail)}>撤单</Capsule>}

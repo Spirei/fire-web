@@ -18,7 +18,7 @@ const root=path.resolve(__dirname,'..');
  if(url==='/api/quotes')return Response.json({quotes:{}});
  if(url==='/api/rates'){window.rateReads++;const data={base:'USD',rates:window.fixtureRates,quoted:Object.keys(window.fixtureRates),updatedAt:null};if(window.rateMode==='hold')return new Promise(resolve=>window.releaseRates=()=>{window.releaseRates=null;resolve(Response.json(data));});if(window.rateMode==='failed')return Response.json({message:'汇率服务暂时不可用'},{status:503});return Response.json(data);}
  if(url.includes('/funds')){if(window.fundFailure)return Response.json({message:'资金暂时无法读取'},{status:503});const balances=Object.fromEntries(FUND_CURRENCIES.map(c=>[c,c==='USD'?50:0]));return Response.json({code:0,data:{balances,cardCash:{USD:0},summaries:Object.fromEntries(FUND_CURRENCIES.map(c=>[c,{openingAsset:0,cashNetFlow:0,stockNetFlow:0,otherNetFlow:0}])),transactions:[],pagination:{total:0}}});}
- if(url.startsWith('/api/v1/orders?')){const owner=new Headers(init.headers).get('X-Alcor-Expected-Account');if(owner!==window.owner)return Response.json({message:'账号已变化'},{status:403});return Response.json({code:0,data:{orders:[window.archiveOrder,...(window.extraArchiveOrders??[])],coverage:{truncated:false}}});}
+ if(url.startsWith('/api/v1/orders?')){const owner=new Headers(init.headers).get('X-Alcor-Expected-Account');if(owner!==window.owner)return Response.json({message:'账号已变化'},{status:403});const reviewed=url.includes('includeReviewedHistory=1')?window.reviewedStatementOrders??[]:[];const orders=[window.archiveOrder,...(window.extraArchiveOrders??[]),...reviewed];if(url.includes('download=json'))return Response.json({schema:1,orders},{headers:{'content-disposition':'attachment; filename="fire-orders.json"'}});return Response.json({code:0,data:{orders,coverage:{truncated:false}}});}
  if(url.startsWith('/api/personal-data-transfer/daily-results')){
   const params=new URL(url,location.origin).searchParams;
   const day={day:'2026-11-13',revision:1,state:'complete',pnl:'5',equity:'200',currency:'USD'};
@@ -337,6 +337,34 @@ const root=path.resolve(__dirname,'..');
   assert(await queryCard.getByRole('region',{name:'订单结果'}).evaluate(el=>el===document.activeElement && el.getBoundingClientRect().top>=0 && el.getBoundingClientRect().top<innerHeight/2),'paging scrolls to the order results');
   await page.setViewportSize({width:1280,height:800});
   assert.equal(await pageButtons.count(),7,'the wide order card shows seven page numbers');
+  await page.evaluate(()=>{
+   window.reviewedStatementOrders=Array.from({length:61},(_,i)=>({...window.archiveOrder,
+    id:'statement-'+i,recordId:'statement-cn',orderNo:'',relatedOrderNos:i===0?['synthetic-broker-order']:[],market:'CN',code:'600019',name:'宝钢股份',
+    currency:'CNY',settlementCurrency:'CNY',settlementAmount:151.07,fees:1,actualFeeKnown:true,feeCurrency:'CNY',
+    createdAt:null,tradedAt:'2025-09-05T00:00:00+08:00',orderType:null,orderPrice:null,orderActivity:null,
+    reviewedExecution:{sourceId:'file-id',eventId:'event-'+i,dateOnly:true,sortAt:'2025-09-05T00:00:00+08:00',cashDate:null}}));
+   window.dispatchEvent(new Event('fire:orders-updated'));
+  });
+  for(const keyword of ['宝钢','600019']){
+   await orderSearch.fill(keyword);
+   await orderSearch.press('Enter');
+   await queryCard.getByText('第 1 / 7 页 · 共 61 笔').waitFor();
+   assert.equal(await queryCard.getByRole('button',{name:/查看 宝钢股份 订单详情/}).count(),10);
+  }
+  await queryCard.getByRole('button',{name:/查看 宝钢股份 订单详情/}).first().click();
+  const reviewedDetail=page.getByRole('dialog',{name:'账单成交详情'});
+  await reviewedDetail.getByText('2025/09/05',{exact:true}).waitFor();
+  assert(await reviewedDetail.getByText('CNY 1.00',{exact:true}).isVisible());
+  assert.doesNotMatch(await reviewedDetail.innerText(),/00:00:00/);
+  await reviewedDetail.getByRole('button',{name:'关闭'}).click();
+  const [orderFile]=await Promise.all([page.waitForEvent('download'),queryCard.getByRole('button',{name:'下载订单 JSON'}).click()]);
+  assert.equal(orderFile.suggestedFilename(),'fire-orders.json');
+  const parsedOrderFile=JSON.parse(fs.readFileSync(await orderFile.path(),'utf8'));
+  assert.equal(parsedOrderFile.orders.filter(row=>row.code==='600019').length,61);
+  await orderSearch.fill('synthetic-broker-order');
+  await orderSearch.press('Enter');
+  await queryCard.getByRole('button',{name:/查看 宝钢股份 订单详情/}).waitFor();
+  assert.equal(await queryCard.getByRole('button',{name:/查看 宝钢股份 订单详情/}).count(),1);
   await page.getByRole('button',{name:'持仓',exact:true}).click();
   const positionQuery=page.getByRole('region',{name:'持仓查询'});
   const positionRow=positionQuery.getByRole('button',{name:/Apple Position.*15.0068/});

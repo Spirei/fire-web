@@ -64,6 +64,7 @@ export interface TradeOrder {
   id: string;
   /** 唯一订单号（10 位数字），每笔成交生成一次且不可变更 */
   orderNo: string;
+  relatedOrderNos?: string[];
   accountMarket?: string;
   settlementCurrency?: string;
   settlementAmount?: number;
@@ -73,6 +74,8 @@ export interface TradeOrder {
   historicalCoverageKnown?: boolean;
   actualFeeKnown?: boolean;
   feeSource?: string;
+  feeCurrency?: string;
+  reviewedExecution?: {sourceId: string; eventId: string; dateOnly: boolean; sortAt: string; cashDate: string | null};
   orderPrice?: number | null;
   executedPrice?: number | null;
   filledQty?: number | null;

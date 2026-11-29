@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import TradeOrdersPanel from "@/components/TradeOrdersPanel";
-import { readAnalysisOrders } from "@/lib/analysisOrders";
+import { readManagedOrderFile, readManagedOrders } from "@/lib/analysisOrders";
 import { PlatformRequestError } from "@/lib/platformRequest";
 import { usePrivateReadRevision } from "@/lib/usePrivateReadRevision";
 import { useWorkspaceForeground } from "@/lib/useWorkspaceForeground";
@@ -20,6 +20,9 @@ export default function ArchivedOrderQuery({ ownerId, active }: { ownerId: strin
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
+  const [downloading, setDownloading] = useState(false);
+  const download = useRef<AbortController>(null);
+  useEffect(() => () => download.current?.abort(), [ownerId]);
   useEffect(() => {
     const invalidate = () => setRefresh(value => value + 1);
     window.addEventListener("fire:orders-updated", invalidate);
@@ -33,10 +36,11 @@ export default function ArchivedOrderQuery({ ownerId, active }: { ownerId: strin
     const controller = new AbortController();
     setLoading(true);
     setError("");
-    void readAnalysisOrders(ownerId, controller.signal, true).then(next => {
+    void readManagedOrders(ownerId, controller.signal).then(next => {
       if (controller.signal.aborted) return;
       lastRead.current = { ownerId, revision, refresh, at: Date.now() };
-      setResult({ ownerId, orders: next });
+      setResult({ ownerId, orders: next.orders });
+      if (next.reviewedHistory?.unresolvedPositions) setError(`有 ${next.reviewedHistory.unresolvedPositions} 只证券的导入流水仍待核对`);
     }).catch(error => {
       if (controller.signal.aborted) return;
       if (error instanceof PlatformRequestError && [401, 403, 409].includes(error.status ?? 0)) {
@@ -49,9 +53,33 @@ export default function ArchivedOrderQuery({ ownerId, active }: { ownerId: strin
   }, [active, foreground, ownerId, refresh, revision]);
 
   if (!active) return null;
+  async function downloadOrders() {
+    if (download.current) return;
+    const controller = new AbortController();
+    download.current = controller;
+    setDownloading(true);
+    try {
+      const file = await readManagedOrderFile(ownerId, controller.signal);
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "fire-orders.json";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "订单 JSON 下载失败");
+    } finally {
+      if (download.current === controller) {
+        download.current = null;
+        setDownloading(false);
+      }
+    }
+  }
   return <>
     {error && <p role="alert" className="px-3 py-2 text-xs text-muted">{error}</p>}
     <TradeOrdersPanel ownerId={ownerId} orders={result?.ownerId === ownerId ? result.orders : []} loading={loading} stockIcons={stockIcons} bare readOnly
-      storageKey="fire:data-management-orders" onRefresh={() => setRefresh(value => value + 1)} />
+      storageKey="fire:data-management-orders" onRefresh={() => setRefresh(value => value + 1)}
+      onDownloadJSON={downloadOrders} downloadingJSON={downloading} />
   </>;
 }

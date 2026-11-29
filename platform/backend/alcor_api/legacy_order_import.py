@@ -185,6 +185,24 @@ def reviewed_income_archive(raw, expected_owner):
             identities.add((market, symbol))
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
         raise HTTPException(422, "已核对历史流水格式无效") from exc
+    return value
+
+
+async def latest_archive(conn, instance, owner, filename):
+    return await (await conn.execute(
+        """SELECT id,raw,sha256 FROM legacy_order_import_sources
+           WHERE owner_id=%s AND origin_instance=%s AND filename=%s
+           ORDER BY created_at DESC,id DESC LIMIT 1""", (owner, instance, filename),
+    )).fetchone()
+
+
+def archive_bytes(row, *, instance, owner, kind):
+    raw = bytes(row["raw"])
+    digest = row["sha256"]
+    identity = uuid5(NAMESPACE_URL, f"fire:{kind}:{instance}:{owner}:{digest}")
+    if row["id"] != identity or hashlib.sha256(raw).hexdigest() != digest:
+        raise HTTPException(409, "保存记录完整性核对失败")
+    return raw
 
 
 def economic_signature(order):
@@ -777,21 +795,6 @@ def mount_order_import(app, db):
                                  "orderCount": saved["count"], "savedAt": saved["created_at"].isoformat()},
                                 headers={"Cache-Control": "no-store, private"})
 
-    async def latest_archive(conn, owner, filename):
-        return await (await conn.execute(
-            """SELECT id,raw,sha256 FROM legacy_order_import_sources
-               WHERE owner_id=%s AND origin_instance=%s AND filename=%s
-               ORDER BY created_at DESC,id DESC LIMIT 1""", (owner, db.settings.instance_id, filename),
-        )).fetchone()
-
-    def archive_bytes(row, *, owner, kind):
-        raw = bytes(row["raw"])
-        digest = row["sha256"]
-        identity = uuid5(NAMESPACE_URL, f"fire:{kind}:{db.settings.instance_id}:{owner}:{digest}")
-        if row["id"] != identity or hashlib.sha256(raw).hexdigest() != digest:
-            raise HTTPException(409, "保存记录完整性核对失败")
-        return raw
-
     @app.get("/api/trading/history/import/longbridge-archive-current")
     @app.get("/api/trading/history/import/reviewed-income-archive-current")
     async def current_archive(request: Request):
@@ -801,12 +804,12 @@ def mount_order_import(app, db):
         headers = {"Cache-Control": "no-store, private"}
         async with db.connection() as conn, conn.transaction():
             await lock_read_identity(conn, who)
-            row = await latest_archive(conn, who.id, filename)
+            row = await latest_archive(conn, db.settings.instance_id, who.id, filename)
             if not row:
                 return Response(status_code=204, headers=headers)
             headers["X-Content-SHA256"] = row["sha256"]
             kind = "reviewed-income-archive" if income else "longbridge-archive"
-            return Response(archive_bytes(row, owner=who.id, kind=kind), headers=headers, media_type="application/json" if income else
+            return Response(archive_bytes(row, instance=db.settings.instance_id, owner=who.id, kind=kind), headers=headers, media_type="application/json" if income else
                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
     @app.put("/api/trading/history/import/reviewed-income-archive/{digest}")
@@ -828,9 +831,9 @@ def mount_order_import(app, db):
         async with db.connection() as conn, conn.transaction():
             await lock_mutation_identity(conn, who, require_admin=False)
             await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("reviewed-income-archive:" + who.id,))
-            previous = await latest_archive(conn, who.id, REVIEWED_INCOME_ARCHIVE)
+            previous = await latest_archive(conn, instance, who.id, REVIEWED_INCOME_ARCHIVE)
             if previous and previous["sha256"] == digest:
-                archive_bytes(previous, owner=who.id, kind="reviewed-income-archive")
+                archive_bytes(previous, instance=instance, owner=who.id, kind="reviewed-income-archive")
             else:
                 if base != (previous["sha256"] if previous else "none"):
                     raise HTTPException(409, "历史流水已有更新，请重新核对")

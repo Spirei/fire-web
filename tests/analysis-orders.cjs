@@ -15,5 +15,8 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('lib/analysisOrders.ts','u
     response=invalid;await assert.rejects(exportsValue.readAnalysisOrders('owner-uuid'),/历史订单格式无效/);
   }
   response={code:0,data:{orders:[]}};assert.equal((await exportsValue.readAnalysisOrders('owner-uuid')).length,0);
+  response={code:0,data:{orders,reviewedHistory:{unresolvedPositions:1}}};
+  assert.equal(await exportsValue.readManagedOrders('owner-uuid',signal),response.data);
+  assert.equal(observed.path,'/api/v1/orders?scope=all&includeAppOrders=1&includeOrderHistory=1&includeReviewedHistory=1');
   console.log('PASS analysis history: wrapped v1 orders, 451 source rows, owner/cancellation binding, invalid responses never become empty history');
 })().catch(error=>{console.error(error);process.exitCode=1});

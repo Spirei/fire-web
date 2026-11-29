@@ -181,6 +181,7 @@ export default function RecordsApp({
   const recordsRef = useRef(records);
   const recordsSyncRef = useRef<ReturnType<typeof createRecordsRefresh> | null>(null);
   const accountChangeStamp = useRef<string | undefined>(undefined);
+  const orderHistoryStamp = useRef<string | undefined>(undefined);
   recordsRef.current = records;
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
   const quotesRef = useRef<Record<string, Quote>>({});
@@ -732,6 +733,7 @@ export default function RecordsApp({
         const state = await platformRequest<{
           userId: string; instanceId: string; epoch: string; revisions: Record<string, number | null>;
           domains?: Record<string, { lastChangedAt?: string | null }>;
+          orderHistoryChange?: { stamp: string; changedAt: string } | null;
         }>("/api/account/changes", {
           signal, headers: { ...accountReadHeaders(user.id), "X-CSRF-Token": sessionCsrf },
         }, 8000).catch(error => {
@@ -748,6 +750,15 @@ export default function RecordsApp({
         const changedSinceRender = domains.some(domain => Date.parse(state.domains?.[domain]?.lastChangedAt ?? "") > initialNow);
         if (previous === undefined ? changedSinceRender : stamp !== previous) {
           window.dispatchEvent(new Event("fire:records-updated"));
+        }
+        if (state.orderHistoryChange !== undefined) {
+          const history = state.orderHistoryChange;
+          const next = JSON.stringify([state.userId, state.instanceId, state.epoch, history?.stamp]);
+          const prior = orderHistoryStamp.current;
+          orderHistoryStamp.current = next;
+          if (prior === undefined ? Date.parse(history?.changedAt ?? "") > initialNow : next !== prior) {
+            window.dispatchEvent(new Event("fire:orders-updated"));
+          }
         }
       },
     });

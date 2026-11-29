@@ -21,7 +21,7 @@ from .internal_orders import InternalOrders
 from .legacy_identity import assert_native_origin, native_identity, web_identity
 from .legacy_trade_commands import correction, number
 from .legacy_trade_services import LegacyRecordedTrading, LegacyTradeCorrections
-from .legacy_trading_snapshot import fee_transport, scalar, snapshot_in_transaction
+from .legacy_trading_snapshot import exact_scalar, fee_transport, scalar, snapshot_in_transaction
 from .native_app_auth import CLIENT
 from .profile_http import bounded_body
 from .security import COOKIE, identity, lock_mutation_identity
@@ -497,13 +497,17 @@ def mount_legacy_flat_orders(app):
         try:
             who = await order_identity(request, db, write=action != "list")
             if action == "list":
+                from .native_trade_sync import fetch_orders, order_projection, order_time
+
+                managed = version == 1 and request.query_params.get("includeReviewedHistory") == "1"
+                downloading = managed and request.query_params.get("download") == "json"
                 async with db.connection() as conn, conn.transaction():
                     include_history = request.query_params.get("includeOrderHistory") == "1"
-                    orders = await snapshot(conn, who, include_order_history=include_history)
+                    orders = await snapshot(conn, who, exact=downloading, include_order_history=include_history)
+                    mirrored = []
                     if request.query_params.get("includeAppOrders") == "1":
-                        from .native_trade_sync import fetch_orders, order_projection, order_time
-
-                        mirrored = await fetch_orders(conn, who.id, limit=5000, record_id=request.query_params.get("recordId") or None)
+                        mirrored = await fetch_orders(conn, who.id, limit=None if managed else 5000,
+                                                      record_id=request.query_params.get("recordId") or None)
                         existing = {order["id"] for order in orders["orders"]}
                         orders["orders"] = sorted(
                             orders["orders"] + [
@@ -514,7 +518,36 @@ def mount_legacy_flat_orders(app):
                             key=lambda item: (order_time(item["tradedAt"]), item["id"]),
                             reverse=True,
                         )
-                    value = scalar(select_orders(orders, request.query_params))
+                    reviewed_history = None
+                    workbook_history = None
+                    if managed:
+                        from .longbridge_order_history import merge_workbook_orders
+                        from .reviewed_order_history import merge_statement_orders
+
+                        combined, reviewed_history = await merge_statement_orders(
+                            conn, db.settings, who.id, orders["orders"], include_evidence=downloading,
+                        )
+                        combined, workbook_history = await merge_workbook_orders(
+                            conn, db.settings, who.id, combined, include_evidence=downloading,
+                        )
+                        orders["orders"] = sorted(combined, key=lambda row: (
+                            order_time((row.get("reviewedExecution") or {}).get("sortAt") or row["tradedAt"]), row["id"],
+                        ), reverse=True)
+                    if managed:
+                        # The management browser paginates the complete owner data locally.
+                        query = dict(request.query_params, limit=str(len(orders["orders"])))
+                        value = select_orders(orders, query, maximum=max(1, len(orders["orders"])))
+                    else:
+                        value = select_orders(orders, request.query_params)
+                    if reviewed_history is not None:
+                        value["reviewedHistory"] = reviewed_history
+                    if workbook_history is not None:
+                        value["longbridgeWorkbook"] = workbook_history
+                    if downloading:
+                        headers["Content-Disposition"] = 'attachment; filename="fire-orders.json"'
+                        value["appOrders"] = [{"order": row["item"], "history": row["history"]} for row in mirrored]
+                        return JSONResponse(exact_scalar({"schema": 1, **value}), headers=headers)
+                    value = scalar(value)
             else:
                 if request.query_params:
                     raise HTTPException(400, "不支持查询参数")

@@ -245,6 +245,24 @@ class AccountSignals:
             }
             if devices:
                 return {**result, "device": device}
+            if allow_fire_web:
+                # The saved original is versioned separately from the trading ledger.
+                from .legacy_order_import import LONG_BRIDGE_ARCHIVE, REVIEWED_INCOME_ARCHIVE
+
+                archive = await (await conn.execute(
+                    """WITH archive_heads AS (
+                           SELECT DISTINCT ON (filename) filename,id,created_at FROM legacy_order_import_sources
+                           WHERE owner_id=%(owner)s AND origin_instance=%(instance)s AND filename=ANY(%(files)s)
+                           ORDER BY filename,created_at DESC,id DESC
+                       ) SELECT array_agg(id::text ORDER BY filename) AS archives, max(created_at) AS archive_at,
+                                (SELECT max(synced_at) FROM native_synced_orders WHERE owner_id=%(owner)s) AS orders_at,
+                                (SELECT max(synced_at) FROM native_synced_fills WHERE owner_id=%(owner)s) AS fills_at
+                         FROM archive_heads""",
+                    {"owner": who.id, "instance": scope["instanceId"], "files": [LONG_BRIDGE_ARCHIVE, REVIEWED_INCOME_ARCHIVE]},
+                )).fetchone()
+                dates = [stamp.isoformat() for stamp in (archive["archive_at"], archive["orders_at"], archive["fills_at"]) if stamp]
+                result["orderHistoryChange"] = ({"stamp": fingerprint([archive["archives"], dates]),
+                                                   "changedAt": max(dates)} if dates else None)
             rows = await (
                 await conn.execute(
                     "SELECT domain,revision,changed_at FROM account_change_revisions WHERE owner_id=%s",
