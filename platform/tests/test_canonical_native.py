@@ -5,7 +5,9 @@ import hashlib
 from urllib.parse import parse_qs, urlsplit
 
 import test_legacy_identity as old
+from cryptography.hazmat.primitives.asymmetric import ec
 from alcor_api.native_app_auth import CLIENT, REDIRECT
+from test_native_qr_login import permission_proof, public_key
 
 # The original contract tests must pass with the extracted shared operations.
 test_legacy_native_rotation = old.test_native_v2_login_has_no_cookie_coupling_and_tokens_rotate_without_replay
@@ -62,6 +64,7 @@ async def test_canonical_login_strict_client_origin_and_cookie_independent_grant
 
 
 async def test_canonical_pkce_and_consent_share_legacy_grants_without_cookie_fallback(client, admin):
+    key = ec.generate_private_key(ec.SECP256R1())
     verifier = "x" * 43
     data = {
         "client_id": CLIENT,
@@ -84,6 +87,7 @@ async def test_canonical_pkce_and_consent_share_legacy_grants_without_cookie_fal
         "redirect_uri": REDIRECT,
         "code": code,
         "code_verifier": verifier,
+        "approval_key": public_key(key),
     }
     assert (
         await client.post("/api/client/token", json=payload | {"code_verifier": "z" * 43})
@@ -102,9 +106,10 @@ async def test_canonical_pkce_and_consent_share_legacy_grants_without_cookie_fal
         "/api/client/consent", json={"client_id": CLIENT, "revision": descriptor["revision"]}, headers=headers
     )
     assert result.json()["status"] == "unchanged"
-    upgraded = await client.post(
-        "/api/client/permissions", json={"client_id": CLIENT, "scope": "security.write"}, headers=headers
-    )
+    permissions = {"client_id": CLIENT, "scope": "security.write"}
+    assert (await client.post("/api/client/permissions", json=permissions, headers=headers)).status_code == 403
+    proof = await permission_proof(client, key, headers, "permissions", "security.write", "/api/client/device-proof")
+    upgraded = await client.post("/api/client/permissions", json=permissions | proof, headers=headers)
     assert upgraded.status_code == 200, upgraded.text
     assert upgraded.json()["replaces_grant_id"] == pair["grant_id"]
     assert (await client.get("/api/client/me", headers=headers)).json()["scope"] == pair["scope"]

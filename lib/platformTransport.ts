@@ -44,6 +44,8 @@ const forward = [
   "sec-fetch-site",
   "sec-fetch-mode",
   "sec-fetch-dest",
+  "x-fire-qr-peer",
+  "x-fire-qr-peer-proof",
 ];
 const excluded = new Set([
   "connection",

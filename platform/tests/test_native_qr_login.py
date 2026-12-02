@@ -1,0 +1,252 @@
+import asyncio
+import base64
+import secrets
+
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from alcor_api.app_api import APP_PREFIX
+from alcor_api.cli import create_user
+from alcor_api.native_app_auth import BASE_SCOPE
+from alcor_api.security import digest
+from test_app_connection_protocol import protocol
+
+
+PATH = '/api/v2/auth/qr-login'
+PROOF = '/api/v2/auth/device-proof'
+APP_QR = APP_PREFIX + '/auth/qr-login'
+APP_PROOF = APP_PREFIX + '/auth/device-proof'
+
+
+def encoded(value):
+    return base64.urlsafe_b64encode(value).decode().rstrip('=')
+
+
+def public_key(key):
+    return encoded(key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint))
+
+
+def signed(key, *fields):
+    return encoded(key.sign('\n'.join(fields).encode(), ec.ECDSA(hashes.SHA256())))
+
+
+def bearer(result):
+    return {'authorization': 'Bearer ' + result['access_token']}
+
+
+async def connect(client, key=None, username='AdminOne', *, prefix='/api/v2'):
+    body = {'client_id': 'fire-ios', 'username': username, 'password': 'Synthetic9Pass'}
+    if key is not None:
+        body['approval_key'] = public_key(key)
+    response = await client.post(prefix + '/auth/login', json=body)
+    assert response.status_code == 200, response.text
+    return response.json()['data']
+
+
+async def request(client, action, *, headers=None, path=PATH, **fields):
+    return await client.post(path, json={'client_id': 'fire-ios', 'action': action, **fields}, headers=headers)
+
+
+async def start(client, *, account='adminone', path=PATH):
+    verifier, code = secrets.token_hex(32), f'{secrets.randbelow(1_000_000):06d}'
+    target_key = ec.generate_private_key(ec.SECP256R1())
+    response = await request(client, 'start', path=path, verifier=verifier, device='iphone',
+                             account=account, approval_key=public_key(target_key))
+    assert response.status_code == 200, response.text
+    protocol(response, 2)
+    pending = response.json()['data']
+    assert set(pending) == {'status', 'ticket', 'expires_in'}
+    assert pending['status'] == 'pending' and pending['expires_in'] == 120
+    return {'ticket': pending['ticket'], 'verifier': verifier}, code, target_key
+
+
+async def approve(client, target, code, key, source, headers=None, *, path=PATH):
+    fields = {'ticket': target['ticket'], 'code_hash': digest('alcor-qr-code-v3\n' + target['ticket'] + '\n' + code)}
+    return await request(client, 'approve', path=path, **fields, headers=bearer(source) if headers is None else headers,
+                         signature=signed(key, 'alcor-qr-approve-v3', source['grant_id'], fields['ticket'], fields['code_hash']))
+
+
+async def permission_proof(client, key, headers, operation, value, path=PROOF):
+    response = await client.post(path, json={'client_id': 'fire-ios', 'operation': operation, 'value': value}, headers=headers)
+    assert response.status_code == 200, response.text
+    obj = response.json()
+    token = obj.get('data', obj)['challenge']
+    return {'device_challenge': token,
+            'device_signature': signed(key, 'alcor-device-proof-v1', token, operation, value)}
+
+
+async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, admin):
+    response = await client.get(APP_PREFIX + '/auth/config')
+    protocol(response, 2)
+    config = response.json()['data']['native_login']
+    assert config['qr_login'] == {'version': 3, 'path': APP_QR, 'expires_in': 120, 'poll_interval': 3}
+    assert config['device_proof'] == {'version': 1, 'path': APP_PROOF}
+
+    source_key = ec.generate_private_key(ec.SECP256R1())
+    source = await connect(client, source_key, prefix=APP_PREFIX)
+    target, code, target_key = await start(client, path=APP_QR)
+    # The fixture already has a signed-in Web cookie and CSRF token.
+    assert (await approve(client, target, code, source_key, source, {}, path=APP_QR)).status_code == 401
+    assert (await approve(client, target, code, source_key, source)).status_code == 200
+    assert (await request(client, 'poll', path=APP_QR, **target)).json()['data'] == {'status': 'approved'}
+    claimed = await request(client, 'claim', path=APP_QR, **target, code=code)
+    protocol(claimed, 2)
+    assert claimed.status_code == 200, claimed.text
+    pair = claimed.json()['data']
+    headers = bearer(pair)
+    profile = APP_PREFIX + '/auth/me'
+    assert (await client.get(profile, headers=headers)).status_code == 401
+    assert (await request(client, 'activate', **target, grant_id=pair['grant_id'])).json()['data'] == {'status': 'activated'}
+    assert pair['user']['id'] == admin and pair['grant_id'] != source['grant_id']
+    assert (await client.get(profile, headers=headers)).json()['data'] == pair['user']
+
+    proof_request = {'client_id': 'fire-ios', 'operation': 'permissions', 'value': 'profile.write'}
+    assert (await client.post(APP_PROOF, json=proof_request)).status_code == 401
+    proof = await permission_proof(client, target_key, headers, 'permissions', 'profile.write', APP_PROOF)
+    command = {'client_id': 'fire-ios', 'scope': 'profile.write'} | proof
+    upgraded = await client.post('/api/v2/auth/permissions', json=command, headers=headers)
+    assert upgraded.status_code == 200, upgraded.text
+    assert upgraded.json()['data']['replaces_grant_id'] == pair['grant_id']
+    assert (await client.post(APP_PREFIX + '/auth/permissions', json=command, headers=headers)).status_code == 403
+
+
+async def test_native_qr_requires_device_account_and_code_then_activates_once(client, admin, db, settings):
+    config = (await client.get('/api/v2/auth/config')).json()['data']['native_login']
+    assert config['qr_login'] == {'version': 3, 'path': PATH, 'expires_in': 120, 'poll_interval': 3}
+    assert 'qr_login' not in (await client.get('/api/v1/auth/config')).json()['data']['native_login']
+    source_key = ec.generate_private_key(ec.SECP256R1())
+    source = await connect(client, source_key)
+    headers = bearer(source)
+    target, code, target_key = await start(client)
+    ticket = target['ticket']
+    async with db.connection() as conn:
+        row = await (await conn.execute('SELECT * FROM identity_challenges WHERE id=%s', (digest(ticket),))).fetchone()
+        assert row['user_id'] is None and row['binding'] == digest(target['verifier'])
+        assert 'code_hash' not in row['payload'] and row['payload']['account'] == admin
+    assert (await request(client, 'poll', **target)).json()['data'] == {'status': 'pending'}
+    assert (await approve(client, target, code, source_key, source, {})).status_code == 401
+    assert (await approve(client, target, code, source_key, source, {**headers, 'origin': 'http://elsewhere'})).status_code == 403
+    assert (await approve(client, target, code, target_key, source)).status_code == 403
+    await create_user(settings, 'OtherAccount', 'Synthetic9Pass', role='user')
+    other = await connect(client, target_key, 'OtherAccount')
+    assert (await approve(client, target, code, target_key, other)).status_code == 403
+    another_grant = await connect(client, source_key)
+    assert (await approve(client, target, code, source_key, source, bearer(another_grant))).status_code == 403
+    assert (await approve(client, target, code, source_key, source)).json()['data'] == {'status': 'approved'}
+    assert (await approve(client, target, code, source_key, source)).status_code == 409
+    assert (await request(client, 'poll', ticket=ticket, verifier=secrets.token_hex(32))).status_code == 409
+    assert (await request(client, 'poll', **target)).json()['data'] == {'status': 'approved'}
+    assert (await request(client, 'claim', **target)).status_code == 400
+    incorrect = f'{(int(code) + 1) % 1_000_000:06d}'
+    assert (await request(client, 'claim', **target, code=incorrect)).status_code == 403
+    races = await asyncio.gather(*(request(client, 'claim', **target, code=code) for _ in range(2)))
+    assert sorted(reply.status_code for reply in races) == [200, 409]
+    success = next(reply for reply in races if reply.status_code == 200)
+    protocol(success, 2)
+    result = success.json()['data']
+    assert result['user']['id'] == admin and result['scope'] == BASE_SCOPE and result['user']['role'] == 'user'
+    assert result['grant_id'] != source['grant_id']
+    assert (await client.get('/api/v2/auth/me', headers=bearer(result))).status_code == 401
+    assert (await request(client, 'activate', ticket=ticket, verifier=secrets.token_hex(32), grant_id=result['grant_id'])).status_code == 409
+    activated = await asyncio.gather(*(request(client, 'activate', **target, grant_id=result['grant_id']) for _ in range(2)))
+    assert all(reply.json()['data']['status'] == 'activated' for reply in activated)
+    profile = await client.get('/api/v2/auth/me', headers=bearer(result))
+    assert profile.json()['data'] == result['user']
+    assert (await request(client, 'poll', **target)).status_code == 409
+    assert (await request(client, 'cancel', **target)).json()['data']['status'] == 'activated'
+    assert (await client.get('/api/v2/auth/me', headers=headers)).status_code == 200
+    await permission_proof(client, target_key, bearer(result), 'permissions', 'profile.write')
+    async with db.connection() as conn:
+        row = await (await conn.execute("SELECT count(*) AS total FROM audit_events WHERE action='identity.app.qr_login' AND actor_id=%s", (admin,))).fetchone()
+        assert row['total'] == 1
+
+
+@pytest.mark.parametrize('reason', ['expired', 'cancelled', 'revoked', 'security-change', 'lost-receipt'])
+async def test_native_qr_never_leaves_an_active_session_without_activation(client, admin, db, reason):
+    key = ec.generate_private_key(ec.SECP256R1())
+    source = await connect(client, key)
+    target, code, _ = await start(client)
+    pending = None
+    if reason == 'expired':
+        async with db.connection() as conn:
+            await conn.execute('UPDATE identity_challenges SET expires_at=clock_timestamp() WHERE id=%s', (digest(target['ticket']),))
+        assert (await approve(client, target, code, key, source)).status_code == 409
+    else:
+        assert (await approve(client, target, code, key, source)).status_code == 200
+        if reason in {'revoked', 'lost-receipt', 'cancelled'}:
+            pending = (await request(client, 'claim', **target, code=code)).json()['data']
+        if reason == 'cancelled':
+            assert (await request(client, 'cancel', ticket=target['ticket'], verifier=secrets.token_hex(32))).status_code == 409
+            assert (await request(client, 'cancel', **target)).json()['data']['status'] == 'cancelled'
+            assert (await request(client, 'activate', **target, grant_id=pending['grant_id'])).status_code == 409
+        elif reason == 'revoked':
+            assert (await client.post('/api/v2/auth/revoke', json={'client_id': 'fire-ios', 'token': source['refresh_token']})).status_code == 200
+            assert (await request(client, 'activate', **target, grant_id=pending['grant_id'])).status_code == 409
+        elif reason == 'security-change':
+            async with db.connection() as conn:
+                await conn.execute('UPDATE users SET session_version=session_version+1 WHERE id=%s', (admin,))
+    failed = await request(client, 'claim', **target, code=code)
+    assert failed.status_code == 409 and failed.json()['code'] == 40105
+    if pending:
+        assert (await client.get('/api/v2/auth/me', headers=bearer(pending))).status_code == 401
+    async with db.connection() as conn:
+        row = await (await conn.execute('SELECT count(*) AS total FROM identity_app_grants WHERE user_id=%s AND pending_until IS NULL', (admin,))).fetchone()
+        assert row['total'] == 1
+
+
+async def test_read_only_or_unenrolled_grant_cannot_approve_and_bearer_cannot_expand(client, admin, db):
+    target, code, key = await start(client)
+    unregistered = await connect(client)
+    refresh = {'client_id': 'fire-ios', 'grant_type': 'refresh_token', 'refresh_token': unregistered['refresh_token']}
+    assert (await client.post('/api/v2/auth/token', json=refresh | {'approval_key': public_key(key)})).status_code == 400
+    verified = await connect(client, key)
+    assert (await approve(client, target, code, key, unregistered)).status_code == 403
+    async with db.connection() as conn:
+        await conn.execute("UPDATE identity_app_grants SET scope='portfolio.read' WHERE id=%s", (verified['grant_id'],))
+    headers = bearer(verified)
+    assert (await approve(client, target, code, key, verified)).status_code == 403
+    scope = 'portfolio.write'
+    permissions = {'client_id': 'fire-ios', 'scope': scope}
+    url = '/api/v2/auth/permissions'
+    assert (await client.post(url, json=permissions, headers=headers)).status_code == 403
+    descriptor = (await client.get('/api/v2/auth/consent', headers=headers)).json()['data']
+    assert (await client.post('/api/v2/auth/consent', json={'client_id': 'fire-ios', 'revision': descriptor['revision']}, headers=headers)).status_code == 403
+    proof = await permission_proof(client, key, headers, 'permissions', scope)
+    assert (await client.post(url, json=permissions | proof | {'scope': 'profile.write'}, headers=headers)).status_code == 403
+    accepted = await client.post(url, json=permissions | proof, headers=headers)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()['data']['scope'] == BASE_SCOPE
+    assert (await client.post(url, json=permissions | proof, headers=headers)).status_code == 403
+
+
+async def test_cancellation_and_activation_agree_on_the_final_session(client, admin):
+    key = ec.generate_private_key(ec.SECP256R1())
+    source = await connect(client, key)
+    target, code, _ = await start(client)
+    assert (await approve(client, target, code, key, source)).status_code == 200
+    pending = (await request(client, 'claim', **target, code=code)).json()['data']
+    cancelled, activated = await asyncio.gather(
+        request(client, 'cancel', **target), request(client, 'activate', **target, grant_id=pending['grant_id']),
+    )
+    profile = await client.get('/api/v2/auth/me', headers=bearer(pending))
+    if activated.status_code == 200:
+        assert cancelled.json()['data']['status'] == 'activated' and profile.status_code == 200
+    else:
+        assert activated.status_code == 409
+        assert cancelled.json()['data']['status'] == 'cancelled' and profile.status_code == 401
+
+
+async def test_approval_code_guesses_are_bounded(client, admin, db):
+    key = ec.generate_private_key(ec.SECP256R1())
+    source = await connect(client, key)
+    target, code, _ = await start(client)
+    assert (await approve(client, target, code, key, source)).status_code == 200
+    incorrect = f'{(int(code) + 1) % 1_000_000:06d}'
+    for _ in range(5):
+        response = await request(client, 'claim', **target, code=incorrect)
+        assert response.status_code == 403 and response.json()['code'] == 40104
+    assert (await request(client, 'claim', **target, code=code)).status_code == 409
+    async with db.connection() as conn:
+        row = await (await conn.execute('SELECT count(*) AS total FROM identity_app_grants WHERE user_id=%s', (admin,))).fetchone()
+        assert row['total'] == 1

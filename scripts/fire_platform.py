@@ -24,6 +24,7 @@ def create_app():
     app = platform_app(settings)
     app.state.fire_version = os.environ.get("FIRE_SOFTWARE_VERSION", "")
     public = urlsplit(settings.public_origin)
+    gateway_key = os.environ.get("FIRE_INTERNAL_GATEWAY_KEY")
 
     @app.middleware("http")
     async def local_gateway(request, call_next):
@@ -32,6 +33,21 @@ def create_app():
 
             return JSONResponse({"error": "入口不匹配"}, status_code=403)
         request.scope["scheme"] = public.scheme
+        if gateway_key and request.url.path in ("/api/app/auth/qr-login", "/api/v2/auth/qr-login"):
+            import hmac
+            from ipaddress import ip_address
+
+            peer = request.headers.get("x-fire-qr-peer", "")
+            proof = request.headers.get("x-fire-qr-peer-proof", "")
+            if len(peer) <= 45 and len(proof) == 64 and proof.isascii():
+                try:
+                    address = ip_address(peer)
+                except ValueError:
+                    pass
+                else:
+                    expected = hmac.digest(gateway_key.encode(), peer.encode(), "sha256").hex()
+                    if hmac.compare_digest(proof, expected):
+                        request.state.trusted_gateway_client = str(address)
         return await call_next(request)
 
     return app

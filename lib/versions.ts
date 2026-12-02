@@ -8518,7 +8518,7 @@ const V0_1_92_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_93_ENTRY: VersionEntry = {
   ...V0_1_92_ENTRY,
   version: "v0.1.93", date: "2026-11-29", summary: "数据管理可直接查询盈亏、持仓和资金流水",
   software: V0_1_92_ENTRY.software.map(item => ({ ...item, version: "v0.1.93" })),
@@ -8531,10 +8531,21 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_93_ENTRY,
+  version: "v0.1.94", date: "2026-12-02", summary: "App 支持扫码和一次性授权码登录同一账户",
+  software: V0_1_93_ENTRY.software.map(item => ({ ...item, version: "v0.1.94" })),
+  changes: [
+    { kind: "feature", title: "原生扫码登录", desc: "用已登录设备的扫一扫确认，向待登录设备输入六位一次性授权码，即可登录同一个账户。" },
+    { kind: "security", title: "设备授权验证", desc: "批准扫码和签发新增权限前核对已登记的设备签名。新设备安全保存凭据后激活自己的会话，支持逐台撤销。" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_93_ENTRY,
   V0_1_92_ENTRY,
   V0_1_91_ENTRY,
   V0_1_90_ENTRY,

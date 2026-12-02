@@ -1812,6 +1812,11 @@
       "owner": "platform"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/auth/device-proof",
+      "owner": "platform"
+    },
+    {
       "method": "PUT",
       "path": "/api/v2/auth/email",
       "owner": "platform"
@@ -1914,6 +1919,11 @@
     {
       "method": "PUT",
       "path": "/api/v2/auth/profile",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/auth/qr-login",
       "owner": "platform"
     },
     {

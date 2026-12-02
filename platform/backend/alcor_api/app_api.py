@@ -14,9 +14,9 @@ NATIVE_FAMILIES = frozenset({
     "upload", "watch-groups",
 })
 AUTH_FAMILIES = frozenset({
-    "avatar", "config", "consent", "email", "email-change", "email-verification",
+    "avatar", "config", "consent", "device-proof", "email", "email-change", "email-verification",
     "login", "me", "passkeys", "password", "password-change", "password-reset",
-    "permissions", "profile", "revoke", "security-devices", "token", "totp",
+    "permissions", "profile", "qr-login", "revoke", "security-devices", "token", "totp",
 })
 FIXED_TARGETS = {
     "/auth/authorize": "/api/v1/auth/authorize",

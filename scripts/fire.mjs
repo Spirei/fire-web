@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import http from "node:http";
+import { randomBytes } from "node:crypto";
 import nextEnv from "@next/env";
 import { pythonExecutable } from "./fire-runtime.mjs";
 const root = path.resolve(import.meta.dirname, "..");
@@ -64,6 +65,7 @@ if (
     ...process.env,
     FIRE_PLATFORM_ROOT: backend,
     FIRE_PLATFORM_SOCKET: socket,
+    FIRE_INTERNAL_GATEWAY_KEY: randomBytes(32).toString("hex"),
     FIRE_SOFTWARE_VERSION: JSON.parse(
       fs.readFileSync(path.join(root, "package.json"), "utf8"),
     ).version,
@@ -127,11 +129,9 @@ if (
     if (process.env.FIRE_WORKER === "on")
       run(python, [path.join(root, "scripts/fire_platform.py"), "worker"]);
     run(process.execPath, [
-      path.join(root, "node_modules/next/dist/bin/next"),
+      path.join(root, "scripts/fire-web-server.mjs"),
       mode,
-      "-H",
       process.env.FIRE_BIND_HOST || "0.0.0.0",
-      "-p",
       String(port),
     ]);
   }

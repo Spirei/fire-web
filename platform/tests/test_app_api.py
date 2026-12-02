@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+from cryptography.hazmat.primitives.asymmetric import ec
 from psycopg.errors import LockNotAvailable
 
 from alcor_api import __version__
@@ -17,12 +18,14 @@ from alcor_api.cli import create_user
 from test_legacy_identity import prepare as prepare_factor_account
 from test_legacy_trade_corrections import native_headers
 from test_native_ledger import LEDGER, SCOPES, TRANSACTIONS, data, order, trade
+from test_native_qr_login import APP_PROOF, permission_proof, public_key
 from test_trading import setup
 
 
 async def test_app_factor_rolls_back_when_login_response_cannot_be_built(client, db, settings, monkeypatch):
     await prepare_factor_account(db, settings)
     uid = "source-user-001"
+    key = ec.generate_private_key(ec.SECP256R1())
     base = native_app_auth.BASE_SCOPE
     scope = base + " cash.read"
     async with db.connection() as conn, conn.transaction():
@@ -30,6 +33,7 @@ async def test_app_factor_rolls_back_when_login_response_cannot_be_built(client,
         await native_app_auth.remember_consent(conn, user, scope)
     challenge = await data(client.post(APP_PREFIX + "/auth/login", json={
         "client_id": "fire-ios", "username": "SourceAdmin", "password": "SyntheticSource9",
+        "approval_key": public_key(key),
     }))
     assert challenge["status"] == "requires_2fa"
     proof = {"client_id": "fire-ios", "challenge_token": challenge["challenge_token"], "code": "ABCD-1234-5678-90EF"}
@@ -48,21 +52,24 @@ async def test_app_factor_rolls_back_when_login_response_cannot_be_built(client,
     headers = {"Authorization": "Bearer " + pair["access_token"]}
     consent = await data(client.get(APP_PREFIX + "/auth/consent", headers=headers))
     assert consent["scope"] == scope
+    confirmation = await permission_proof(client, key, headers, "consent", consent["revision"], APP_PROOF)
     restored = await data(client.post(APP_PREFIX + "/auth/consent", headers=headers, json={
-        "client_id": "fire-ios", "revision": consent["revision"],
+        "client_id": "fire-ios", "revision": consent["revision"], **confirmation,
     }))
     assert (restored["user"]["id"], restored["replaces_grant_id"], restored["scope"]) == (uid, pair["grant_id"], scope)
 
 
 async def test_app_consent_prunes_old_grant_without_waiting_for_its_refresh(client, db, admin, monkeypatch):
     base = native_app_auth.BASE_SCOPE
+    key = ec.generate_private_key(ec.SECP256R1())
     async with db.connection() as conn, conn.transaction():
         user = await (await conn.execute("SELECT * FROM users WHERE id=%s FOR UPDATE", (admin,))).fetchone()
-        grants = [await native_app_auth.issue_grant(conn, user, base, "QA") for _ in range(20)]
+        grants = [await native_app_auth.issue_grant(conn, user, base, "QA", approval_key=public_key(key)) for _ in range(20)]
         await native_app_auth.remember_consent(conn, user, base + " cash.read")
     oldest, current = grants[0], grants[-1]
     headers = {"Authorization": "Bearer " + current["access_token"]}
     consent = await data(client.get(APP_PREFIX + "/auth/consent", headers=headers))
+    confirmation = await permission_proof(client, key, headers, "consent", consent["revision"], APP_PROOF)
     restore_has_owner = asyncio.Event()
     refresh_waits_for_owner = asyncio.Event()
     issue_grant = legacy_identity.issue_grant
@@ -81,7 +88,7 @@ async def test_app_consent_prunes_old_grant_without_waiting_for_its_refresh(clie
     monkeypatch.setattr(legacy_identity, "issue_grant", pause_restoration)
     monkeypatch.setattr(native_app_auth, "active_grant", observe_refresh)
     restore = asyncio.create_task(client.post(APP_PREFIX + "/auth/consent", headers=headers, json={
-        "client_id": "fire-ios", "revision": consent["revision"],
+        "client_id": "fire-ios", "revision": consent["revision"], **confirmation,
     }))
     try:
         await asyncio.wait_for(restore_has_owner.wait(), timeout=1)

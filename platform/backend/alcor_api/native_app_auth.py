@@ -39,19 +39,27 @@ async def token_pair(conn,grant_id):
     return {'access_token':access,'refresh_token':refresh,'token_type':'Bearer','expires_in':900,'grant_id':grant_id}
 
 
-async def issue_grant(conn,user,scope,device_name,passkey_id=None,preserve_grant_id=None):
+async def prune_grants(conn, user_id, preserve_grant_id=None):
+    slots = 19 - int(preserve_grant_id is not None)
+    old=await (await conn.execute('''SELECT id FROM identity_app_grants WHERE user_id=%s
+        AND pending_until IS NULL AND (%s::text IS NULL OR id<>%s)
+        ORDER BY created_at DESC,id DESC OFFSET %s''',(user_id,preserve_grant_id,preserve_grant_id,slots))).fetchall()
+    if old:await conn.execute('DELETE FROM identity_app_grants WHERE id=ANY(%s)',([row['id'] for row in old],))
+
+
+async def issue_grant(conn,user,scope,device_name,passkey_id=None,preserve_grant_id=None,*,approval_key=None,pending_until=None,activation_hash=None):
     scope=parse_scopes(scope);now=datetime.now(UTC)
     await consent_descriptor(conn,user)
-    old=await (await conn.execute('SELECT id FROM identity_app_grants WHERE user_id=%s AND (%s::text IS NULL OR id<>%s) ORDER BY created_at DESC,id DESC OFFSET %s',(user['id'],preserve_grant_id,preserve_grant_id,18 if preserve_grant_id else 19))).fetchall()
-    if old:await conn.execute('DELETE FROM identity_app_grants WHERE id=ANY(%s)',([row['id'] for row in old],))
+    if pending_until is None:await prune_grants(conn,user['id'],preserve_grant_id)
     grant_id=opaque('fg_')
-    await conn.execute('''INSERT INTO identity_app_grants(id,user_id,client_id,scope,device_name,security_stamp,session_version,passkey_id,created_at,last_used_at,expires_at)
-        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',(grant_id,user['id'],CLIENT,scope,device_name,await security_stamp(conn,user),user['session_version'],passkey_id,now,now,now+timedelta(days=30)))
+    await conn.execute('''INSERT INTO identity_app_grants(id,user_id,client_id,scope,device_name,security_stamp,session_version,passkey_id,created_at,last_used_at,expires_at,
+        approval_public_key,pending_until,qr_activation_hash)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',(grant_id,user['id'],CLIENT,scope,device_name,await security_stamp(conn,user),user['session_version'],passkey_id,now,now,now+timedelta(days=30),approval_key,pending_until,activation_hash))
     return {**await token_pair(conn,grant_id),'scope':scope}
 
 
 _GRANT_PROOF = '''SELECT g.*,u.username,u.email,u.password_hash,u.role,u.active,u.session_version AS current_version,
-        g.expires_at>clock_timestamp() AND g.created_at+interval '90 days'>clock_timestamp() AS valid,
+        g.pending_until IS NULL AND g.expires_at>clock_timestamp() AND g.created_at+interval '90 days'>clock_timestamp() AS valid,
         s.source_stamp,s.totp_enabled,s.totp_secret_ciphertext,s.user_id AS security_present,
         (g.passkey_id IS NULL OR EXISTS(
           SELECT 1 FROM identity_passkeys p WHERE p.id=g.passkey_id AND p.user_id=g.user_id)) AS passkey_present
@@ -193,6 +201,8 @@ async def revoke_presented_token(conn,token,request_id):
         await conn.execute('SELECT id FROM identity_app_grants WHERE id=%s FOR UPDATE NOWAIT',(found['id'],))
     except LockNotAvailable:
         raise HTTPException(503,'连接状态正在变化，请核对后重试') from None
+    pending=await (await conn.execute('DELETE FROM identity_app_grants WHERE id=%s AND pending_until IS NOT NULL RETURNING id',(found['id'],))).fetchone()
+    if pending:return True
     row=await(await conn.execute('UPDATE identity_app_grants SET revoked_at=clock_timestamp() WHERE id=%s AND revoked_at IS NULL RETURNING id,user_id',(found['id'],))).fetchone()
     if row:
         from .broker_position_transfers import purge_broker_position_transfer_previews

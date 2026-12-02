@@ -18,6 +18,7 @@ from .passwords import DUMMY_HASH, verify_password
 from .security import COOKIE, Identity, digest, trusted_origin, identity, csrf_token
 from .identity_service import FACTOR_COOKIE
 from .native_app_auth import CLIENT, REDIRECT, BASE_SCOPE, SCOPES, authenticate, issue_grant, active_grant, rotate, identity_from_grant, parse_scopes, security_stamp, opaque, remember_consent, consent_descriptor
+from . import native_device_approval as device_approval
 
 WEB_COOKIE='fire_session'
 OLD_COOKIE='stocklog_session'
@@ -231,6 +232,7 @@ def canonical_native_discovery(value):
             'factors': native['factors'], 'challenge_expires_in': native['challenge_expires_in'],
             'email_registration': native['email_registration'],
             'account_consent': {'path': '/api/client/consent', 'authentication': 'current_grant', 'scope_source': 'account_client'},
+            'device_proof': {'version': 1, 'path': '/api/client/device-proof'},
         },
         'security': {
             **value['security'],
@@ -286,7 +288,7 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
         return token,row
 
     async def native_session(conn,user,request_id,context):
-        pair=await issue_grant(conn,user,context['scope'],context['device_name'])
+        pair=await issue_grant(conn,user,context['scope'],context['device_name'],approval_key=context.get('approval_key'))
         return pair['access_token'],pair
 
     async def auth_result(conn,user,pair,**extra):
@@ -319,12 +321,15 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
         from .account_sync_api import discovery as account_sync_discovery
         value['account_sync'] = account_sync_discovery()
         if version == 2:
+            from .native_qr_login import qr_login_discovery
             from .personal_ledger_archive import native_files_discovery
             from .native_portfolio_analysis import discovery as portfolio_analysis_discovery
             value['investment_files'] = native_files_discovery()
             value['portfolio_analysis_days'] = portfolio_analysis_discovery()
             from .native_trading_cycle import discovery as trading_cycle_discovery
             value['portfolio_trading_cycle'] = trading_cycle_discovery()
+            value['native_login']['qr_login'] = qr_login_discovery()
+            value['native_login']['device_proof'] = {'version': 1, 'path': device_approval.PATH}
         return value
 
     @app.get('/api/v{version}/auth/config', tags=['legacy-native-identity'])
@@ -344,12 +349,13 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
     async def native_login_operation(version: int, request: Request, response: Response):
         assert_native_origin(request, settings)
         await budget(request, 'native-login', 50)
-        data = await body(request, ('client_id', 'username', 'password', 'device_name') if version == 2 else ('username', 'password'))
+        data = await body(request, ('client_id', 'username', 'password', 'device_name', 'approval_key') if version == 2 else ('username', 'password'))
         username, password = (data.get('username'), data.get('password'))
         if not isinstance(username, str) or not isinstance(password, str) or (not 1 <= len(username) <= 254) or (not 1 <= len(password.encode('utf-16-le')) // 2 <= 128):
             raise LegacyError(403, 40103, '用户名或密码错误')
         if version == 2 and data.get('client_id') != CLIENT:
             raise LegacyError(400, 40002, '请求参数无效')
+        approval_key = device_approval.optional_key(data.get('approval_key'))
         device = data.get('device_name', 'Alcor iOS')
         if not isinstance(device, str) or len(device.encode('utf-16-le')) // 2 > 64 or any((ord(c) < 32 or ord(c) == 127 for c in device)):
             raise LegacyError(400, 40002, '设备名称无效')
@@ -357,7 +363,7 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
             raise LegacyError(429, 42901, '尝试过于频繁，请稍后再试',headers={'Retry-After':'900'})
         async with db.connection() as conn, conn.transaction():
             user = await password_user(conn, username, password)
-            context = {'scope': BASE_SCOPE, 'device_name': device.strip() or 'Alcor iOS', 'api_version': version}
+            context = {'scope': BASE_SCOPE, 'device_name': device.strip() or 'Alcor iOS', 'api_version': version, 'approval_key': approval_key}
             challenge = await factors.challenge_password(conn, user, response, legacy=version == 1, native_context=context)
             if challenge:
                 if version == 1:
@@ -366,7 +372,7 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
             if version == 1:
                 token, _ = await create_legacy_session(conn, user, request.state.request_id, v1=True)
                 return {'user': {'id': user['id'], 'username': user['username']}, 'token': token, 'expiresIn': 604800}
-            pair = await issue_grant(conn, user, BASE_SCOPE, context['device_name'])
+            pair = await issue_grant(conn, user, BASE_SCOPE, context['device_name'], approval_key=approval_key)
             return await auth_result(conn, user, pair)
 
     @app.post('/api/v{version}/auth/login', tags=['legacy-native-identity'])
@@ -377,6 +383,9 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
     @app.post('/api/client/login', tags=['client-identity'])
     async def client_native_login(request: Request, response: Response):
         return await native_login_operation(2, request, response)
+
+    from .native_qr_login import mount_native_qr_login
+    mount_native_qr_login(app, settings, db, rate_limit, auth_result)
 
     async def native_totp_operation(version: int, request: Request, response: Response):
         assert_native_origin(request, settings)
@@ -452,21 +461,24 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
                 raise LegacyError(400, 40002, '无效的令牌请求')
             try:
                 parsed = parse_qs(raw.decode('utf-8'),keep_blank_values=True,strict_parsing=True,errors='strict',max_num_fields=8)
-                if set(parsed)-{'grant_type','client_id','refresh_token','redirect_uri','code','code_verifier'} or any(len(value)!=1 for value in parsed.values()):
+                if set(parsed)-{'grant_type','client_id','refresh_token','redirect_uri','code','code_verifier','approval_key'} or any(len(value)!=1 for value in parsed.values()):
                     raise ValueError()
                 data = {key:value[0] for key,value in parsed.items()}
             except (UnicodeError,ValueError):
                 raise LegacyError(400,40002,'无效的令牌请求') from None
         else:
-            data = await body(request, ('grant_type', 'client_id', 'refresh_token', 'redirect_uri', 'code', 'code_verifier'), 8192)
+            data = await body(request, ('grant_type', 'client_id', 'refresh_token', 'redirect_uri', 'code', 'code_verifier', 'approval_key'), 8192)
         if any(not isinstance(value,str) for value in data.values()):
             raise LegacyError(400,40002,'无效的令牌请求')
         async with db.connection() as conn, conn.transaction():
             if data.get('grant_type') == 'refresh_token':
+                if 'approval_key' in data:
+                    raise LegacyError(400, 40002, '无效的令牌请求')
                 result = await rotate(conn, data.get('client_id', ''), data.get('refresh_token', ''))
             elif data.get('grant_type') == 'authorization_code':
                 if data.get('client_id') != CLIENT or data.get('redirect_uri') != REDIRECT or (not re.fullmatch('fac_[A-Za-z0-9_-]{43}', data.get('code', ''))) or (not re.fullmatch('[A-Za-z0-9._~-]{43,128}', data.get('code_verifier', ''))):
                     raise LegacyError(400, 40002, '无效的令牌请求')
+                approval_key = device_approval.optional_key(data.get('approval_key'))
                 pending = await (await conn.execute("SELECT *,expires_at>clock_timestamp() AS valid FROM identity_challenges WHERE id=%s AND purpose='app-code' FOR UPDATE", (digest(data['code']),))).fetchone()
                 challenge = base64.urlsafe_b64encode(hashlib.sha256(data['code_verifier'].encode()).digest()).decode().rstrip('=')
                 result = None
@@ -474,7 +486,8 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
                     await conn.execute('DELETE FROM identity_challenges WHERE id=%s', (digest(data['code']),))
                     session = await (await conn.execute('SELECT s.passkey_id,u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=%s AND s.user_id=%s AND s.expires_at>clock_timestamp() AND s.session_version=u.session_version AND u.active FOR UPDATE OF u', (pending['binding'], pending['user_id']))).fetchone()
                     if session:
-                        result = await issue_grant(conn, session, pending['payload']['scope'], pending['payload']['device_name'], session['passkey_id'])
+                        result = await issue_grant(conn, session, pending['payload']['scope'], pending['payload']['device_name'],
+                                                   session['passkey_id'], approval_key=approval_key)
                         await remember_consent(conn, session, result['scope'])
             else:
                 raise LegacyError(400, 40002, '无效的令牌请求')
@@ -512,10 +525,31 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
     async def client_native_revoke(request: Request, response: Response):
         return await native_revoke_operation(2, request, response)
 
+    async def device_proof_operation(request: Request):
+        assert_native_origin(request, settings)
+        data = await body(request, ('client_id', 'operation', 'value'))
+        operation, value = data.get('operation'), data.get('value')
+        if (data.get('client_id') != CLIENT or not isinstance(value, str)
+                or not ((operation == 'permissions' and re.fullmatch(r'[a-z. ]{1,512}', value))
+                        or (operation == 'consent' and re.fullmatch(r'[a-f0-9]{64}', value)))):
+            raise LegacyError(400, 40002, '请求参数无效')
+        token = request.headers.get('authorization', '').removeprefix('Bearer ')
+        async with db.connection() as conn, conn.transaction():
+            grant = await authenticate(conn, token, lock=True)
+            return await device_approval.begin(conn, grant, operation, value)
+
+    @app.post(device_approval.PATH, tags=['legacy-native-identity'])
+    async def native_device_proof(request: Request, response: Response):
+        return envelope(await device_proof_operation(request), request, response)
+
+    @app.post('/api/client/device-proof', tags=['client-identity'])
+    async def canonical_device_proof(request: Request):
+        return await device_proof_operation(request)
+
     async def native_permissions_operation(request: Request, response: Response):
         assert_native_origin(request, settings)
         await budget(request, 'native-permissions', 50)
-        data = await body(request, ('client_id', 'scope', 'currentPassword'))
+        data = await body(request, ('client_id', 'scope', 'currentPassword', 'device_challenge', 'device_signature'))
         if data.get('client_id') != CLIENT or not isinstance(data.get('scope'), str) or (not data['scope'].strip()):
             raise LegacyError(400, 40002, '请求参数无效')
         token = request.headers.get('authorization', '').removeprefix('Bearer ')
@@ -523,8 +557,10 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
             grant = await authenticate(conn, token, lock=True)
             requested = ' '.join(dict.fromkeys(grant['scope'].split() + data['scope'].split()))
             requested = parse_scopes(requested)
+            await device_approval.consume(conn, grant, 'permissions', data['scope'], data.get('device_challenge'), data.get('device_signature'))
             user = {**grant, 'id': grant['user_id'], 'session_version': grant['current_version']}
-            pair = await issue_grant(conn, user, requested, grant['device_name'], preserve_grant_id=grant['id'])
+            pair = await issue_grant(conn, user, requested, grant['device_name'], grant['passkey_id'],
+                                     preserve_grant_id=grant['id'], approval_key=grant['approval_public_key'])
             await remember_consent(conn, user, pair['scope'])
             return await auth_result(conn, user, pair, replaces_grant_id=grant['id'])
 
@@ -539,7 +575,7 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
 
     async def native_consent_operation(request: Request, response: Response):
         assert_native_origin(request, settings)
-        data = await body(request, ('client_id', 'revision')) if request.method == 'POST' else None
+        data = await body(request, ('client_id', 'revision', 'device_challenge', 'device_signature')) if request.method == 'POST' else None
         if data is not None and data.get('client_id') != CLIENT:
             raise LegacyError(400, 40002, '请求参数无效')
         token = request.headers.get('authorization', '').removeprefix('Bearer ')
@@ -567,7 +603,9 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
             scope = parse_scopes(' '.join(dict.fromkeys(grant['scope'].split() + consent['scope'].split())))
             if set(scope.split()) == set(grant['scope'].split()):
                 return {'status': 'unchanged', **descriptor}
-            pair = await issue_grant(conn, user, scope, grant['device_name'], preserve_grant_id=grant['id'])
+            await device_approval.consume(conn, grant, 'consent', data['revision'], data.get('device_challenge'), data.get('device_signature'))
+            pair = await issue_grant(conn, user, scope, grant['device_name'], grant['passkey_id'],
+                                     preserve_grant_id=grant['id'], approval_key=grant['approval_public_key'])
             return await auth_result(conn, user, pair, replaces_grant_id=grant['id'])
 
     @app.get('/api/v2/auth/consent', tags=['legacy-native-identity'])
