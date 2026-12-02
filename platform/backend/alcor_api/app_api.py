@@ -8,7 +8,7 @@ NATIVE_FAMILIES = frozenset({
     "brokers", "celebs", "chart-series", "charts", "company-profile", "earnings",
     "feed", "funds", "hk-board-lot", "index-kline", "indices",
     "investment-files", "kline", "kline-sessions", "market-calendar", "market-ranking",
-    "market-source-tests", "orders", "overview", "personal-profile", "portfolio-series",
+    "market-source-tests", "medals", "orders", "overview", "personal-profile", "portfolio-series",
     "price-alerts", "quote-subscriptions", "quotes", "rates", "records",
     "resource-library", "search", "simple-ledger", "social-channels", "stock-detail",
     "upload", "watch-groups",

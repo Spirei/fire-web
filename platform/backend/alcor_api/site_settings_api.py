@@ -1,7 +1,7 @@
 """Public legacy brand projections and explicit, versioned administrator commands."""
 
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -15,7 +15,7 @@ from .models import InputModel
 from .profile_http import bounded_body
 from .resource_api import no_duplicate_object
 from .security import Identity, administrator
-from .site_settings import ASSETS, SiteSettings
+from .site_settings import ASSETS, SiteSettings, current_medal_suite
 
 Admin = Annotated[Identity, Depends(administrator)]
 V1_KEYS = (
@@ -38,6 +38,11 @@ class SaveSiteSettings(InputModel):
     patch: dict
     password: SecretStr = Field(min_length=1, max_length=128)
     code: SecretStr = Field(default=SecretStr(""), max_length=64)
+
+
+class NativeMedalSelection(InputModel):
+    style: Literal["03", "23"]
+    expectedRevision: int = Field(ge=0, strict=True)
 
 
 class CloseSiteSettings(InputModel):
@@ -113,6 +118,45 @@ def mount_site_settings(app, settings, db):
                 "X-Alcor-Source-Coverage": "platform-only",
             },
         )
+
+    @app.get("/api/v2/medals/policy", tags=["medals"])
+    async def medal_policy():
+        async with db.connection() as conn:
+            row = await (await conn.execute(
+                "SELECT settings->>'medalSuite' AS style, revision FROM site_settings WHERE singleton"
+            )).fetchone()
+        if not row:
+            raise HTTPException(503, "站点配置缺失")
+        return JSONResponse({"code": 0, "message": "ok", "data": {
+            "style": current_medal_suite(row["style"]), "revision": row["revision"]
+        }}, headers={"Cache-Control": "no-store", "X-Alcor-API-Version": "2"})
+
+    @app.put("/api/v2/medals/policy", tags=["medals"])
+    async def select_native_medal(data: NativeMedalSelection, request: Request):
+        from .native_app_auth import lock_native_mutation
+
+        assert_native_origin(request, settings)
+        who, _ = await native_identity(request, db, "profile.write")
+        async with db.connection() as conn, conn.transaction():
+            grant = await lock_native_mutation(conn, who)
+            if grant["role"] != "admin":
+                raise HTTPException(403, "需要管理员权限")
+            row = await (await conn.execute(
+                "SELECT settings->>'medalSuite' AS style, revision FROM site_settings WHERE singleton FOR UPDATE"
+            )).fetchone()
+            if not row:
+                raise HTTPException(503, "站点配置缺失")
+            revision = row["revision"]
+            if current_medal_suite(row["style"]) != data.style:
+                if revision != data.expectedRevision:
+                    raise HTTPException(409, "站点设置版本已变化")
+                saved = await (await conn.execute(
+                    "UPDATE site_settings SET settings=jsonb_set(settings,'{medalSuite}',to_jsonb(%s::text)), "
+                    "revision=revision+1 WHERE singleton RETURNING revision", (data.style,)
+                )).fetchone()
+                revision = saved["revision"]
+                await conn.execute("INSERT INTO audit_events(actor_id,action) VALUES(%s,'medal.suite.updated')", (who.id,))
+        return {"code": 0, "message": "ok", "data": {"style": data.style, "revision": revision}}
 
     router = APIRouter(
         prefix="/api/admin/site-settings", tags=["site-settings"], route_class=SiteSettingsRoute

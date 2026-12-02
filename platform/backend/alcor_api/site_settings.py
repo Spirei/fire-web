@@ -16,6 +16,7 @@ from .site_registration import installed
 from .site_settings_layout import DEFAULTS as LAYOUT_DEFAULTS
 
 DEFAULTS = {
+    "medalSuite": "03",
     "title": "Alcor",
     "ico": None,
     "pwaIcon": None,
@@ -121,6 +122,10 @@ def normalize(patch):
             if type(value) is not bool:
                 raise HTTPException(400, "开关须为明确布尔值")
             result[key] = value
+        elif key == "medalSuite":
+            if value not in MEDAL_SUITES:
+                raise HTTPException(400, "勋章套系无效")
+            result[key] = value
         elif key == "domain":
             result[key] = domain(value)
         elif key == "logoFont":
@@ -182,6 +187,13 @@ def normalize(patch):
     return result
 
 
+MEDAL_SUITES = ("03", "23")
+
+
+def current_medal_suite(value):
+    return value if value in MEDAL_SUITES else DEFAULTS["medalSuite"]
+
+
 async def public_projection(conn, row, mail_configured):
     # Keep the public browser contract an explicit allowlist even if a restored
     # or future settings record contains additional private configuration.
@@ -207,7 +219,7 @@ async def public_projection(conn, row, mail_configured):
     ).fetchone()
     return {
         # The standalone PWA icon uses its versioned image route; old public JSON stays exact.
-        **{key:value for key,value in stored.items() if key != "pwaIcon"},
+        **{key:value for key,value in stored.items() if key not in ("pwaIcon", "medalSuite")},
         "allowRegister": row["allow_register"] if row else True,
         "emailRegistration": bool(
             mail_configured and not quarantined and (row["allow_register"] if row else True)
@@ -248,7 +260,7 @@ class SiteSettings:
                 raise HTTPException(503, "站点配置缺失")
             return {
                 "revision": row["revision"],
-                "settings": {**LAYOUT_DEFAULTS, **DEFAULTS, **row["settings"], "allowRegister": row["allow_register"]},
+                "settings": {**LAYOUT_DEFAULTS, **DEFAULTS, **row["settings"], "medalSuite": current_medal_suite(row["settings"].get("medalSuite")), "allowRegister": row["allow_register"]},
                 "public": await public_projection(conn, row, self.mail.configured),
             }
 
@@ -297,6 +309,7 @@ class SiteSettings:
                     raise HTTPException(400, "素材须选择对应分类的已登记版本")
             settings = {
                 **row["settings"],
+                "medalSuite": current_medal_suite(row["settings"].get("medalSuite")),
                 **{key: value for key, value in patch.items() if key != "allowRegister"},
             }
             updated = await (

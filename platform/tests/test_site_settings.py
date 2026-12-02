@@ -535,3 +535,43 @@ async def test_ambiguous_uuid_duplicate_policy_and_nonfinite_json_never_execute(
             await (await conn.execute("SELECT revision,allow_register FROM site_settings")).fetchone()
         ) == {"revision": 0, "allow_register": True}
         assert not await (await conn.execute("SELECT 1 FROM site_settings_operations")).fetchone()
+
+
+async def test_medal_suite_is_global_and_requires_admin(client, admin):
+    path = "/api/v2/medals/policy"
+    assert (await client.get(path)).json()["data"]["style"] == "03"
+    assert (await save(client, patch={"medalSuite": "02"})).status_code == 400
+    assert (await save(client, patch={"medalSuite": "06"})).status_code == 400
+    assert (await save(client, patch={"medalSuite": "23"})).status_code == 200
+    assert (await save(client, patch={"medalSuite": "03"})).status_code == 409
+    client.cookies.clear()
+    client.headers.pop("x-csrf-token", None)
+    assert (await client.get(path)).json()["data"] == {"style": "23", "revision": 1}
+    assert (await save(client, revision=1, patch={"medalSuite": "23"})).status_code in (401, 403)
+
+
+async def test_native_medal_selection_uses_signed_in_admin(client, admin, db, settings):
+    from alcor_api.native_app_auth import issue_grant
+
+    ordinary = await create_user(settings, "MedalViewer", "Synthetic9Pass", role="user")
+    async def credential(owner, scope):
+        async with db.connection() as conn, conn.transaction():
+            user = await (await conn.execute("SELECT * FROM users WHERE id=%s", (owner,))).fetchone()
+            pair = await issue_grant(conn, user, scope, "Synthetic medal check")
+        return {"authorization": "Bearer " + pair["access_token"], "x-alcor-expected-account": owner}
+
+    client.cookies.clear()
+    client.headers.pop("x-csrf-token", None)
+    allowed = await credential(admin, "portfolio.read profile.write")
+    denied = await credential(ordinary, "portfolio.read profile.write")
+    read = await credential(admin, "portfolio.read")
+    path = "/api/app/medals/policy"
+    assert (await client.get(path)).json()["data"]["style"] == "03"
+    body = {"style": "23", "expectedRevision": 0}
+    for headers in (denied, read):
+        assert (await client.put(path, headers=headers, json=body)).status_code == 403
+    for _ in range(2):
+        response = await client.put(path, headers=allowed, json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["data"] == {"style": "23", "revision": 1}
+    assert (await client.put(path, headers=allowed, json={**body, "style": "03"})).status_code == 409
