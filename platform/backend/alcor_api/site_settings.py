@@ -16,7 +16,6 @@ from .site_registration import installed
 from .site_settings_layout import DEFAULTS as LAYOUT_DEFAULTS
 
 DEFAULTS = {
-    "medalSuite": "03",
     "title": "Alcor",
     "ico": None,
     "pwaIcon": None,
@@ -103,7 +102,7 @@ def domain(value):
 
 
 def normalize(patch):
-    if not isinstance(patch, dict) or not patch or set(patch) - (set(DEFAULTS) | set(LAYOUT_DEFAULTS) | {"allowRegister"}):
+    if not isinstance(patch, dict) or not patch or set(patch) - (set(DEFAULTS) | set(LAYOUT_DEFAULTS) | {"allowRegister", "medalSuite"}):
         raise HTTPException(400, "仅允许已登记的公开站点字段")
     result = {}
     for key, value in patch.items():
@@ -191,7 +190,7 @@ MEDAL_SUITES = ("03", "23")
 
 
 def current_medal_suite(value):
-    return value if value in MEDAL_SUITES else DEFAULTS["medalSuite"]
+    return value if value in MEDAL_SUITES else "03"
 
 
 async def public_projection(conn, row, mail_configured):
@@ -219,7 +218,7 @@ async def public_projection(conn, row, mail_configured):
     ).fetchone()
     return {
         # The standalone PWA icon uses its versioned image route; old public JSON stays exact.
-        **{key:value for key,value in stored.items() if key not in ("pwaIcon", "medalSuite")},
+        **{key:value for key,value in stored.items() if key != "pwaIcon"},
         "allowRegister": row["allow_register"] if row else True,
         "emailRegistration": bool(
             mail_configured and not quarantined and (row["allow_register"] if row else True)
