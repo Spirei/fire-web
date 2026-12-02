@@ -125,7 +125,10 @@ def test_template_keys_are_supported_and_instance_identity_is_explicit():
         for line in (root / ".env.example").read_text().splitlines()
         if line and not line.startswith("#")
     }
-    runtime = {"FIRE_PYTHON", "FIRE_WORKER", "FIRE_NETWORK", "FIRE_PRIVATE_DIR", "FIRE_SETUP_TOKEN"}
+    runtime = {
+        "FIRE_PYTHON", "FIRE_WORKER", "FIRE_NETWORK", "FIRE_PRIVATE_DIR", "FIRE_SETUP_TOKEN",
+        "FIRE_QR_TRUSTED_REVERSE_PROXIES",
+    }
     compose_only = {"FIRE_DEPLOYMENT_PROJECT_DIR", "FIRE_DOCKER_SOCKET_GID", "FIRE_UPDATER_IMAGE_TAG"}
     compose_source = (root / "docker-compose.ghcr.yml").read_text()
     assert compose_only <= env
