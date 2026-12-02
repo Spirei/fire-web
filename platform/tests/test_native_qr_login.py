@@ -97,9 +97,17 @@ async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, 
     headers = bearer(pair)
     profile = APP_PREFIX + '/auth/me'
     assert (await client.get(profile, headers=headers)).status_code == 401
+    history_path = '/api/account/operation-history?kind=api'
+    history_id = 'api:app:' + pair['grant_id']
+    history = await client.get(history_path)
+    assert history.status_code == 200, history.text
+    assert history_id not in {item['id'] for item in history.json()['items']}
     assert (await request(client, 'activate', **target, grant_id=pair['grant_id'])).json()['data'] == {'status': 'activated'}
     assert pair['user']['id'] == admin and pair['grant_id'] != source['grant_id']
     assert (await client.get(profile, headers=headers)).json()['data'] == pair['user']
+    history = await client.get(history_path)
+    assert history.status_code == 200, history.text
+    assert history_id in {item['id'] for item in history.json()['items']}
 
     proof_request = {'client_id': 'fire-ios', 'operation': 'permissions', 'value': 'profile.write'}
     assert (await client.post(APP_PROOF, json=proof_request)).status_code == 401

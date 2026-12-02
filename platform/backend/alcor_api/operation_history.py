@@ -84,7 +84,7 @@ class OperationHistory:
         rows = await (await conn.execute("""
             SELECT 'app' AS category,id::text AS id,client_id,device_name,created_at,expires_at,revoked_at,
                    expires_at<=clock_timestamp() AS expired
-            FROM identity_app_grants WHERE user_id=%s
+            FROM identity_app_grants WHERE user_id=%s AND pending_until IS NULL
             UNION ALL
             SELECT 'client',id::text,client_id,device_name,created_at,expires_at,revoked_at,
                    expires_at<=clock_timestamp()

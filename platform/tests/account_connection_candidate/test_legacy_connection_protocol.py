@@ -5,7 +5,9 @@ import hashlib
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from alcor_api.native_app_auth import CLIENT, REDIRECT
+from cryptography.hazmat.primitives.asymmetric import ec
+from alcor_api.native_app_auth import CLIENT, REDIRECT, issue_grant, remember_consent
+from test_native_qr_login import permission_proof, public_key
 
 
 @pytest.mark.parametrize('version', [1, 2])
@@ -52,11 +54,11 @@ async def test_old_versioned_pkce_token_and_revoke_share_one_owned_family(client
 
 
 async def test_old_v2_consent_cas_permissions_and_cookie_cannot_replace_native_identity(client, admin, db):
-    from test_legacy_devices import grant
-    pair = await grant(db, admin, 'portfolio.read security.read')
-    from alcor_api.native_app_auth import remember_consent
-    async with db.connection() as conn:
-        user = await (await conn.execute('SELECT * FROM users WHERE id=%s', (admin,))).fetchone()
+    key = ec.generate_private_key(ec.SECP256R1())
+    async with db.connection() as conn, conn.transaction():
+        user = await (await conn.execute('SELECT * FROM users WHERE id=%s FOR UPDATE', (admin,))).fetchone()
+        pair = await issue_grant(conn, user, 'portfolio.read security.read', 'F03 isolated device',
+                                 approval_key=public_key(key))
         await remember_consent(conn, user, pair['scope'])
     headers = {'authorization': 'Bearer ' + pair['access_token']}
     base = '/api/v2/auth'
@@ -69,7 +71,10 @@ async def test_old_v2_consent_cas_permissions_and_cookie_cannot_replace_native_i
     accepted = await client.post(base + '/consent', headers=headers, json={'client_id': CLIENT, 'revision': revision})
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()['data']['status'] == 'unchanged'
-    upgrade = await client.post(base + '/permissions', headers=headers, json={'client_id': CLIENT, 'scope': 'security.write'})
+    command = {'client_id': CLIENT, 'scope': 'security.write'}
+    assert (await client.post(base + '/permissions', headers=headers, json=command)).status_code == 403
+    proof = await permission_proof(client, key, headers, 'permissions', command['scope'])
+    upgrade = await client.post(base + '/permissions', headers=headers, json=command | proof)
     assert upgrade.status_code == 200, upgrade.text
     assert upgrade.json()['data']['replaces_grant_id'] == pair['grant_id']
     assert 'security.write' in upgrade.json()['data']['scope'].split()
