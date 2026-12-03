@@ -8541,12 +8541,21 @@ const V0_1_94_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_95_ENTRY: VersionEntry = {
   ...V0_1_94_ENTRY,
   version: "v0.1.95", date: "2026-12-03", summary: "扫码登录直接显示二维码",
   software: V0_1_94_ENTRY.software.map(item => ({ ...item, version: "v0.1.95" })),
   changes: [
     { kind: "fix", title: "扫码登录", desc: "已登录设备打开「登录扫码」并扫描，新设备直接登录。扫码专用签名与权限管理分离，保留旧版流程。" },
+  ],
+};
+
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_95_ENTRY,
+  version: "v0.1.96", date: "2026-12-04", summary: "已有登录会话直接确认扫码登录",
+  software: V0_1_95_ENTRY.software.map(item => ({ ...item, version: "v0.1.96" })),
+  changes: [
+    { title: "已有会话确认扫码", desc: "已登录的旧设备可在扫一扫确认新设备登录。新设备自动进入同一账户。", kind: "fix" },
   ],
 };
 

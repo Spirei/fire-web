@@ -15,7 +15,13 @@ PATH = '/api/v2/auth/qr-login'
 PURPOSE = 'native-qr-login'
 TTL = 120
 POLL_INTERVAL = 3
-DIRECT_ACTIONS = {'start_direct': 'start', 'approve_direct': 'approve', 'approve_camera': 'approve', 'claim_direct': 'claim'}
+DIRECT_ACTIONS = {
+    'start_direct': 'start',
+    'approve_direct': 'approve',
+    'approve_camera': 'approve',
+    'approve_session': 'approve',
+    'claim_direct': 'claim',
+}
 FIELDS = {
     'start': ('verifier', 'device', 'approval_key'),
     'start_direct': ('verifier', 'device', 'approval_key'),
@@ -24,6 +30,7 @@ FIELDS = {
     'approve': ('ticket', 'code_hash', 'signature'),
     'approve_direct': ('ticket', 'signature'),
     'approve_camera': ('ticket', 'signature'),
+    'approve_session': ('ticket', 'session_proof'),
     'claim': ('ticket', 'verifier', 'code'),
     'claim_direct': ('ticket', 'verifier'),
     'activate': ('ticket', 'verifier', 'grant_id'),
@@ -33,7 +40,8 @@ HEX = r'[a-f0-9]{64}'
 
 
 def qr_login_discovery():
-    return {'version': 3, 'path': PATH, 'expires_in': TTL, 'poll_interval': POLL_INTERVAL, 'direct_approval': True, 'camera_approval': True}
+    return {'version': 3, 'path': PATH, 'expires_in': TTL, 'poll_interval': POLL_INTERVAL,
+            'direct_approval': True, 'camera_approval': True, 'session_approval': True}
 
 
 def matches(value, pattern):
@@ -64,7 +72,8 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
             raise LegacyError(403, 40301, '请求来源不受信任')
         assert_native_origin(request, settings)
         data = await body(request, ('action', 'client_id', 'ticket', 'verifier', 'device', 'account',
-                                    'code_hash', 'approval_key', 'qr_approval_key', 'code', 'signature', 'grant_id'), limit=1536)
+                                    'code_hash', 'approval_key', 'qr_approval_key', 'code', 'signature',
+                                    'session_proof', 'grant_id'), limit=1536)
         requested = data.get('action')
         if not isinstance(requested, str) or requested not in FIELDS or data.get('client_id') != CLIENT:
             raise LegacyError(400, 40002, '请求参数无效')
@@ -93,7 +102,9 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                 raise LegacyError(401, 40101, '请先登录')
             if not direct and not matches(data['code_hash'], HEX):
                 raise LegacyError(400, 40002, '请求参数无效')
-            await approve(data, authorization[0][7:], direct, requested == 'approve_camera')
+            if requested == 'approve_session' and not matches(data['session_proof'], HEX):
+                raise LegacyError(400, 40002, '请求参数无效')
+            await approve(data, authorization[0][7:], direct, requested)
             return envelope({'status': 'approved'}, request, response)
 
         if authorization:
@@ -161,13 +172,27 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
     def eligible(grant):
         return grant and grant['client_id'] == CLIENT and set(BASE_SCOPE.split()) <= set(grant['scope'].split())
 
-    async def approve(data, token, direct, camera):
+    async def approve(data, token, direct, requested):
+        camera = requested in {'approve_camera', 'approve_session'}
         ticket_hash = digest(data['ticket'])
         async with db.connection() as conn, conn.transaction():
             grant = await authenticate(conn, token, 'portfolio.read', lock=True)
             if not eligible(grant):
                 raise LegacyError(403, 40301, '当前设备的授权范围不足，无法批准扫码登录')
-            if camera:
+            if requested == 'approve_session':
+                # Only existing grants that predate camera-key enrollment use
+                # the current refresh credential as proof. Keep enrolled grants
+                # bound to their device key. The raw refresh token stays in Keychain.
+                key = grant['approval_public_key'] or ''
+                if key.startswith('v2:'):
+                    raise LegacyError(403, 40301, '当前会话需要使用已登记的扫码密钥')
+                refresh = await (await conn.execute('''SELECT token_hash FROM identity_app_refresh_tokens
+                    WHERE grant_id=%s AND used_at IS NULL LIMIT 2''', (grant['id'],))).fetchall()
+                proof = '\n'.join(('alcor-qr-session-v1', grant['id'], data['ticket'], digest(token))).encode()
+                if len(refresh) != 1 or not hmac.compare_digest(
+                        data['session_proof'], hmac.digest(bytes.fromhex(refresh[0]['token_hash']), proof, 'sha256').hex()):
+                    raise LegacyError(403, 40301, '当前会话无法确认扫码登录，请重试')
+            elif camera:
                 verify(grant, data['signature'], 'alcor-qr-camera-v5', grant['id'], data['ticket'], camera=True)
             elif direct:
                 verify(grant, data['signature'], 'alcor-qr-approve-v4', grant['id'], data['ticket'])

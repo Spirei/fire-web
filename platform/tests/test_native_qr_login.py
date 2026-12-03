@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hmac
 import secrets
 
 import pytest
@@ -82,7 +83,7 @@ async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, 
     response = await client.get(APP_PREFIX + '/auth/config')
     protocol(response, 2)
     config = response.json()['data']['native_login']
-    assert config['qr_login'] == {'version': 3, 'path': APP_QR, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True}
+    assert config['qr_login'] == {'version': 3, 'path': APP_QR, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True, 'session_approval': True}
     assert config['device_proof'] == {'version': 1, 'path': APP_PROOF}
 
     source_key = ec.generate_private_key(ec.SECP256R1())
@@ -123,7 +124,7 @@ async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, 
 
 async def test_native_qr_requires_device_account_and_code_then_activates_once(client, admin, db, settings):
     config = (await client.get('/api/v2/auth/config')).json()['data']['native_login']
-    assert config['qr_login'] == {'version': 3, 'path': PATH, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True}
+    assert config['qr_login'] == {'version': 3, 'path': PATH, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True, 'session_approval': True}
     assert 'qr_login' not in (await client.get('/api/v1/auth/config')).json()['data']['native_login']
     source_key = ec.generate_private_key(ec.SECP256R1())
     source = await connect(client, source_key)
@@ -377,3 +378,51 @@ async def test_camera_login_uses_a_separate_key_and_starts_the_same_account(clie
     signature = signed(interactive, 'alcor-device-proof-v1', token, 'permissions', 'profile.write')
     assert (await client.post(APP_PREFIX + '/auth/permissions', headers=headers,
                               json={**command, 'device_signature': signature})).status_code == 200
+
+
+async def test_existing_session_confirms_camera_login_and_reads_same_positions(client, admin):
+    from test_trading import setup as trading_setup
+
+    _, record = await trading_setup(client, name='Synthetic existing session scan', qty='2', cost='10')
+    source = await connect(client, ec.generate_private_key(ec.SECP256R1()), prefix=APP_PREFIX)
+    headers = bearer(source)
+    target_key = ec.generate_private_key(ec.SECP256R1())
+    camera_key = ec.generate_private_key(ec.SECP256R1())
+    verifier = secrets.token_hex(32)
+    created = await request(client, 'start_direct', path=APP_QR, verifier=verifier, device='iphone',
+                            approval_key=public_key(target_key), qr_approval_key=public_key(camera_key))
+    assert created.status_code == 200, created.text
+    ticket = created.json()['data']['ticket']
+    target = {'ticket': ticket, 'verifier': verifier}
+
+    def proof(credentials):
+        message = '\n'.join(('alcor-qr-session-v1', credentials['grant_id'], ticket,
+                             digest(credentials['access_token']))).encode()
+        return hmac.digest(bytes.fromhex(digest(credentials['refresh_token'])), message, 'sha256').hex()
+
+    assets = APP_PREFIX + '/account-assets?currency=USD'
+    source_snapshot = await client.get(assets, headers=headers)
+    assert source_snapshot.status_code == 200, source_snapshot.text
+    enrolled = await connect(client, target_key, camera=camera_key, prefix=APP_PREFIX)
+    denied = await request(client, 'approve_session', path=APP_QR, ticket=ticket,
+                           session_proof=proof(enrolled), headers=bearer(enrolled))
+    assert denied.status_code == 403
+    assert (await request(client, 'poll', path=APP_QR, **target)).json()['data']['status'] == 'pending'
+
+    approved = await request(client, 'approve_session', path=APP_QR, ticket=ticket,
+                             session_proof=proof(source), headers=headers)
+    assert approved.status_code == 200, approved.text
+    assert approved.json()['data'] == {'status': 'approved'}
+    assert (await request(client, 'poll', path=APP_QR, **target)).json()['data']['status'] == 'approved'
+    claimed = await request(client, 'claim_direct', path=APP_QR, **target)
+    assert claimed.status_code == 200, claimed.text
+    pair = claimed.json()['data']
+    assert pair['user']['id'] == admin and pair['grant_id'] != source['grant_id']
+    assert pair['scope'] == BASE_SCOPE
+    assert (await request(client, 'activate', path=APP_QR, **target, grant_id=pair['grant_id'])).status_code == 200
+    result = await client.get(assets, headers=bearer(pair))
+    assert result.status_code == 200, result.text
+    old, new = (response.json()['data'] for response in (source_snapshot, result))
+    assert old['accountId'] == new['accountId'] == admin
+    assert new['cash']['nativeBalancesByCurrency'] == old['cash']['nativeBalancesByCurrency']
+    assert any(position['recordId'] == record['id'] for position in new['positions'])
