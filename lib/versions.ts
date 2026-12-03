@@ -8556,6 +8556,7 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   software: V0_1_95_ENTRY.software.map(item => ({ ...item, version: "v0.1.96" })),
   changes: [
     { title: "已有会话确认扫码", desc: "已登录的旧设备可在扫一扫确认新设备登录。新设备自动进入同一账户。", kind: "fix" },
+    { title: "扫码进度与有效期", desc: "新设备显示等待确认。二维码过期或取消后，扫码设备在生物识别前识别失效状态。", kind: "fix" },
   ],
 };
 

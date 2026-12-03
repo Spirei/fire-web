@@ -26,6 +26,8 @@ FIELDS = {
     'start': ('verifier', 'device', 'approval_key'),
     'start_direct': ('verifier', 'device', 'approval_key'),
     'poll': ('ticket', 'verifier'),
+    'poll_scan': ('ticket', 'verifier'),
+    'scan': ('ticket',),
     'cancel': ('ticket', 'verifier'),
     'approve': ('ticket', 'code_hash', 'signature'),
     'approve_direct': ('ticket', 'signature'),
@@ -41,7 +43,7 @@ HEX = r'[a-f0-9]{64}'
 
 def qr_login_discovery():
     return {'version': 3, 'path': PATH, 'expires_in': TTL, 'poll_interval': POLL_INTERVAL,
-            'direct_approval': True, 'camera_approval': True, 'session_approval': True}
+            'direct_approval': True, 'camera_approval': True, 'session_approval': True, 'scan_status': True}
 
 
 def matches(value, pattern):
@@ -58,7 +60,8 @@ def limit_error(seconds=900):
 
 async def challenge(conn, ticket_hash, *, verifier_hash=None, lock=False):
     return await (await conn.execute(
-        '''SELECT * FROM identity_challenges
+        '''SELECT *, floor(extract(epoch FROM expires_at - clock_timestamp()) * 1000)::integer AS remaining_ms
+           FROM identity_challenges
            WHERE id=%s AND purpose=%s AND (%s::text IS NULL OR binding=%s)
            AND expires_at>clock_timestamp()''' + (' FOR UPDATE' if lock else ''),
         (ticket_hash, PURPOSE, verifier_hash, verifier_hash),
@@ -85,21 +88,24 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
         action = DIRECT_ACTIONS.get(requested, requested)
         if action != 'start' and not matches(data['ticket'], r'fqr_[A-Za-z0-9_-]{43}'):
             raise LegacyError(400, 40002, '请求参数无效')
-        if action != 'approve' and not matches(data['verifier'], HEX):
+        if action not in {'approve', 'scan'} and not matches(data['verifier'], HEX):
             raise LegacyError(400, 40002, '请求参数无效')
 
         address = getattr(request.state, 'trusted_gateway_client', None)
         if not address and request.client:
             address = request.client.host
-        if address and action in {'start', 'approve'}:
-            cap = 120 if action == 'start' else 180
+        if address and action in {'start', 'approve', 'scan'}:
+            cap = {'start': 120, 'approve': 180, 'scan': 360}[action]
             if not await rate_limit(db, digest(f'{PURPOSE}:{action}:address:{address}'), cap):
                 raise limit_error()
 
         authorization = request.headers.getlist('authorization')
-        if action == 'approve':
+        if action in {'approve', 'scan'}:
             if len(authorization) != 1 or not matches(authorization[0], r'Bearer fat_[A-Za-z0-9_-]{43}'):
                 raise LegacyError(401, 40101, '请先登录')
+            if action == 'scan':
+                value = await record_scan(data['ticket'], authorization[0][7:])
+                return envelope(value, request, response)
             if not direct and not matches(data['code_hash'], HEX):
                 raise LegacyError(400, 40002, '请求参数无效')
             if requested == 'approve_session' and not matches(data['session_proof'], HEX):
@@ -144,7 +150,7 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                 if value is None:
                     raise LegacyError(403, 40104, '授权码不正确，请核对后重试')
             else:
-                value = await poll(ticket_hash, verifier_hash)
+                value = await poll(ticket_hash, verifier_hash, show_scan=action == 'poll_scan')
         return envelope(value, request, response)
 
     async def start(verifier_hash, device, account, approval_key, direct, camera):
@@ -171,6 +177,24 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
 
     def eligible(grant):
         return grant and grant['client_id'] == CLIENT and set(BASE_SCOPE.split()) <= set(grant['scope'].split())
+
+    async def record_scan(ticket, token):
+        ticket_hash = digest(ticket)
+        async with db.connection() as conn, conn.transaction():
+            grant = await authenticate(conn, token, 'portfolio.read')
+            if not eligible(grant):
+                raise LegacyError(403, 40301, '当前设备的授权范围不足，无法批准扫码登录')
+            row = await challenge(conn, ticket_hash, lock=True)
+            if not row or row['user_id'] is not None or row['remaining_ms'] <= 0:
+                raise unavailable()
+            payload = row['payload']
+            if not (payload.get('direct') is True and payload.get('camera') is True):
+                raise unavailable()
+            # A scan leaves the account unbound and grants no approval.
+            if payload.get('scanned') is not True:
+                await conn.execute('UPDATE identity_challenges SET payload=%s WHERE id=%s',
+                                   (Jsonb({**payload, 'scanned': True}), ticket_hash))
+            return {'status': 'scanned', 'remaining_ms': row['remaining_ms']}
 
     async def approve(data, token, direct, requested):
         camera = requested in {'approve_camera', 'approve_session'}
@@ -214,7 +238,7 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
             await conn.execute('UPDATE identity_challenges SET user_id=%s,payload=%s,attempts=0 WHERE id=%s',
                                (grant['user_id'], Jsonb({**payload, 'grant': grant['id'], 'code_hash': data.get('code_hash')}), ticket_hash))
 
-    async def poll(ticket_hash, verifier_hash):
+    async def poll(ticket_hash, verifier_hash, *, show_scan):
         async with db.connection() as conn, conn.transaction():
             row = await challenge(conn, ticket_hash, verifier_hash=verifier_hash)
             if not row or row['payload'].get('claim') or row['payload'].get('activated'):
@@ -222,10 +246,11 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
             if row['user_id'] is None:
                 updated = await (await conn.execute(
                     '''UPDATE identity_challenges SET attempts=attempts+1
-                       WHERE id=%s AND user_id IS NULL AND expires_at>clock_timestamp() AND attempts<45 RETURNING id''',
+                       WHERE id=%s AND user_id IS NULL AND expires_at>clock_timestamp() AND attempts<45
+                       RETURNING payload''',
                     (ticket_hash,))).fetchone()
                 if updated:
-                    return {'status': 'pending'}
+                    return {'status': 'scanned' if show_scan and updated['payload'].get('scanned') is True else 'pending'}
                 row = await challenge(conn, ticket_hash, verifier_hash=verifier_hash)
                 if not row:
                     raise unavailable()

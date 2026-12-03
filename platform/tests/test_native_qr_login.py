@@ -83,7 +83,7 @@ async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, 
     response = await client.get(APP_PREFIX + '/auth/config')
     protocol(response, 2)
     config = response.json()['data']['native_login']
-    assert config['qr_login'] == {'version': 3, 'path': APP_QR, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True, 'session_approval': True}
+    assert config['qr_login'] == {'version': 3, 'path': APP_QR, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True, 'session_approval': True, 'scan_status': True}
     assert config['device_proof'] == {'version': 1, 'path': APP_PROOF}
 
     source_key = ec.generate_private_key(ec.SECP256R1())
@@ -124,7 +124,7 @@ async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, 
 
 async def test_native_qr_requires_device_account_and_code_then_activates_once(client, admin, db, settings):
     config = (await client.get('/api/v2/auth/config')).json()['data']['native_login']
-    assert config['qr_login'] == {'version': 3, 'path': PATH, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True, 'session_approval': True}
+    assert config['qr_login'] == {'version': 3, 'path': PATH, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True, 'session_approval': True, 'scan_status': True}
     assert 'qr_login' not in (await client.get('/api/v1/auth/config')).json()['data']['native_login']
     source_key = ec.generate_private_key(ec.SECP256R1())
     source = await connect(client, source_key)
@@ -426,3 +426,39 @@ async def test_existing_session_confirms_camera_login_and_reads_same_positions(c
     assert old['accountId'] == new['accountId'] == admin
     assert new['cash']['nativeBalancesByCurrency'] == old['cash']['nativeBalancesByCurrency']
     assert any(position['recordId'] == record['id'] for position in new['positions'])
+
+
+async def test_camera_scan_tracks_progress_without_approving_and_honors_invalidation(client, admin, db):
+    make_key = lambda: ec.generate_private_key(ec.SECP256R1())
+    source = await connect(client, make_key(), prefix=APP_PREFIX)
+    headers = bearer(source)
+
+    async def new_target():
+        verifier = secrets.token_hex(32)
+        result = await request(client, 'start_direct', path=APP_QR, verifier=verifier, device='iphone',
+                               approval_key=public_key(make_key()), qr_approval_key=public_key(make_key()))
+        assert result.status_code == 200, result.text
+        return {'ticket': result.json()['data']['ticket'], 'verifier': verifier}
+
+    target = await new_target()
+    ticket = target['ticket']
+    assert (await request(client, 'poll_scan', path=APP_QR, **target)).json()['data'] == {'status': 'pending'}
+    assert (await request(client, 'scan', path=APP_QR, ticket=ticket)).status_code == 401
+    first = await request(client, 'scan', path=APP_QR, headers=headers, ticket=ticket)
+    second = await request(client, 'scan', path=APP_QR, headers=headers, ticket=ticket)
+    assert first.status_code == second.status_code == 200
+    first_receipt, second_receipt = (response.json()['data'] for response in (first, second))
+    assert first_receipt['status'] == second_receipt['status'] == 'scanned'
+    assert 0 < second_receipt['remaining_ms'] <= first_receipt['remaining_ms'] <= 120_000
+    assert (await request(client, 'poll_scan', path=APP_QR, **target)).json()['data'] == {'status': 'scanned'}
+    assert (await request(client, 'poll', path=APP_QR, **target)).json()['data'] == {'status': 'pending'}
+    assert (await request(client, 'claim_direct', path=APP_QR, **target)).status_code == 409
+
+    assert (await request(client, 'cancel', path=APP_QR, **target)).status_code == 200
+    assert (await request(client, 'scan', path=APP_QR, headers=headers, ticket=ticket)).json()['code'] == 40105
+    target = await new_target()
+    async with db.connection() as conn:
+        await conn.execute('UPDATE identity_challenges SET expires_at=clock_timestamp() WHERE id=%s',
+                           (digest(target['ticket']),))
+    assert (await request(client, 'scan', path=APP_QR, headers=headers, ticket=target['ticket'])).json()['code'] == 40105
+    assert (await request(client, 'poll_scan', path=APP_QR, **target)).json()['code'] == 40105
