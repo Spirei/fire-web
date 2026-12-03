@@ -83,7 +83,7 @@ async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, 
     response = await client.get(APP_PREFIX + '/auth/config')
     protocol(response, 2)
     config = response.json()['data']['native_login']
-    assert config['qr_login'] == {'version': 3, 'path': APP_QR, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True, 'session_approval': True, 'scan_status': True}
+    assert config['qr_login'] == {'version': 3, 'path': APP_QR, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True, 'session_approval': True, 'scan_status': True, 'approval_status': True}
     assert config['device_proof'] == {'version': 1, 'path': APP_PROOF}
 
     source_key = ec.generate_private_key(ec.SECP256R1())
@@ -124,7 +124,7 @@ async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, 
 
 async def test_native_qr_requires_device_account_and_code_then_activates_once(client, admin, db, settings):
     config = (await client.get('/api/v2/auth/config')).json()['data']['native_login']
-    assert config['qr_login'] == {'version': 3, 'path': PATH, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True, 'session_approval': True, 'scan_status': True}
+    assert config['qr_login'] == {'version': 3, 'path': PATH, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True, 'session_approval': True, 'scan_status': True, 'approval_status': True}
     assert 'qr_login' not in (await client.get('/api/v1/auth/config')).json()['data']['native_login']
     source_key = ec.generate_private_key(ec.SECP256R1())
     source = await connect(client, source_key)
@@ -413,6 +413,8 @@ async def test_existing_session_confirms_camera_login_and_reads_same_positions(c
                              session_proof=proof(source), headers=headers)
     assert approved.status_code == 200, approved.text
     assert approved.json()['data'] == {'status': 'approved'}
+    status = await request(client, 'approval_status', path=APP_QR, ticket=ticket, headers=headers)
+    assert status.json()['data'] == {'status': 'approved'}
     assert (await request(client, 'poll', path=APP_QR, **target)).json()['data']['status'] == 'approved'
     claimed = await request(client, 'claim_direct', path=APP_QR, **target)
     assert claimed.status_code == 200, claimed.text
@@ -426,6 +428,10 @@ async def test_existing_session_confirms_camera_login_and_reads_same_positions(c
     assert old['accountId'] == new['accountId'] == admin
     assert new['cash']['nativeBalancesByCurrency'] == old['cash']['nativeBalancesByCurrency']
     assert any(position['recordId'] == record['id'] for position in new['positions'])
+    status = await request(client, 'approval_status', path=APP_QR, ticket=ticket, headers=headers)
+    assert status.json()['data'] == {'status': 'activated'}
+    assert (await request(client, 'approval_status', path=APP_QR, ticket=ticket,
+                          headers=bearer(enrolled))).status_code == 409
 
 
 async def test_camera_scan_tracks_progress_without_approving_and_honors_invalidation(client, admin, db):

@@ -28,6 +28,7 @@ FIELDS = {
     'poll': ('ticket', 'verifier'),
     'poll_scan': ('ticket', 'verifier'),
     'scan': ('ticket',),
+    'approval_status': ('ticket',),
     'cancel': ('ticket', 'verifier'),
     'approve': ('ticket', 'code_hash', 'signature'),
     'approve_direct': ('ticket', 'signature'),
@@ -43,7 +44,8 @@ HEX = r'[a-f0-9]{64}'
 
 def qr_login_discovery():
     return {'version': 3, 'path': PATH, 'expires_in': TTL, 'poll_interval': POLL_INTERVAL,
-            'direct_approval': True, 'camera_approval': True, 'session_approval': True, 'scan_status': True}
+            'direct_approval': True, 'camera_approval': True, 'session_approval': True,
+            'scan_status': True, 'approval_status': True}
 
 
 def matches(value, pattern):
@@ -88,23 +90,26 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
         action = DIRECT_ACTIONS.get(requested, requested)
         if action != 'start' and not matches(data['ticket'], r'fqr_[A-Za-z0-9_-]{43}'):
             raise LegacyError(400, 40002, '请求参数无效')
-        if action not in {'approve', 'scan'} and not matches(data['verifier'], HEX):
+        if action not in {'approve', 'scan', 'approval_status'} and not matches(data['verifier'], HEX):
             raise LegacyError(400, 40002, '请求参数无效')
 
         address = getattr(request.state, 'trusted_gateway_client', None)
         if not address and request.client:
             address = request.client.host
-        if address and action in {'start', 'approve', 'scan'}:
-            cap = {'start': 120, 'approve': 180, 'scan': 360}[action]
+        if address and action in {'start', 'approve', 'scan', 'approval_status'}:
+            cap = {'start': 120, 'approve': 180, 'scan': 360, 'approval_status': 360}[action]
             if not await rate_limit(db, digest(f'{PURPOSE}:{action}:address:{address}'), cap):
                 raise limit_error()
 
         authorization = request.headers.getlist('authorization')
-        if action in {'approve', 'scan'}:
+        if action in {'approve', 'scan', 'approval_status'}:
             if len(authorization) != 1 or not matches(authorization[0], r'Bearer fat_[A-Za-z0-9_-]{43}'):
                 raise LegacyError(401, 40101, '请先登录')
             if action == 'scan':
                 value = await record_scan(data['ticket'], authorization[0][7:])
+                return envelope(value, request, response)
+            if action == 'approval_status':
+                value = await approval_status(data['ticket'], authorization[0][7:])
                 return envelope(value, request, response)
             if not direct and not matches(data['code_hash'], HEX):
                 raise LegacyError(400, 40002, '请求参数无效')
@@ -165,6 +170,7 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                 binding = {'account': expected_account}
             await conn.execute('''DELETE FROM identity_challenges WHERE id IN (
                 SELECT id FROM identity_challenges WHERE purpose=%s AND expires_at<=clock_timestamp()
+                AND (NOT (payload ? 'activated') OR expires_at + interval '15 seconds' <= clock_timestamp())
                 ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED)''', (PURPOSE,))
             await conn.execute('''DELETE FROM identity_app_grants WHERE id IN (
                 SELECT id FROM identity_app_grants WHERE pending_until<=clock_timestamp()
@@ -195,6 +201,20 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                 await conn.execute('UPDATE identity_challenges SET payload=%s WHERE id=%s',
                                    (Jsonb({**payload, 'scanned': True}), ticket_hash))
             return {'status': 'scanned', 'remaining_ms': row['remaining_ms']}
+
+    async def approval_status(ticket, token):
+        async with db.connection() as conn:
+            grant = await authenticate(conn, token, 'portfolio.read')
+            if not eligible(grant):
+                raise unavailable()
+            row = await (await conn.execute('''SELECT payload FROM identity_challenges
+                WHERE id=%s AND purpose=%s AND user_id=%s AND payload->>'grant'=%s
+                  AND (expires_at>clock_timestamp() OR
+                       ((payload ? 'activated') AND expires_at + interval '15 seconds'>clock_timestamp()))''',
+                (digest(ticket), PURPOSE, grant['user_id'], grant['id']))).fetchone()
+            if not row:
+                raise unavailable()
+            return {'status': 'activated' if row['payload'].get('activated') is True else 'approved'}
 
     async def approve(data, token, direct, requested):
         camera = requested in {'approve_camera', 'approve_session'}
@@ -309,7 +329,7 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
             if not updated or not await active_grant(conn, grant_id):
                 raise unavailable()
             await conn.execute('UPDATE identity_challenges SET payload=%s WHERE id=%s',
-                               (Jsonb({'activated': True}), ticket_hash))
+                               (Jsonb({'activated': True, 'grant': source_id}), ticket_hash))
             await conn.execute('''INSERT INTO audit_events(actor_id,action,target_id,request_id)
                 VALUES(%s,'identity.app.qr_login',%s,%s)''', (owner['id'], grant_id, request_id))
             return {'status': 'activated'}
