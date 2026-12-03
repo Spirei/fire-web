@@ -1,4 +1,4 @@
-"""Native login with a separate approval code, claim, and activation."""
+"""Native device approval, claim, and activation."""
 import hmac
 import re
 
@@ -15,12 +15,16 @@ PATH = '/api/v2/auth/qr-login'
 PURPOSE = 'native-qr-login'
 TTL = 120
 POLL_INTERVAL = 3
+DIRECT_ACTIONS = {'start_direct': 'start', 'approve_direct': 'approve', 'claim_direct': 'claim'}
 FIELDS = {
-    'start': ('verifier', 'device', 'account', 'approval_key'),
+    'start': ('verifier', 'device', 'approval_key'),
+    'start_direct': ('verifier', 'device', 'approval_key'),
     'poll': ('ticket', 'verifier'),
     'cancel': ('ticket', 'verifier'),
     'approve': ('ticket', 'code_hash', 'signature'),
+    'approve_direct': ('ticket', 'signature'),
     'claim': ('ticket', 'verifier', 'code'),
+    'claim_direct': ('ticket', 'verifier'),
     'activate': ('ticket', 'verifier', 'grant_id'),
 }
 DEVICES = {'iphone': 'iPhone', 'ipad': 'iPad'}
@@ -28,7 +32,7 @@ HEX = r'[a-f0-9]{64}'
 
 
 def qr_login_discovery():
-    return {'version': 3, 'path': PATH, 'expires_in': TTL, 'poll_interval': POLL_INTERVAL}
+    return {'version': 3, 'path': PATH, 'expires_in': TTL, 'poll_interval': POLL_INTERVAL, 'direct_approval': True}
 
 
 def matches(value, pattern):
@@ -60,11 +64,14 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
         assert_native_origin(request, settings)
         data = await body(request, ('action', 'client_id', 'ticket', 'verifier', 'device', 'account',
                                     'code_hash', 'approval_key', 'code', 'signature', 'grant_id'), limit=1536)
-        action = data.get('action')
-        if (not isinstance(action, str) or action not in FIELDS or data.get('client_id') != CLIENT
-                or (set(data) != {'client_id', 'action', *FIELDS[action]}
-                    and not (action == 'start' and set(data) == {'client_id', 'action', 'verifier', 'device', 'approval_key'}))):
+        requested = data.get('action')
+        if not isinstance(requested, str) or requested not in FIELDS or data.get('client_id') != CLIENT:
             raise LegacyError(400, 40002, '请求参数无效')
+        fields = {'client_id', 'action', *FIELDS[requested]}
+        if set(data) != fields and not (requested == 'start' and set(data) == fields | {'account'}):
+            raise LegacyError(400, 40002, '请求参数无效')
+        direct = requested in DIRECT_ACTIONS
+        action = DIRECT_ACTIONS.get(requested, requested)
         if action != 'start' and not matches(data['ticket'], r'fqr_[A-Za-z0-9_-]{43}'):
             raise LegacyError(400, 40002, '请求参数无效')
         if action != 'approve' and not matches(data['verifier'], HEX):
@@ -82,9 +89,9 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
         if action == 'approve':
             if len(authorization) != 1 or not matches(authorization[0], r'Bearer fat_[A-Za-z0-9_-]{43}'):
                 raise LegacyError(401, 40101, '请先登录')
-            if not matches(data['code_hash'], HEX):
+            if not direct and not matches(data['code_hash'], HEX):
                 raise LegacyError(400, 40002, '请求参数无效')
-            await approve(data, authorization[0][7:])
+            await approve(data, authorization[0][7:], direct)
             return envelope({'status': 'approved'}, request, response)
 
         if authorization:
@@ -102,7 +109,7 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                 raise limit_error()
             if not await rate_limit(db, digest(PURPOSE + ':key:' + approval_key), 12):
                 raise limit_error()
-            value = await start(verifier_hash, device, account.strip() if account else None, approval_key)
+            value = await start(verifier_hash, device, account.strip() if account else None, approval_key, direct)
         else:
             ticket_hash = digest(data['ticket'])
             if action == 'cancel':
@@ -112,17 +119,19 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                     raise LegacyError(400, 40002, '请求参数无效')
                 value = await activate(ticket_hash, verifier_hash, data['grant_id'], request.state.request_id)
             elif action == 'claim':
-                if not matches(data['code'], r'[0-9]{6}'):
-                    raise LegacyError(400, 40002, '授权码格式无效')
-                value = await claim(ticket_hash, verifier_hash,
-                                    digest('alcor-qr-code-v3\n' + data['ticket'] + '\n' + data['code']))
+                code_hash = None
+                if not direct:
+                    if not matches(data['code'], r'[0-9]{6}'):
+                        raise LegacyError(400, 40002, '授权码格式无效')
+                    code_hash = digest('alcor-qr-code-v3\n' + data['ticket'] + '\n' + data['code'])
+                value = await claim(ticket_hash, verifier_hash, code_hash)
                 if value is None:
                     raise LegacyError(403, 40104, '授权码不正确，请核对后重试')
             else:
                 value = await poll(ticket_hash, verifier_hash)
         return envelope(value, request, response)
 
-    async def start(verifier_hash, device, account, approval_key):
+    async def start(verifier_hash, device, account, approval_key, direct):
         ticket = opaque('fqr_')
         async with db.connection() as conn, conn.transaction():
             binding = {'bind_on_approval': True}
@@ -140,24 +149,29 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                 ORDER BY pending_until LIMIT 100 FOR UPDATE SKIP LOCKED)''')
             await conn.execute('''INSERT INTO identity_challenges(id,purpose,binding,payload,expires_at)
                 VALUES(%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s))''',
-                (digest(ticket), PURPOSE, verifier_hash, Jsonb({'device': device, **binding,
+                (digest(ticket), PURPOSE, verifier_hash, Jsonb({'device': device, **binding, 'direct': direct,
                     'approval_key': approval_key}), TTL))
         return {'status': 'pending', 'ticket': ticket, 'expires_in': TTL}
 
     def eligible(grant):
         return grant and grant['client_id'] == CLIENT and set(BASE_SCOPE.split()) <= set(grant['scope'].split())
 
-    async def approve(data, token):
+    async def approve(data, token, direct):
         ticket_hash = digest(data['ticket'])
         async with db.connection() as conn, conn.transaction():
             grant = await authenticate(conn, token, 'portfolio.read', lock=True)
             if not eligible(grant):
                 raise LegacyError(403, 40301, '当前设备的授权范围不足，无法批准扫码登录')
-            verify(grant, data['signature'], 'alcor-qr-approve-v3', grant['id'], data['ticket'], data['code_hash'])
+            if direct:
+                verify(grant, data['signature'], 'alcor-qr-approve-v4', grant['id'], data['ticket'])
+            else:
+                verify(grant, data['signature'], 'alcor-qr-approve-v3', grant['id'], data['ticket'], data['code_hash'])
             row = await challenge(conn, ticket_hash, lock=True)
             if not row or row['user_id'] is not None:
                 raise unavailable()
             payload = row['payload']
+            if payload.get('direct', False) != direct:
+                raise unavailable()
             if payload.get('bind_on_approval') is not True and payload.get('account') != grant['user_id']:
                 raise LegacyError(403, 40301, '此二维码与当前登录账户不匹配')
             approved = await (await conn.execute('''SELECT count(*) AS total FROM identity_challenges
@@ -166,7 +180,7 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
             if approved['total'] >= 4:
                 raise limit_error(TTL)
             await conn.execute('UPDATE identity_challenges SET user_id=%s,payload=%s,attempts=0 WHERE id=%s',
-                               (grant['user_id'], Jsonb({**payload, 'grant': grant['id'], 'code_hash': data['code_hash']}), ticket_hash))
+                               (grant['user_id'], Jsonb({**payload, 'grant': grant['id'], 'code_hash': data.get('code_hash')}), ticket_hash))
 
     async def poll(ticket_hash, verifier_hash):
         async with db.connection() as conn, conn.transaction():
@@ -199,7 +213,9 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
             if (not eligible(grant) or not row or row['user_id'] != grant['user_id']
                     or row['payload'].get('grant') != source_id or row['payload'].get('claim') or row['attempts'] >= 5):
                 raise unavailable()
-            if not hmac.compare_digest(row['payload']['code_hash'], code_hash):
+            if row['payload'].get('direct', False) != (code_hash is None):
+                raise unavailable()
+            if code_hash is not None and not hmac.compare_digest(row['payload']['code_hash'], code_hash):
                 await conn.execute('UPDATE identity_challenges SET attempts=attempts+1 WHERE id=%s', (ticket_hash,))
                 return None
             user = await (await conn.execute('SELECT * FROM users WHERE id=%s', (grant['user_id'],))).fetchone()

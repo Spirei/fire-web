@@ -80,7 +80,7 @@ async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, 
     response = await client.get(APP_PREFIX + '/auth/config')
     protocol(response, 2)
     config = response.json()['data']['native_login']
-    assert config['qr_login'] == {'version': 3, 'path': APP_QR, 'expires_in': 120, 'poll_interval': 3}
+    assert config['qr_login'] == {'version': 3, 'path': APP_QR, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True}
     assert config['device_proof'] == {'version': 1, 'path': APP_PROOF}
 
     source_key = ec.generate_private_key(ec.SECP256R1())
@@ -121,7 +121,7 @@ async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, 
 
 async def test_native_qr_requires_device_account_and_code_then_activates_once(client, admin, db, settings):
     config = (await client.get('/api/v2/auth/config')).json()['data']['native_login']
-    assert config['qr_login'] == {'version': 3, 'path': PATH, 'expires_in': 120, 'poll_interval': 3}
+    assert config['qr_login'] == {'version': 3, 'path': PATH, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True}
     assert 'qr_login' not in (await client.get('/api/v1/auth/config')).json()['data']['native_login']
     source_key = ec.generate_private_key(ec.SECP256R1())
     source = await connect(client, source_key)
@@ -290,3 +290,47 @@ async def test_direct_qr_legacy_source_verifies_without_restarting_target(client
     for device in (verified, pair):
         me = await client.get(APP_PREFIX + '/auth/me', headers=bearer(device))
         assert me.json()['data']['id'] == admin
+
+
+async def test_signed_qr_approval_logs_in_and_reads_the_same_ledger(client, admin):
+    from test_trading import setup as trading_setup
+
+    _, record = await trading_setup(client, name='Synthetic QR account', qty='2', cost='10')
+    key = ec.generate_private_key(ec.SECP256R1())
+    source = await connect(client, key)
+    headers = bearer(source)
+    asset_path = APP_PREFIX + '/account-assets?currency=USD'
+    source_snapshot = await client.get(asset_path, headers=headers)
+    assert source_snapshot.status_code == 200, source_snapshot.text
+    verifier = secrets.token_hex(32)
+    target_key = ec.generate_private_key(ec.SECP256R1())
+    response = await request(client, 'start_direct', verifier=verifier, device='iphone',
+                             approval_key=public_key(target_key))
+    assert response.status_code == 200, response.text
+    ticket = response.json()['data']['ticket']
+    target = {'ticket': ticket, 'verifier': verifier}
+    approval = {'ticket': ticket, 'signature': signed(key, 'alcor-qr-approve-v4', source['grant_id'], ticket)}
+    assert (await request(client, 'claim_direct', **target)).status_code == 409
+    assert (await request(client, 'approve_direct', **approval)).status_code == 401
+    assert (await approve(client, target, '123456', key, source)).status_code == 409
+    assert (await request(client, 'approve_direct', headers=headers, **approval)).status_code == 200
+    assert (await request(client, 'approve_direct', headers=headers, **approval)).status_code == 409
+    assert (await request(client, 'claim_direct', ticket=ticket, verifier=secrets.token_hex(32))).status_code == 409
+    assert (await request(client, 'claim', **target, code='123456')).status_code == 409
+    assert (await request(client, 'poll', **target)).json()['data']['status'] == 'approved'
+    response = await request(client, 'claim_direct', **target)
+    assert response.status_code == 200, response.text
+    pair = response.json()['data']
+    assert pair['scope'] == BASE_SCOPE and pair['grant_id'] != source['grant_id']
+    assert (await client.get(asset_path, headers=bearer(pair))).status_code == 401
+    assert (await request(client, 'activate', **target, grant_id=pair['grant_id'])).status_code == 200
+    assert (await client.get(APP_PREFIX + '/auth/me', headers=bearer(pair))).json()['data']['id'] == admin
+    new_snapshot = await client.get(asset_path, headers=bearer(pair))
+    assert new_snapshot.status_code == 200, new_snapshot.text
+    old, new = (r.json()['data'] for r in (source_snapshot, new_snapshot))
+    assert new['accountId'] == old['accountId'] == admin
+    for snapshot in (old, new):
+        assert any(p['recordId'] == record['id'] and p['qty'] == 2 for p in snapshot['positions'])
+    assert new['cash']['nativeBalancesByCurrency'] == old['cash']['nativeBalancesByCurrency']
+    assert new['snapshotRevision'] == old['snapshotRevision']
+    assert (await request(client, 'claim_direct', **target)).status_code == 409
