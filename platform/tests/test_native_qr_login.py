@@ -52,7 +52,7 @@ async def start(client, *, account='adminone', path=PATH):
     verifier, code = secrets.token_hex(32), f'{secrets.randbelow(1_000_000):06d}'
     target_key = ec.generate_private_key(ec.SECP256R1())
     response = await request(client, 'start', path=path, verifier=verifier, device='iphone',
-                             account=account, approval_key=public_key(target_key))
+                             approval_key=public_key(target_key), **({} if account is None else {'account': account}))
     assert response.status_code == 200, response.text
     protocol(response, 2)
     pending = response.json()['data']
@@ -258,3 +258,35 @@ async def test_approval_code_guesses_are_bounded(client, admin, db):
     async with db.connection() as conn:
         row = await (await conn.execute('SELECT count(*) AS total FROM identity_app_grants WHERE user_id=%s', (admin,))).fetchone()
         assert row['total'] == 1
+
+
+async def test_direct_qr_binds_only_on_signed_approval(client, admin):
+    key = ec.generate_private_key(ec.SECP256R1())
+    source = await connect(client, key)
+    target, code, wrong = await start(client, account=None)
+    assert (await approve(client, target, code, wrong, source)).status_code == 403
+    assert (await approve(client, target, code, key, source)).status_code == 200
+    assert (await approve(client, target, code, key, source)).status_code == 409
+    result = (await request(client, 'claim', **target, code=code)).json()['data']
+    assert result['user']['id'] == admin
+    assert (await request(client, 'activate', **target, grant_id=result['grant_id'])).status_code == 200
+    unknown, code, _ = await start(client, account='missing-account')
+    assert (await approve(client, unknown, code, key, source)).status_code == 403
+
+
+async def test_direct_qr_legacy_source_verifies_without_restarting_target(client, admin):
+    source = await connect(client, prefix=APP_PREFIX)
+    key = ec.generate_private_key(ec.SECP256R1())
+    target, code, _ = await start(client, account=None, path=APP_QR)
+    denied = await approve(client, target, code, key, source, path=APP_QR)
+    assert denied.status_code == 403 and denied.json()['code'] == 40301
+    assert (await request(client, 'poll', **target, path=APP_QR)).json()['data']['status'] == 'pending'
+    verified = await connect(client, key, prefix=APP_PREFIX)
+    assert (await approve(client, target, code, key, verified, path=APP_QR)).status_code == 200
+    wrong = f'{(int(code) + 1) % 1_000_000:06d}'
+    assert (await request(client, 'claim', **target, code=wrong, path=APP_QR)).json()['code'] == 40104
+    pair = (await request(client, 'claim', **target, code=code, path=APP_QR)).json()['data']
+    assert (await request(client, 'activate', **target, grant_id=pair['grant_id'], path=APP_QR)).status_code == 200
+    for device in (verified, pair):
+        me = await client.get(APP_PREFIX + '/auth/me', headers=bearer(device))
+        assert me.json()['data']['id'] == admin

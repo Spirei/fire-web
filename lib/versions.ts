@@ -8531,7 +8531,7 @@ const V0_1_93_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_94_ENTRY: VersionEntry = {
   ...V0_1_93_ENTRY,
   version: "v0.1.94", date: "2026-12-02", summary: "App 支持扫码和一次性授权码登录同一账户",
   software: V0_1_93_ENTRY.software.map(item => ({ ...item, version: "v0.1.94" })),
@@ -8541,10 +8541,20 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_94_ENTRY,
+  version: "v0.1.95", date: "2026-12-03", summary: "扫码登录直接显示二维码",
+  software: V0_1_94_ENTRY.software.map(item => ({ ...item, version: "v0.1.95" })),
+  changes: [
+    { kind: "fix", title: "扫码登录", desc: "新设备打开扫码登录即可显示二维码。用已登录的设备扫码确认，再在新设备输入六位授权码。" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_94_ENTRY,
   V0_1_93_ENTRY,
   V0_1_92_ENTRY,
   V0_1_91_ENTRY,

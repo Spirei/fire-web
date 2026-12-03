@@ -62,7 +62,8 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                                     'code_hash', 'approval_key', 'code', 'signature', 'grant_id'), limit=1536)
         action = data.get('action')
         if (not isinstance(action, str) or action not in FIELDS or data.get('client_id') != CLIENT
-                or set(data) != {'client_id', 'action', *FIELDS[action]}):
+                or (set(data) != {'client_id', 'action', *FIELDS[action]}
+                    and not (action == 'start' and set(data) == {'client_id', 'action', 'verifier', 'device', 'approval_key'}))):
             raise LegacyError(400, 40002, '请求参数无效')
         if action != 'start' and not matches(data['ticket'], r'fqr_[A-Za-z0-9_-]{43}'):
             raise LegacyError(400, 40002, '请求参数无效')
@@ -90,17 +91,18 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
             raise LegacyError(400, 40002, '请求参数无效')
         verifier_hash = digest(data['verifier'])
         if action == 'start':
-            device, account = data['device'], data['account']
-            if (not isinstance(device, str) or device not in DEVICES or not isinstance(account, str)
-                    or len(account) > 254 or not account.strip() or any(ord(character) < 32 or ord(character) == 127 for character in account)
-                    or data['approval_key'] is None):
+            device, account = data['device'], data.get('account')
+            if not isinstance(device, str) or device not in DEVICES or data['approval_key'] is None:
+                raise LegacyError(400, 40002, '请求参数无效')
+            if 'account' in data and (not isinstance(account, str) or len(account) > 254 or not account.strip()
+                                      or any(ord(c) < 32 or ord(c) == 127 for c in account)):
                 raise LegacyError(400, 40002, '请求参数无效')
             approval_key = optional_key(data['approval_key'])
             if not await rate_limit(db, digest(PURPOSE + ':global-start'), 1200):
                 raise limit_error()
             if not await rate_limit(db, digest(PURPOSE + ':key:' + approval_key), 12):
                 raise limit_error()
-            value = await start(verifier_hash, device, account.strip(), approval_key)
+            value = await start(verifier_hash, device, account.strip() if account else None, approval_key)
         else:
             ticket_hash = digest(data['ticket'])
             if action == 'cancel':
@@ -123,10 +125,13 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
     async def start(verifier_hash, device, account, approval_key):
         ticket = opaque('fqr_')
         async with db.connection() as conn, conn.transaction():
-            accounts = await (await conn.execute('''SELECT id FROM users WHERE active AND
-                (lower(username)=lower(%s) OR (email<>'' AND lower(email)=lower(%s))) LIMIT 2''',
-                (account, account))).fetchall()
-            expected_account = accounts[0]['id'] if len(accounts) == 1 else None
+            binding = {'bind_on_approval': True}
+            if account is not None:
+                accounts = await (await conn.execute('''SELECT id FROM users WHERE active AND
+                    (lower(username)=lower(%s) OR (email<>'' AND lower(email)=lower(%s))) LIMIT 2''',
+                    (account, account))).fetchall()
+                expected_account = accounts[0]['id'] if len(accounts) == 1 else None
+                binding = {'account': expected_account}
             await conn.execute('''DELETE FROM identity_challenges WHERE id IN (
                 SELECT id FROM identity_challenges WHERE purpose=%s AND expires_at<=clock_timestamp()
                 ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED)''', (PURPOSE,))
@@ -135,7 +140,7 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                 ORDER BY pending_until LIMIT 100 FOR UPDATE SKIP LOCKED)''')
             await conn.execute('''INSERT INTO identity_challenges(id,purpose,binding,payload,expires_at)
                 VALUES(%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s))''',
-                (digest(ticket), PURPOSE, verifier_hash, Jsonb({'device': device, 'account': expected_account,
+                (digest(ticket), PURPOSE, verifier_hash, Jsonb({'device': device, **binding,
                     'approval_key': approval_key}), TTL))
         return {'status': 'pending', 'ticket': ticket, 'expires_in': TTL}
 
@@ -153,7 +158,7 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
             if not row or row['user_id'] is not None:
                 raise unavailable()
             payload = row['payload']
-            if payload['account'] != grant['user_id']:
+            if payload.get('bind_on_approval') is not True and payload.get('account') != grant['user_id']:
                 raise LegacyError(403, 40301, '此二维码与当前登录账户不匹配')
             approved = await (await conn.execute('''SELECT count(*) AS total FROM identity_challenges
                 WHERE purpose=%s AND user_id=%s AND expires_at>clock_timestamp()
