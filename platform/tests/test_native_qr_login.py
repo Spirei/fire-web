@@ -35,10 +35,12 @@ def bearer(result):
     return {'authorization': 'Bearer ' + result['access_token']}
 
 
-async def connect(client, key=None, username='AdminOne', *, prefix='/api/v2'):
+async def connect(client, key=None, username='AdminOne', *, prefix='/api/v2', camera=None):
     body = {'client_id': 'fire-ios', 'username': username, 'password': 'Synthetic9Pass'}
     if key is not None:
         body['approval_key'] = public_key(key)
+    if camera is not None:
+        body['qr_approval_key'] = public_key(camera)
     response = await client.post(prefix + '/auth/login', json=body)
     assert response.status_code == 200, response.text
     return response.json()['data']
@@ -80,7 +82,7 @@ async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, 
     response = await client.get(APP_PREFIX + '/auth/config')
     protocol(response, 2)
     config = response.json()['data']['native_login']
-    assert config['qr_login'] == {'version': 3, 'path': APP_QR, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True}
+    assert config['qr_login'] == {'version': 3, 'path': APP_QR, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True}
     assert config['device_proof'] == {'version': 1, 'path': APP_PROOF}
 
     source_key = ec.generate_private_key(ec.SECP256R1())
@@ -121,7 +123,7 @@ async def test_app_qr_and_device_proof_share_tickets_and_grants_with_v2(client, 
 
 async def test_native_qr_requires_device_account_and_code_then_activates_once(client, admin, db, settings):
     config = (await client.get('/api/v2/auth/config')).json()['data']['native_login']
-    assert config['qr_login'] == {'version': 3, 'path': PATH, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True}
+    assert config['qr_login'] == {'version': 3, 'path': PATH, 'expires_in': 120, 'poll_interval': 3, 'direct_approval': True, 'camera_approval': True}
     assert 'qr_login' not in (await client.get('/api/v1/auth/config')).json()['data']['native_login']
     source_key = ec.generate_private_key(ec.SECP256R1())
     source = await connect(client, source_key)
@@ -334,3 +336,44 @@ async def test_signed_qr_approval_logs_in_and_reads_the_same_ledger(client, admi
     assert new['cash']['nativeBalancesByCurrency'] == old['cash']['nativeBalancesByCurrency']
     assert new['snapshotRevision'] == old['snapshotRevision']
     assert (await request(client, 'claim_direct', **target)).status_code == 409
+
+
+async def test_camera_login_uses_a_separate_key_and_starts_the_same_account(client, admin):
+    make_key = lambda: ec.generate_private_key(ec.SECP256R1())
+    interactive, camera = make_key(), make_key()
+    source = await connect(client, interactive, prefix=APP_PREFIX, camera=camera)
+    headers = bearer(source)
+    verifier = secrets.token_hex(32)
+    response = await request(client, 'start_direct', path=APP_QR, verifier=verifier, device='iphone',
+                             approval_key=public_key(make_key()), qr_approval_key=public_key(make_key()))
+    assert response.status_code == 200, response.text
+    ticket = response.json()['data']['ticket']
+
+    async def approve_camera(key, grant=source):
+        return await request(client, 'approve_camera', path=APP_QR, headers=bearer(grant),
+                             ticket=ticket, signature=signed(key, 'alcor-qr-camera-v5', grant['grant_id'], ticket))
+
+    legacy = await connect(client, interactive)
+    assert (await approve_camera(camera, legacy)).status_code == 403
+    assert (await approve_camera(interactive)).status_code == 403
+    assert (await request(client, 'approve_direct', path=APP_QR, headers=headers, ticket=ticket,
+                          signature=signed(interactive, 'alcor-qr-approve-v4', source['grant_id'], ticket))).status_code == 409
+    target = dict(ticket=ticket, verifier=verifier)
+    assert (await approve_camera(camera)).status_code == 200
+    assert (await approve_camera(camera)).status_code == 409
+    result = await request(client, 'claim_direct', path=APP_QR, **target)
+    assert result.status_code == 200, result.text
+    grant = result.json()['data']
+    assert grant['user']['id'] == admin and grant['grant_id'] != source['grant_id']
+    assert (await request(client, 'activate', path=APP_QR, **target, grant_id=grant['grant_id'])).status_code == 200
+
+    proof = await client.post(APP_PROOF, headers=headers,
+                              json={'client_id': 'fire-ios', 'operation': 'permissions', 'value': 'profile.write'})
+    token = proof.json()['data']['challenge']
+    command = {'client_id': 'fire-ios', 'scope': 'profile.write', 'device_challenge': token}
+    signature = signed(camera, 'alcor-device-proof-v1', token, 'permissions', 'profile.write')
+    assert (await client.post(APP_PREFIX + '/auth/permissions', headers=headers,
+                              json={**command, 'device_signature': signature})).status_code == 403
+    signature = signed(interactive, 'alcor-device-proof-v1', token, 'permissions', 'profile.write')
+    assert (await client.post(APP_PREFIX + '/auth/permissions', headers=headers,
+                              json={**command, 'device_signature': signature})).status_code == 200

@@ -8546,7 +8546,7 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   version: "v0.1.95", date: "2026-12-03", summary: "扫码登录直接显示二维码",
   software: V0_1_94_ENTRY.software.map(item => ({ ...item, version: "v0.1.95" })),
   changes: [
-    { kind: "fix", title: "扫码登录", desc: "新设备打开扫码登录即可显示二维码。已登录设备确认后，新设备自动登录。旧版 App 仍可使用六位授权码。" },
+    { kind: "fix", title: "扫码登录", desc: "已登录设备打开「登录扫码」并扫描，新设备直接登录。扫码专用签名与权限管理分离，保留旧版流程。" },
   ],
 };
 

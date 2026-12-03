@@ -349,13 +349,13 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
     async def native_login_operation(version: int, request: Request, response: Response):
         assert_native_origin(request, settings)
         await budget(request, 'native-login', 50)
-        data = await body(request, ('client_id', 'username', 'password', 'device_name', 'approval_key') if version == 2 else ('username', 'password'))
+        data = await body(request, ('client_id', 'username', 'password', 'device_name', 'approval_key', 'qr_approval_key') if version == 2 else ('username', 'password'))
         username, password = (data.get('username'), data.get('password'))
         if not isinstance(username, str) or not isinstance(password, str) or (not 1 <= len(username) <= 254) or (not 1 <= len(password.encode('utf-16-le')) // 2 <= 128):
             raise LegacyError(403, 40103, '用户名或密码错误')
         if version == 2 and data.get('client_id') != CLIENT:
             raise LegacyError(400, 40002, '请求参数无效')
-        approval_key = device_approval.optional_key(data.get('approval_key'))
+        approval_key = device_approval.key_bundle(data.get('approval_key'), data.get('qr_approval_key'))
         device = data.get('device_name', 'Alcor iOS')
         if not isinstance(device, str) or len(device.encode('utf-16-le')) // 2 > 64 or any((ord(c) < 32 or ord(c) == 127 for c in device)):
             raise LegacyError(400, 40002, '设备名称无效')
@@ -461,24 +461,24 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
                 raise LegacyError(400, 40002, '无效的令牌请求')
             try:
                 parsed = parse_qs(raw.decode('utf-8'),keep_blank_values=True,strict_parsing=True,errors='strict',max_num_fields=8)
-                if set(parsed)-{'grant_type','client_id','refresh_token','redirect_uri','code','code_verifier','approval_key'} or any(len(value)!=1 for value in parsed.values()):
+                if set(parsed)-{'grant_type','client_id','refresh_token','redirect_uri','code','code_verifier','approval_key','qr_approval_key'} or any(len(value)!=1 for value in parsed.values()):
                     raise ValueError()
                 data = {key:value[0] for key,value in parsed.items()}
             except (UnicodeError,ValueError):
                 raise LegacyError(400,40002,'无效的令牌请求') from None
         else:
-            data = await body(request, ('grant_type', 'client_id', 'refresh_token', 'redirect_uri', 'code', 'code_verifier', 'approval_key'), 8192)
+            data = await body(request, ('grant_type', 'client_id', 'refresh_token', 'redirect_uri', 'code', 'code_verifier', 'approval_key', 'qr_approval_key'), 8192)
         if any(not isinstance(value,str) for value in data.values()):
             raise LegacyError(400,40002,'无效的令牌请求')
         async with db.connection() as conn, conn.transaction():
             if data.get('grant_type') == 'refresh_token':
-                if 'approval_key' in data:
+                if 'approval_key' in data or 'qr_approval_key' in data:
                     raise LegacyError(400, 40002, '无效的令牌请求')
                 result = await rotate(conn, data.get('client_id', ''), data.get('refresh_token', ''))
             elif data.get('grant_type') == 'authorization_code':
                 if data.get('client_id') != CLIENT or data.get('redirect_uri') != REDIRECT or (not re.fullmatch('fac_[A-Za-z0-9_-]{43}', data.get('code', ''))) or (not re.fullmatch('[A-Za-z0-9._~-]{43,128}', data.get('code_verifier', ''))):
                     raise LegacyError(400, 40002, '无效的令牌请求')
-                approval_key = device_approval.optional_key(data.get('approval_key'))
+                approval_key = device_approval.key_bundle(data.get('approval_key'), data.get('qr_approval_key'))
                 pending = await (await conn.execute("SELECT *,expires_at>clock_timestamp() AS valid FROM identity_challenges WHERE id=%s AND purpose='app-code' FOR UPDATE", (digest(data['code']),))).fetchone()
                 challenge = base64.urlsafe_b64encode(hashlib.sha256(data['code_verifier'].encode()).digest()).decode().rstrip('=')
                 result = None

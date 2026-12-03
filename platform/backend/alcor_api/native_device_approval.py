@@ -44,9 +44,22 @@ def optional_key(value):
     return value
 
 
-def verify(grant, signature, *fields):
+def key_bundle(approval_key, qr_approval_key=None):
+    interactive = optional_key(approval_key)
+    qr = optional_key(qr_approval_key)
+    if qr is None:
+        return interactive
+    if interactive is None or interactive == qr:
+        raise HTTPException(400, '扫码密钥必须与设备授权密钥分开')
+    # This field already travels with the grant when permissions are replaced.
+    return f'v2:{interactive}:{qr}'
+
+
+def verify(grant, signature, *fields, camera=False):
+    key = grant['approval_public_key'] or ''
     try:
-        public_key(grant['approval_public_key']).verify(
+        interactive, qr = key[3:].split(':') if key.startswith('v2:') else (key, '')
+        public_key(qr if camera else interactive).verify(
             decode(signature, 100), '\n'.join(fields).encode('utf-8'), ec.ECDSA(hashes.SHA256()),
         )
     except (ValueError, InvalidSignature):

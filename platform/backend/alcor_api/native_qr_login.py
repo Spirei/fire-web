@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 
 from .legacy_identity import LegacyError, assert_native_origin, body, envelope
 from .native_app_auth import BASE_SCOPE, CLIENT, active_grant, authenticate, issue_grant, opaque, prune_grants
-from .native_device_approval import optional_key, verify
+from .native_device_approval import key_bundle, verify
 from .security import digest
 
 
@@ -15,7 +15,7 @@ PATH = '/api/v2/auth/qr-login'
 PURPOSE = 'native-qr-login'
 TTL = 120
 POLL_INTERVAL = 3
-DIRECT_ACTIONS = {'start_direct': 'start', 'approve_direct': 'approve', 'claim_direct': 'claim'}
+DIRECT_ACTIONS = {'start_direct': 'start', 'approve_direct': 'approve', 'approve_camera': 'approve', 'claim_direct': 'claim'}
 FIELDS = {
     'start': ('verifier', 'device', 'approval_key'),
     'start_direct': ('verifier', 'device', 'approval_key'),
@@ -23,6 +23,7 @@ FIELDS = {
     'cancel': ('ticket', 'verifier'),
     'approve': ('ticket', 'code_hash', 'signature'),
     'approve_direct': ('ticket', 'signature'),
+    'approve_camera': ('ticket', 'signature'),
     'claim': ('ticket', 'verifier', 'code'),
     'claim_direct': ('ticket', 'verifier'),
     'activate': ('ticket', 'verifier', 'grant_id'),
@@ -32,7 +33,7 @@ HEX = r'[a-f0-9]{64}'
 
 
 def qr_login_discovery():
-    return {'version': 3, 'path': PATH, 'expires_in': TTL, 'poll_interval': POLL_INTERVAL, 'direct_approval': True}
+    return {'version': 3, 'path': PATH, 'expires_in': TTL, 'poll_interval': POLL_INTERVAL, 'direct_approval': True, 'camera_approval': True}
 
 
 def matches(value, pattern):
@@ -63,12 +64,13 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
             raise LegacyError(403, 40301, '请求来源不受信任')
         assert_native_origin(request, settings)
         data = await body(request, ('action', 'client_id', 'ticket', 'verifier', 'device', 'account',
-                                    'code_hash', 'approval_key', 'code', 'signature', 'grant_id'), limit=1536)
+                                    'code_hash', 'approval_key', 'qr_approval_key', 'code', 'signature', 'grant_id'), limit=1536)
         requested = data.get('action')
         if not isinstance(requested, str) or requested not in FIELDS or data.get('client_id') != CLIENT:
             raise LegacyError(400, 40002, '请求参数无效')
         fields = {'client_id', 'action', *FIELDS[requested]}
-        if set(data) != fields and not (requested == 'start' and set(data) == fields | {'account'}):
+        optional = {'start': 'account', 'start_direct': 'qr_approval_key'}.get(requested)
+        if set(data) != fields and (not optional or set(data) != fields | {optional}):
             raise LegacyError(400, 40002, '请求参数无效')
         direct = requested in DIRECT_ACTIONS
         action = DIRECT_ACTIONS.get(requested, requested)
@@ -91,7 +93,7 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                 raise LegacyError(401, 40101, '请先登录')
             if not direct and not matches(data['code_hash'], HEX):
                 raise LegacyError(400, 40002, '请求参数无效')
-            await approve(data, authorization[0][7:], direct)
+            await approve(data, authorization[0][7:], direct, requested == 'approve_camera')
             return envelope({'status': 'approved'}, request, response)
 
         if authorization:
@@ -104,12 +106,15 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
             if 'account' in data and (not isinstance(account, str) or len(account) > 254 or not account.strip()
                                       or any(ord(c) < 32 or ord(c) == 127 for c in account)):
                 raise LegacyError(400, 40002, '请求参数无效')
-            approval_key = optional_key(data['approval_key'])
+            camera = 'qr_approval_key' in data
+            if camera and data['qr_approval_key'] is None:
+                raise LegacyError(400, 40002, '请求参数无效')
+            approval_key = key_bundle(data['approval_key'], data.get('qr_approval_key'))
             if not await rate_limit(db, digest(PURPOSE + ':global-start'), 1200):
                 raise limit_error()
-            if not await rate_limit(db, digest(PURPOSE + ':key:' + approval_key), 12):
+            if not await rate_limit(db, digest(PURPOSE + ':key:' + data['approval_key']), 12):
                 raise limit_error()
-            value = await start(verifier_hash, device, account.strip() if account else None, approval_key, direct)
+            value = await start(verifier_hash, device, account.strip() if account else None, approval_key, direct, camera)
         else:
             ticket_hash = digest(data['ticket'])
             if action == 'cancel':
@@ -131,7 +136,7 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                 value = await poll(ticket_hash, verifier_hash)
         return envelope(value, request, response)
 
-    async def start(verifier_hash, device, account, approval_key, direct):
+    async def start(verifier_hash, device, account, approval_key, direct, camera):
         ticket = opaque('fqr_')
         async with db.connection() as conn, conn.transaction():
             binding = {'bind_on_approval': True}
@@ -149,20 +154,22 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
                 ORDER BY pending_until LIMIT 100 FOR UPDATE SKIP LOCKED)''')
             await conn.execute('''INSERT INTO identity_challenges(id,purpose,binding,payload,expires_at)
                 VALUES(%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s))''',
-                (digest(ticket), PURPOSE, verifier_hash, Jsonb({'device': device, **binding, 'direct': direct,
+                (digest(ticket), PURPOSE, verifier_hash, Jsonb({'device': device, **binding, 'direct': direct, 'camera': camera,
                     'approval_key': approval_key}), TTL))
         return {'status': 'pending', 'ticket': ticket, 'expires_in': TTL}
 
     def eligible(grant):
         return grant and grant['client_id'] == CLIENT and set(BASE_SCOPE.split()) <= set(grant['scope'].split())
 
-    async def approve(data, token, direct):
+    async def approve(data, token, direct, camera):
         ticket_hash = digest(data['ticket'])
         async with db.connection() as conn, conn.transaction():
             grant = await authenticate(conn, token, 'portfolio.read', lock=True)
             if not eligible(grant):
                 raise LegacyError(403, 40301, '当前设备的授权范围不足，无法批准扫码登录')
-            if direct:
+            if camera:
+                verify(grant, data['signature'], 'alcor-qr-camera-v5', grant['id'], data['ticket'], camera=True)
+            elif direct:
                 verify(grant, data['signature'], 'alcor-qr-approve-v4', grant['id'], data['ticket'])
             else:
                 verify(grant, data['signature'], 'alcor-qr-approve-v3', grant['id'], data['ticket'], data['code_hash'])
@@ -170,7 +177,7 @@ def mount_native_qr_login(app, settings, db, rate_limit, auth_result):
             if not row or row['user_id'] is not None:
                 raise unavailable()
             payload = row['payload']
-            if payload.get('direct', False) != direct:
+            if payload.get('direct', False) != direct or payload.get('camera', False) != camera:
                 raise unavailable()
             if payload.get('bind_on_approval') is not True and payload.get('account') != grant['user_id']:
                 raise LegacyError(403, 40301, '此二维码与当前登录账户不匹配')
