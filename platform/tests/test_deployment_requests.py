@@ -113,7 +113,8 @@ async def test_no_runner_schema_mismatch_stale_release_and_csrf(client, admin, a
     assert (await client.post(P + "/requests", json=data)).status_code == 403
     login = await client.post("/api/session/login", json={"login": "AdminOne", "password": "Synthetic9Pass"})
     client.headers["x-csrf-token"] = login.json()["csrf"]
-    bad = {**data, "release": {**data["release"], "version": "0.1.98"}}
+    mismatched_version = "0.1.0" if release.version != "0.1.0" else "0.2.0"
+    bad = {**data, "release": {**data["release"], "version": mismatched_version}}
     assert (await client.post(P + "/requests", json=bad)).status_code == 409
     release.schema_hash = "c" * 64
     data["release"] = release.model_dump()
