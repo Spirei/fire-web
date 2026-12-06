@@ -140,7 +140,7 @@ def catalogue(app, *, document=None):
             'earnings':'财报与股息','financial-reports':'财报与股息','dividends':'财报与股息',
             'indices':'行情与市场','market-ranking':'行情与市场','top-stocks':'行情与市场',
             'market-calendar':'市场日历','rates':'汇率','search':'证券搜索',
-            'quote-subscriptions':'行情订阅','quote-pool':'行情订阅','ticker':'行情与市场',
+            'quote-subscriptions':'行情订阅','ticker':'行情与市场',
             'resource-library':'素材与文件','system-assets':'素材与文件','fonts':'素材与文件',
             'managed-upload':'素材与文件','upload-files':'素材与文件','pwa-icon':'素材与文件',
             'site-favicon':'素材与文件','private-reports':'报告与附件','countries':'国家与地区',

@@ -8,7 +8,6 @@ const ICON_PATHS: Record<string, React.ReactNode> = {
   "quote-sources": (<><path d="M3 6h7m4 0h7M3 12h3m4 0h11M3 18h11m4 0h3"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></>),
   "backup-recovery": (<><ellipse cx="9" cy="5" rx="6" ry="3"/><path d="M3 5v12c0 1.7 2.7 3 6 3m6-15v7M3 11c0 1.7 2.7 3 6 3"/><path d="M12 18h9m-3-3 3 3-3 3"/></>),
   "profile-home": (<><circle cx="12" cy="12" r="9"/><circle cx="12" cy="9" r="3"/><path d="M5.5 18.3a7 7 0 0 1 13 0"/></>),
-  "quote-pool": (<><path d="M3 9 7 4h10l4 5v11H3Z"/><path d="M3 9h5l2 4h4l2-4h5M9 6h6"/></>),
   mail: (<><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/></>),
   social: (<><circle cx="6" cy="12" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="18" cy="17" r="2"/><path d="M8 11.2 16 8M8 12.8 16 16"/></>),
   wechat: (<><path d="M8 16c-3.2 0-5.5-2-5.5-4.6S4.8 6.8 8 6.8s5.5 2 5.5 4.6c0 .7-.2 1.3-.5 1.9L14 16l-2.4-.8A6 6 0 0 1 8 16Z"/><path d="M14.2 9.2c2 .4 3.5 1.8 3.5 3.5 0 1.3-.8 2.4-2 3.1L17 17.5l-1.4-.6"/></>),

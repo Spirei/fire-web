@@ -53,9 +53,7 @@ async def test_actual_old_typescript_pool_and_subscription_DTOs_match_persistent
     listed=await client.get('/api/v2/quote-subscriptions',headers=headers)
     assert listed.status_code==200,listed.text
     await old_web(client)
-    pool=await client.get('/api/quote-pool')
-    assert pool.status_code==200,pool.text
-    body=pool.json()['data'];subscription=listed.json()['data']['subscriptions'][0]
+    subscription=listed.json()['data']['subscriptions'][0]
     async with app.state.db.connection() as conn:
         source=await (await conn.execute("SELECT o.created_at,d.expires_at,t.status FROM market_data_operations o "
             "JOIN market_demands d ON d.stream_id::text=o.result->>'streamId' "
@@ -65,7 +63,7 @@ async def test_actual_old_typescript_pool_and_subscription_DTOs_match_persistent
     requested=int(source['created_at'].timestamp()*1000);expires=int(source['expires_at'].timestamp()*1000)
     assert subscription['lastRequestedAt']==requested and subscription['expiresAt']==expires
     # Independent admitted-runtime fixture from PG facts, not the adapter's output.
-    payload={'now':body['at'],'rows':[{'market':'US','code':'AAPL','last_requested_at':requested,'reads':2}],
+    payload={'now':requested,'rows':[{'market':'US','code':'AAPL','last_requested_at':requested,'reads':2}],
         'runtime':[{'market':'US','code':'AAPL','lastRequestedAt':requested,'expiresAt':expires,'state':'hot','updating':False}],'scope':'mine'}
     result=json.loads(await asyncio.to_thread(subprocess.check_output,['node',str(HERE/'run_pool_golden.cjs'),root],input=json.dumps(payload),text=True))
     assert result['memoryOnly'] is True
@@ -74,8 +72,6 @@ async def test_actual_old_typescript_pool_and_subscription_DTOs_match_persistent
     expected=result['subscriptions'][0]
     assert {k:v for k,v in subscription.items() if k!='expiresAt'}=={**{k:v for k,v in expected.items() if k!='expiresAt'}, 'sourcePermission':'current'}
     assert 0<=expected['expiresAt']-subscription['expiresAt']<1000
-    for actual,expected in zip(body['entries'],result['pool']['entries'],strict=True):
-        assert {k:v for k,v in actual.items() if k!='expiresAt'}=={**{k:v for k,v in expected.items() if k!='expiresAt'},'metadataState':'missing','sourcePermission':'current'}
     assert transport.calls==0
 
 
@@ -84,7 +80,9 @@ async def test_reads_preserve_every_table_original_receipt_and_no_quote_or_volum
     accepted=await demand(client,revision)
     headers,_=await native(app);await old_web(client)
     before=await hashes(app)
-    for path in ['/api/quote-pool','/api/market/pool','/api/market/subscriptions']:
+    for path in ['/api/quote-pool','/api/market/pool']:
+        assert (await client.get(path)).status_code==404
+    for path in ['/api/market/subscriptions']:
         assert (await client.get(path)).status_code==200
     native_response=await client.get('/api/v2/quote-subscriptions',headers=headers)
     assert native_response.status_code==200
@@ -100,24 +98,11 @@ async def test_reads_preserve_every_table_original_receipt_and_no_quote_or_volum
 async def test_owner_scope_parameters_native_and_legacy_cookies_do_not_mix(market):
     client,app,_authority,_transport,revision=market
     await demand(client,revision)
-    assert (await client.get('/api/quote-pool')).status_code==401
     assert (await client.get('/api/v2/quote-subscriptions')).status_code==401
     headers,_=await native(app)
     assert (await client.get('/api/v2/quote-subscriptions?market=HK',headers=headers)).json()['data']['subscriptions']==[]
     for suffix in ['?market=INVALID','?market=US&market=HK','?unknown=x']:
         assert (await client.get('/api/v2/quote-subscriptions'+suffix,headers=headers)).status_code==400
-    await old_web(client)
-    assert (await client.get('/api/quote-pool?scope=other')).status_code==400
-    assert (await client.get('/api/quote-pool?scope=mine&scope=shared')).status_code==400
-    assert (await client.get('/api/quote-pool',headers=headers)).status_code==401
-    assert (await client.get('/api/market/pool?scope=shared',headers=headers)).status_code==403
-    shared=await client.get('/api/quote-pool?scope=shared')
-    assert shared.status_code==200
-    assert 'owner_id' not in shared.text and 'sourceRevision' not in shared.text
-    async with app.state.db.connection() as conn:
-        await conn.execute("UPDATE users SET role='user' WHERE username='MarketReader'")
-    denied=await client.get('/api/quote-pool?scope=shared')
-    assert denied.status_code==403 and denied.headers['x-alcor-retire-context']=='true'
 
 
 async def test_expiry_and_cancellation_are_filtered_without_pruning_or_renewing(market):

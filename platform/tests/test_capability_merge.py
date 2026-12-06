@@ -19,10 +19,10 @@ def test_count_changes_both_numerator_and_denominator_and_keeps_all_sources():
     before = module._build_protocol_plan(register, rules)
     after = module.build_capability_plan(register, rules)
     assert (register, rules) == originals
-    assert before["summary"]["capabilities"] == 315
-    assert before["summary"]["implementation_local_verified"] == 315
-    assert after["summary"]["capabilities"] == 304
-    assert after["summary"]["implementation_local_verified"] == 304
+    assert before["summary"]["capabilities"] == 314
+    assert before["summary"]["implementation_local_verified"] == 314
+    assert after["summary"]["capabilities"] == 303
+    assert after["summary"]["implementation_local_verified"] == 303
     for key in before["summary"]:
         if key not in {"capabilities", "catalog_capabilities", "implementation_local_verified"}:
             assert after["summary"][key] == before["summary"][key]

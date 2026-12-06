@@ -2,7 +2,6 @@ import type { User } from "./types";
 import type { CardLibraryPayload } from "./cardLibrary";
 import type { FeedPayload } from "./feedTypes";
 import type { CelebsResult } from "./celebsData";
-import type { PoolBootstrap } from "./quotePoolView";
 import type { ApiOperation } from "@/components/ApiCatalogue";
 export type MaterialListing = {marketCounts:Record<string,number>;removedCount?:number;reviewCount?:number;marketOrder?:string[];assets:{id:string;type:string;market:string;code:string;displayCode?:string;name:string;url:string;urlDark?:string;imageUrl?:string;listingCandidate?:boolean;imageReview?:{state:"unverified-underlying"}|{state:"missing-artwork";code:string};brokerMarkets:string[]}[];total:number;page:number;revision:string};
 export type PersonalProfile = {revision:number;bio:string;gender:string;background:{sha256:string}|null};
@@ -21,7 +20,6 @@ export type WorkspaceInitial = {
  cards?:CardLibraryPayload;
  feed?:FeedPayload;
  celebs?:CelebsResult;
- quotePool?:PoolBootstrap;
  personal?:{user:User;profile:PersonalProfile;activity:PersonalActivity};
  users?:{users:(User&{createdAt:string;recordsCount:number;online:boolean;totpEnabled?:boolean})[];me:string};
  system?:{mode:'overview'|'tasks'|'migration';filter:string;identity:WebSession;overview?:SystemOverview;tasks?:{items:SystemTask[];next_cursor:string|null};directory?:ApiDirectory};

@@ -36,7 +36,6 @@ import SettingsWindow from "@/components/SettingsWindow";
 import { ensureStockIcons, primeBrokerIconCache, primeFlagIconCache, primeMarketIconCache, primeStockIconCache, useAssetIcons } from "@/lib/useAssetIcons";
 import { NAV_ICONS } from "@/lib/navIcons";
 import WorkspaceNavigation from "@/components/WorkspaceNavigation";
-import GlobalSectionNav from "@/components/GlobalSectionNav";
 import SidebarScrollIndicator from "@/components/SidebarScrollIndicator";
 import PlatformNavigation from "@/components/PlatformNavigation";
 import PlatformSidebarHeader from "@/components/PlatformSidebarHeader";
@@ -73,13 +72,12 @@ const UsersView = preloadedWorkspace("users", dynamic(() => import("@/components
 const AssetLibraryView = preloadedWorkspace("library", dynamic(() => import("@/components/views/AssetLibraryView"), { loading: WorkspaceLoading }));
 const CardLibraryView = preloadedWorkspace("cards", dynamic(() => import("@/components/views/CardLibraryView"), { loading: WorkspaceLoading }));
 const BackupRecoveryView = preloadedWorkspace("backup-recovery", dynamic(() => import("@/components/views/BackupRecoveryView"), { loading: WorkspaceLoading }));
-const QuotePoolView = preloadedWorkspace("quote-pool", dynamic(() => import("@/components/views/QuotePoolView"), { loading: WorkspaceLoading }));
 const GlobalPreviewView = preloadedWorkspace("global", dynamic(() => import("@/components/views/GlobalPreviewView"), { loading: WorkspaceLoading }));
 const AssetPnlAnalysisView = preloadedWorkspace("pnl", dynamic(() => import("@/components/AssetPnlAnalysis"), { loading: WorkspaceLoading }));
 
 import SystemView from '@/components/views/SystemView';
 
-type TabKey = "system-overview" | "background-tasks" | "backup-recovery" | "api-migration" | "quote-pool" | "watchlist" | "holdings" | "assets" | "fire" | "activities" | "data-management" | "global" | "trading" | "earnings" | "celebs" | "users" | "library" | "cards" | "settings" | "pnl";
+type TabKey = "system-overview" | "background-tasks" | "backup-recovery" | "api-migration" | "watchlist" | "holdings" | "assets" | "fire" | "activities" | "data-management" | "global" | "trading" | "earnings" | "celebs" | "users" | "library" | "cards" | "settings" | "pnl";
 
 function NoPermission() {
   return (
@@ -142,7 +140,6 @@ export default function RecordsApp({
   initialAssetLibrary = null,
   initialCardLibrary = null,
   initialFeed = null,
-  initialQuotePool = null,
   initialWorkspace = {},
 }: {
   initialTab: string;
@@ -168,7 +165,6 @@ export default function RecordsApp({
   initialFlagIcons?: Record<string, string>;
   initialAssetLibrary?: { assets: import("@/lib/useAssetIcons").Asset[]; total: number } | null;
   initialCardLibrary?: import("@/lib/cardLibrary").CardLibraryPayload | null;
-  initialQuotePool?: import("@/lib/quotePoolView").PoolBootstrap | null;
   initialFeed?: import("@/lib/feedTypes").FeedChrome | import("@/lib/feedTypes").FeedPayload | null;
 }) {
   const router = useRouter();
@@ -205,7 +201,7 @@ export default function RecordsApp({
   const [systemLogs, setSystemLogs] = useState<SystemLog[]>(initialWorkspace.logs?.systemLogs ?? []);
   const [activeTab, setActiveTab] = useState<TabKey>(initialTab as TabKey);
   const [panelDirection, setPanelDirection] = useState("none");
-  const navigationTab = activeTab === "quote-pool" ? "global" : activeTab;
+  const navigationTab = activeTab;
   const [mountedTabs, setMountedTabs] = useState<TabKey[]>(() => [initialTab as TabKey]);
   const [panelEpoch, setPanelEpoch] = useState<Partial<Record<TabKey, number>>>({});
   const activeTabRef = useRef(activeTab);
@@ -537,10 +533,6 @@ export default function RecordsApp({
     panelBuiltStamp.current.delete(key);
     setPanelEpoch((current) => ({ ...current, [key]: (current[key] ?? 0) + 1 }));
   }, []);
-  const retryQuotePool = useCallback(async () => {
-    await preloadView("quote-pool", { required: true });
-    reopenTab("quote-pool");
-  }, [reopenTab]);
 
   // Tabs, explicit links and browser history use the same activation and retention rules.
   const activateWorkspace = useCallback((key:TabKey,visit:WorkspaceVisit,url?:string,sub?:string|null) => {
@@ -1051,13 +1043,13 @@ export default function RecordsApp({
   // The clear-data action in settings and the holding export use the current records.
   const settingsPanelDataStamp = useMemo(() => ({}), [records, recordsReady, user, settingsSub, settingsSubReady, initialSettings, initialPasskeys, initialVersion]);
   const dataManagementPanelDataStamp = useMemo(() => ({}), [records, recordsReady, user]);
-  const globalPanelDataStamp = useMemo(() => ({}), [initialNow, initialWorkspace.global, initialQuotePool, initialUser.role]);
+  const globalPanelDataStamp = useMemo(() => ({}), [initialNow, initialWorkspace.global, initialUser.role]);
   const feedPanelDataStamp = useMemo(() => ({}), [initialNow, initialFeed]);
   const celebsPanelDataStamp = useMemo(() => ({}), [user, initialCelebAvatars, initialCelebs]);
   const earningsPanelDataStamp = useMemo(() => ({}), [records, recordsReady, recordsError, initialNow, initialUser]);
   const managementPanelDataStamp = useMemo(() => ({}), [user, initialSettings, initialAssetLibrary, initialCardLibrary]);
   const independentPanelStamps: Partial<Record<TabKey, object>> = {
-    settings: settingsPanelDataStamp, "data-management": dataManagementPanelDataStamp, global: globalPanelDataStamp, "quote-pool": globalPanelDataStamp,
+    settings: settingsPanelDataStamp, "data-management": dataManagementPanelDataStamp, global: globalPanelDataStamp,
     trading: feedPanelDataStamp, celebs: celebsPanelDataStamp, earnings: earningsPanelDataStamp,
     users: managementPanelDataStamp,
     library: managementPanelDataStamp, cards: managementPanelDataStamp
@@ -1221,11 +1213,7 @@ export default function RecordsApp({
           )}
           {activeTab === "activities" && <ActivitiesView userLogs={userLogs} systemLogs={systemLogs} isAdmin={user?.role === "admin"} onRefresh={reloadActivities} initialCheckedAt={initialTab === "activities" && initialWorkspace.logs ? initialNow : 0} />}
           {activeTab === "data-management" && <DataManagementView key={user.id} ownerId={user.id} sessionCsrf={sessionCsrf} admin={user.role === "admin"} recordsCount={recordsReady ? records.length : null} onExport={exportJson} />}
-          {activeTab === "global" && <GlobalPreviewView initialFx={initialWorkspace.global?.fx} initialNow={initialNow} onOpenQuotePool={() => selectTab("quote-pool")} />}
-          {activeTab === "quote-pool" && <div className="global-economy-page flex flex-col gap-6">
-            <GlobalSectionNav section="quote-pool" onSelect={section => { if (section !== "quote-pool") navigateWorkspace(`/global?section=${section}`); }} />
-            <div className="global-section-panel"><QuotePoolView initial={initialQuotePool} admin={initialUser.role === "admin"} onNavigate={navigateWorkspace} /></div>
-          </div>}
+          {activeTab === "global" && <GlobalPreviewView initialFx={initialWorkspace.global?.fx} initialNow={initialNow} />}
           {activeTab === "trading" && <FeedView initial={initialFeed} initialNow={initialNow} />}
           {activeTab === "earnings" && <EarningsCalendarView records={records} canManage={initialUser.role === "admin"} initialNow={initialNow} />}
           {activeTab === "celebs" && <CelebsView isAdmin={user?.role === "admin"} initialAvatars={initialCelebAvatars} initialData={initialCelebs} />}
@@ -1244,7 +1232,7 @@ export default function RecordsApp({
           }
           return (
             <div key={`${tab}:${panelEpoch[tab] ?? 0}`} hidden={!active} data-workspace={tab} data-direction={active ? panelDirection : "none"} className="tab-panel min-w-0">
-              <WorkspacePanel active={active} path={tab === "pnl" ? "/asset-pnl-analysis" : navTabs.find(item => item.key === tab)?.url || `/${tab}`} query={active ? searchParams.toString() : new URL(pageMemory.current.get(tab) || "/", "http://workspace.invalid").search.slice(1)} onRetry={tab === "quote-pool" ? retryQuotePool : undefined}>{node}</WorkspacePanel>
+              <WorkspacePanel active={active} path={tab === "pnl" ? "/asset-pnl-analysis" : navTabs.find(item => item.key === tab)?.url || `/${tab}`} query={active ? searchParams.toString() : new URL(pageMemory.current.get(tab) || "/", "http://workspace.invalid").search.slice(1)}>{node}</WorkspacePanel>
             </div>
           );
         })}

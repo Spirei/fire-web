@@ -105,6 +105,8 @@ async def loop(db, stop, current=lambda: True):
                     logging.getLogger('alcor.worker').warning('market_history_cycle_unavailable')
             await pause(stop, progressed)
 
+    from .portfolio_latest import loop as held_loop
+    held = asyncio.create_task(held_loop(authority, stop, current))
     historical = asyncio.create_task(history_lane())
     try:
         while not stop.is_set():
@@ -121,6 +123,7 @@ async def loop(db, stop, current=lambda: True):
             await transport.retire_idle()
             await pause(stop, progressed)
     finally:
+        held.cancel()
         historical.cancel()
-        await asyncio.gather(historical, return_exceptions=True)
+        await asyncio.gather(historical, held, return_exceptions=True)
         await transport.close()

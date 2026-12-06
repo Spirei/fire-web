@@ -19,16 +19,16 @@ def test_user_removed_assistant_and_allocation_keep_baseline_but_leave_active_de
         summary["baseline_legacy_methods"],
         summary["legacy_methods"],
         summary["retired_legacy_methods"],
-    ) == (516, 464, 52)
+    ) == (516, 463, 53)
     assert (summary["catalog_capabilities"], summary["capabilities"], summary["retired_capabilities"]) == (
         346,
-        304,
-        42,
+        303,
+        43,
     )
-    assert summary["implementation_local_verified"] == 304 and summary["legacy_local_verified"] == 464
+    assert summary["implementation_local_verified"] == 303 and summary["legacy_local_verified"] == 463
     assert summary["legacy_accepted"] == summary["client_integrations_accepted"] == 0
     retired = [o for o in register["operations"] if o["status"] == "retired"]
-    assert len(retired) == 52 and {fid for o in retired for fid in o["feature_ids"]} == {"F14", "F23", "F29", "F36"}
+    assert len(retired) == 53 and {fid for o in retired for fid in o["feature_ids"]} == {"F14", "F15", "F23", "F29", "F36"}
     assert len(result["bindings"]) == 570
     for op in retired:
         cap = find_binding(result, op["method"], op["path"])
@@ -36,10 +36,7 @@ def test_user_removed_assistant_and_allocation_keep_baseline_but_leave_active_de
         assert cap["disposition"] == "user_requested_removal"
         assert set(cap["clients"].values()) == {"retired"}
         assert all(b["status"] == "retired" and not b["accepted"] for b in cap["bindings"])
-    # The user withdrew the stock-pool removal; quotes and independent Agent work remain.
-    pool = find_binding(result, "GET", "/api/quote-pool")
-    assert pool["implementation"]["status"] == "local_verified"
-    assert all(b["status"] == "local_verified" and not b["accepted"] for b in pool["bindings"])
+    assert find_binding(result, "GET", "/api/quote-pool")["implementation"]["status"] == "retired"
     assert any(w["feature_id"] == "F39" for w in result["non_api_work"])
     assert find_binding(result, "GET", "/api/rates")["implementation"]["status"] == "local_verified"
 
@@ -76,7 +73,7 @@ def test_removal_cannot_silently_shrink_unrelated_scope_or_invent_acceptance(mut
     elif mutation == "fake_accepted":
         op["accepted"] = True
     elif mutation == "undeclared_retirement":
-        next(o for o in register["operations"] if o["path"] == "/api/quote-pool")["status"] = "retired"
+        next(o for o in register["operations"] if o["path"] == "/api/quotes")["status"] = "retired"
     else:
         decision["authorization"] = "inferred"
     with pytest.raises(ValueError):

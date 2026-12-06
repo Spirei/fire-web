@@ -51,11 +51,7 @@ export async function workspaceBootstrap(tab:string,query:URLSearchParams,identi
   initial.celebs={...directory,stockIcons:icons};
  }
  else if(tab==='users'&&identity.user.role==='admin')initial.users=await read('/api/users');
- else if(tab==='quote-pool'){
-  type Snapshot=NonNullable<WorkspaceInitial['quotePool']>['mine'];
-  const [mine,shared]=await Promise.all([read<{data:Snapshot}>('/api/quote-pool?scope=mine'),identity.user.role==='admin'?read<{data:Snapshot}>('/api/quote-pool?scope=shared'):Promise.resolve(null)]);
-  initial.quotePool={mine:mine.data,...(shared?{shared:shared.data}:{})};
- }else if(tab==='settings'&&query.get('sub')==='profile-home'){
+ else if(tab==='settings'&&query.get('sub')==='profile-home'){
   const [profile,activity]=await Promise.all([read<Omit<NonNullable<WorkspaceInitial['personal']>,'activity'>>('/api/auth/personal-home'),read<NonNullable<WorkspaceInitial['personal']>['activity']>('/api/auth/personal-activity')]);
   initial.personal={...profile,activity};
  }else if(['system-overview','background-tasks','api-migration'].includes(tab)&&identity.user.role==='admin'){

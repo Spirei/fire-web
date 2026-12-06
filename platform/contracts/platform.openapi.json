@@ -11732,38 +11732,6 @@
         }
       }
     },
-    "/api/quote-pool": {
-      "get": {
-        "summary": "Old Web Pool",
-        "operationId": "old_web_pool_api_quote_pool_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/market/pool": {
-      "get": {
-        "summary": "Pool",
-        "operationId": "pool_api_market_pool_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/system/public-market/licenses": {
       "get": {
         "summary": "Listing",

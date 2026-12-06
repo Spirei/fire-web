@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { platformAppearanceServer, PLATFORM_APPEARANCE_KEY } from "@/lib/platformAppearance";
-import "./quote-pool.css";
 import "@/styles/responsive-base.css";
 import "@/styles/mobile.css";
 import "@/styles/tablet.css";

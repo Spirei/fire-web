@@ -8550,7 +8550,7 @@ const V0_1_95_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_96_ENTRY: VersionEntry = {
   ...V0_1_95_ENTRY,
   version: "v0.1.96", date: "2026-12-04", summary: "已有登录会话直接确认扫码登录",
   software: V0_1_95_ENTRY.software.map(item => ({ ...item, version: "v0.1.96" })),
@@ -8561,10 +8561,22 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_96_ENTRY,
+  version: "v0.1.97", date: "2026-12-06", summary: "持仓行情独立采集",
+  software: V0_1_96_ENTRY.software.map(item => ({ ...item, version: "v0.1.97" })),
+  changes: [
+    { title: "持仓行情", desc: "已授权富途的账户可在关闭客户端后继续采集持仓行情。美股覆盖夜盘、盘前、盘中和盘后。", kind: "fix" },
+    { title: "全球经济", desc: "移除股票池页面，保留市值排行、汇率换算和休市日历。", kind: "fix" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_96_ENTRY,
+  V0_1_95_ENTRY,
   V0_1_94_ENTRY,
   V0_1_93_ENTRY,
   V0_1_92_ENTRY,

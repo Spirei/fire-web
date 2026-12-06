@@ -1736,42 +1736,6 @@
       "name": "股票池与需求来源",
       "method": "GET",
       "path": "/api/market/pool",
-      "action_contracts": [
-        {
-          "action": "client-pool-read",
-          "method": "GET",
-          "path": "/api/market/pool",
-          "auth": "本人；shared只限管理员Web会话；后台来源不可由客户端租期取消",
-          "evidence": {
-            "version": "0.1.134",
-            "release_status": "candidate_not_published",
-            "tests": [
-              "tests/market_web_pool_candidate/test_web_pool.py",
-              "tests/market_legacy_read_candidate/test_market_reads.py"
-            ],
-            "coverage": "原client-only旧DTO/golden与只读PG、旧hook已验",
-            "service_status": "local_verified",
-            "legacy_protocol_status": "local_protocol_verified_client_adaptation_pending"
-          }
-        },
-        {
-          "action": "background-origin-read",
-          "method": "GET",
-          "path": "/api/market/pool",
-          "auth": "本人；shared只限管理员Web会话；后台来源不可由客户端租期取消",
-          "evidence": {
-            "version": "0.1.134",
-            "release_status": "candidate_not_published",
-            "tests": [
-              "tests/market_web_pool_candidate/test_web_pool.py",
-              "tests/market_legacy_read_candidate/test_market_reads.py"
-            ],
-            "coverage": "canonical真实price.alert来源分层/null时间/不可客户端删除；旧严格hook明确拒绝，需要客户端适配",
-            "service_status": "local_verified",
-            "legacy_protocol_status": "local_protocol_verified_client_adaptation_pending"
-          }
-        }
-      ],
       "constraints": [
         "真实旧股票池仅GET，未新增虚构的旧POST/DELETE；客户端显式需求复用/api/market/subscriptions",
         "旧Web Cookie仅通过严格Origin+原UUID执行本人租期，同权威原回执；非财务例外不扩大到金融",
@@ -4968,17 +4932,6 @@
       "clients": {}
     },
     {
-      "key": "GET /api/quote-pool",
-      "version": "0.1.134",
-      "tests": [
-        "tests/market_legacy_read_candidate/test_market_reads.py",
-        "tests/market_legacy_read_candidate/test_market_reads.py::test_actual_old_typescript_pool_and_subscription_DTOs_match_persistent_requests",
-        "tests/market_legacy_read_candidate/test_market_reads.py::test_reads_preserve_every_table_original_receipt_and_no_quote_or_volume_fabrication",
-        "tests/market_web_pool_candidate/test_web_pool.py"
-      ],
-      "clients": {}
-    },
-    {
       "key": "POST /api/quotes",
       "version": "0.1.134",
       "tests": [
@@ -8010,18 +7963,6 @@
         "45ce681c7d408502",
         "35f329bea08f2776",
         "3f94a0547a261860"
-      ]
-    },
-    {
-      "key": "GET /api/quote-pool",
-      "action": "client-pool-read",
-      "version": "0.1.134",
-      "tests": [
-        "tests/market_web_pool_candidate/test_web_pool.py",
-        "tests/market_legacy_read_candidate/test_market_reads.py"
-      ],
-      "operation_ids": [
-        "af5963a8a95c5cd0"
       ]
     },
     {

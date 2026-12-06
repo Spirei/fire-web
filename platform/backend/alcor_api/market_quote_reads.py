@@ -55,6 +55,18 @@ def historical_after_quote(candidates, primary, friday):
     return {**values[0], 'displayStale': True}
 
 
+def weekend_pairs(regular, observations, friday, unverified):
+    """Keep an eligible Friday close and its verified after-hours mark together."""
+    zone = ZoneInfo("America/New_York")
+    paired = [
+        item for item in regular
+        if item[0]["source_revision"] not in unverified
+        and item[0]["source_time"].astimezone(zone).date() == friday
+        and historical_after_quote(observations, item[0], friday) is not None
+    ]
+    return paired or regular
+
+
 def items_from(body):
     raw = body.get("items") if isinstance(body, dict) else None
     if not isinstance(raw, list) or not raw:
@@ -558,6 +570,8 @@ class BatchQuotes:
                         newest_regular = max((c[0]['source_time'] for c in regular), default=None)
                         extended = [c for c in extended if newest_regular is None or c[0]['source_time'] >= newest_regular]
                         candidates = extended or regular
+                        if friday is not None and source_revision is None:
+                            candidates = weekend_pairs(candidates, historical_candidates, friday, unverified_sources)
                         chosen = {c[0]['source_revision'] for c in candidates}
                         sources &= chosen
                         instruments = set().union(*(source_instruments[r] for r in sources)) if sources else set()

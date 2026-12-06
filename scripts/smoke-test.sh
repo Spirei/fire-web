@@ -42,7 +42,6 @@ check "跳转目标为登录页" 1 "$(echo "$LOGIN_LOC" | grep -c '/login')"
 
 echo "== 认证 =="
 check "me 未登录返回 401" 401 "$(code "$BASE/api/auth/me")"
-check "股票池未登录拒绝" 401 "$(code "$BASE/api/quote-pool")"
 check "请求日志未登录拒绝" 401 "$(code "$BASE/api/request-logs")"
 check "请求日志实时订阅未登录拒绝" 401 "$(code "$BASE/api/request-logs/events")"
 check "错误密码被拒绝"      401 "$(code -X POST "$BASE/api/auth/login" -H 'Content-Type: application/json' --data-binary "@$WRONG_BODY")"
@@ -79,11 +78,6 @@ if [ "$ACCOUNT_ROLE" = admin ]; then DEPLOY_STATUS_EXPECT=200; fi
 check "部署状态页按账号权限访问" "$DEPLOY_STATUS_EXPECT" "$(code -b "$JAR_ACCOUNT" "$BASE/deploy-status")"
 check "备份与恢复页按账号权限访问" "$DEPLOY_STATUS_EXPECT" "$(code -b "$JAR_ACCOUNT" "$BASE/backup-recovery")"
 
-check "股票池页面登录读取" 200 "$(code -b "$JAR_ACCOUNT" "$BASE/quote-pool")"
-check "本人股票池登录读取" 200 "$(code -b "$JAR_ACCOUNT" "$BASE/api/quote-pool?scope=mine")"
-SHARED_POOL_EXPECT=403
-if [ "$ACCOUNT_ROLE" = admin ]; then SHARED_POOL_EXPECT=200; fi
-check "共享股票池按账号权限访问" "$SHARED_POOL_EXPECT" "$(code -b "$JAR_ACCOUNT" "$BASE/api/quote-pool?scope=shared")"
 check "迁移连接未登录拒绝" 401 "$(code "$BASE/api/fire/database-migration/connections")"
 MIGRATION_EXPECT=403
 if [ "$ACCOUNT_ROLE" = admin ]; then MIGRATION_EXPECT=200; fi

@@ -29,8 +29,8 @@ assert.equal(workspaceDestination('data-management',managementTabs,new Map(),'ta
 const GlobalSectionNav = require('../components/GlobalSectionNav.tsx').default;
 const globalNav = renderToStaticMarkup(React.createElement(GlobalSectionNav, {section:'assets',onSelect(){}}));
 assert.match(globalNav, /aria-label="市值排行" aria-current="page"/);
-for(const label of ['汇率换算','休市日历','股票池'])assert(globalNav.includes(`aria-label="${label}"`));
-assert(!globalNav.includes('投资账本'),'holdings have a single workspace');
+for(const label of ['汇率换算','休市日历'])assert(globalNav.includes(`aria-label="${label}"`));
+assert(!globalNav.includes('股票池'));assert(!globalNav.includes('投资账本'),'holdings have a single workspace');
 assert.equal(legacyInvestmentLedgerDestination(new URLSearchParams('section=ledger&market=HK'), managementTabs),'/holdings?market=HK');
 assert.equal(legacyInvestmentLedgerDestination(new URLSearchParams('section=ledger'), [{key:'holdings',url:'/my-assets'}]),'/my-assets');
 assert.equal(legacyInvestmentLedgerDestination(new URLSearchParams('section=calendar'), managementTabs),null);

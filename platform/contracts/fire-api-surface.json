@@ -612,11 +612,6 @@
       "owner": "platform"
     },
     {
-      "method": "GET",
-      "path": "/api/quote-pool",
-      "owner": "platform"
-    },
-    {
       "method": "POST",
       "path": "/api/quotes",
       "owner": "platform"

@@ -19,10 +19,10 @@ def capability(result,key):
 def test_partial_watch_fee_and_upsert_proofs_do_not_promote_whole_methods_or_clients():
     register,rules=inputs();before=deepcopy((register,rules));result=build_capability_plan(register,rules)
     assert (register,rules)==before
-    assert result["summary"]["legacy_methods"]==464 and result["summary"]["retired_legacy_methods"]==52
-    assert result["summary"]["capabilities"]==304
-    assert result["summary"]["legacy_local_verified"]==464
-    assert result["summary"]["implementation_local_verified"]==304
+    assert result["summary"]["legacy_methods"]==463 and result["summary"]["retired_legacy_methods"]==53
+    assert result["summary"]["capabilities"]==303
+    assert result["summary"]["legacy_local_verified"]==463
+    assert result["summary"]["implementation_local_verified"]==303
     assert result["summary"]["legacy_accepted"]==0 and result["summary"]["dynamic_actions"]==54
     cap=capability(result,"POST /api/app-state")
     assert cap["implementation"]["status"]=="local_verified"
@@ -37,7 +37,7 @@ def test_partial_watch_fee_and_upsert_proofs_do_not_promote_whole_methods_or_cli
     rules["implementation_evidence"]=[e for e in rules["implementation_evidence"] if e["key"] not in {"POST /api/quotes","GET /api/quote-pool"}]
     result=build_capability_plan(register,rules)
     assert capability(result,"POST /api/quotes")["implementation"]["status"]=="pending"
-    assert capability(result,"GET /api/quote-pool")["implementation"]["status"]=="pending"
+    assert capability(result,"GET /api/quote-pool")["implementation"]["status"]=="retired"
 
 
 def test_partial_evidence_removed_or_reordered_cannot_leave_stale_green_states():

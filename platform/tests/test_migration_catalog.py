@@ -119,8 +119,8 @@ def test_reordering_inputs_does_not_change_capability_identity_or_promote_status
     second = build_capability_plan(register, rules)
     assert first["capabilities"] == second["capabilities"]
     assert first["summary"] == second["summary"]
-    assert first["summary"]["implementation_local_verified"] == 304
-    assert first["summary"]["legacy_local_verified"] == 464
+    assert first["summary"]["implementation_local_verified"] == 303
+    assert first["summary"]["legacy_local_verified"] == 463
     assert first["summary"]["legacy_accepted"] == first["summary"]["client_integrations_accepted"] == 0
     rules["implementation_evidence"] = []
     assert build_capability_plan(register, rules)["summary"]["implementation_local_verified"] == 0
@@ -217,7 +217,7 @@ async def test_admin_projection_is_read_only_and_missing_rules_do_not_hide_legac
     assert response.status_code == 200
     data = response.json()
     assert data["operations"] == before["operations"]
-    assert data["capability_plan"]["summary"]["implementation_local_verified"] == 304
+    assert data["capability_plan"]["summary"]["implementation_local_verified"] == 303
     assert json.loads(settings.inventory_file.read_text()) == before
     # An invalid catalog is an explicit error, never a fake successful empty migration list.
     settings.capability_file = tmp_path / "missing-catalog.json"

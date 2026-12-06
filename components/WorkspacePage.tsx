@@ -38,7 +38,7 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
   const user=identity.user;
   const system={'system-overview':'系统总览','background-tasks':'后台任务','backup-recovery':'备份与恢复','api-migration':'API 接口'};
   const systemKey=path.slice(1) as keyof typeof system;
-  const specialTab=system[systemKey]?{key:systemKey}:path==='/quote-pool'?{key:'quote-pool'}:path==='/asset-pnl-analysis'?{key:'pnl'}:null;
+  const specialTab=system[systemKey]?{key:systemKey}:path==='/asset-pnl-analysis'?{key:'pnl'}:null;
   if(system[systemKey]&&!isAdmin(user))notFound();
   let tab=specialTab??settings.tabs.find(t=>(t.url||`/${t.key}`)===path);
   if(path==='/global'||tab?.key==='global'){
@@ -97,7 +97,7 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
   const currencyCookie=rawCookie.split(';').map(p=>p.trim()).find(p=>p.startsWith('fire-display-currency='))?.split('=')[1] as CurrencyCode|undefined;
   const currencyFlagCode=displayCurrencyFlagCode(currencyCookie);
   const celebAvatars:Record<string,string>={};
-  const initialQuotePool=initialWorkspace.quotePool,initialAssetLibrary=null,initialCardLibrary=initialWorkspace.cards,initialCelebs=initialWorkspace.celebs,initialFeed=initialWorkspace.feed;
+  const initialAssetLibrary=null,initialCardLibrary=initialWorkspace.cards,initialCelebs=initialWorkspace.celebs,initialFeed=initialWorkspace.feed;
   const initialWatchGroups=initialWorkspace.watchGroups ?? [];
   const initialUserLogs=initialWorkspace.logs?.userLogs ?? [];
   const initialStockIcons={...recordIcons,...initialCelebs?.stockIcons};
@@ -162,7 +162,6 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
           initialAssetLibrary={initialAssetLibrary}
           initialCardLibrary={initialCardLibrary}
           initialFeed={initialFeed}
-          initialQuotePool={initialQuotePool}
           initialSettings={settings}
           initialSettingsVersion={settingsSnapshot.version}
         />

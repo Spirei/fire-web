@@ -379,14 +379,13 @@ function parseGlobalSection(value: string | null): GlobalSection {
   return value === "convert" || value === "calendar" ? value : "assets";
 }
 
-export default function GlobalPreviewView({ pageSize, initialNow, onOpenQuotePool, initialFx }: { pageSize?: number; initialNow?: number; onOpenQuotePool?: () => void; initialFx?: FxRatesInitial }) {
+export default function GlobalPreviewView({ pageSize, initialNow, initialFx }: { pageSize?: number; initialNow?: number; initialFx?: FxRatesInitial }) {
   const canUseWorkspaceUrl = useWorkspaceLocationGuard();
   const searchParams = useSearchParams();
   const section = pageSize ? "assets" : parseGlobalSection(searchParams.get("section"));
   const selectSection = (next: GlobalSection) => {
     if (!canUseWorkspaceUrl()) return;
     if (pageSize) return;
-    if (next === "quote-pool") { onOpenQuotePool?.(); return; }
     const params = new URLSearchParams(window.location.search);
     params.set("section", next);
     if (next !== "convert") {

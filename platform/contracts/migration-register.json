@@ -14,9 +14,9 @@
     "method_bindings": 516,
     "identified_dispatches": 54,
     "accepted_operations": 0,
-    "local_verified_operations": 464,
-    "retired_operations": 52,
-    "active_method_bindings": 464
+    "local_verified_operations": 463,
+    "retired_operations": 53,
+    "active_method_bindings": 463
   },
   "domains": [
     {
@@ -304,7 +304,7 @@
       "status": "pending_validation",
       "accepted": false,
       "operation_count": 9,
-      "local_verified_count": 9,
+      "local_verified_count": 8,
       "implementation_evidence": {
         "version": "0.1.101",
         "services": [
@@ -324,7 +324,8 @@
         "legacy_contracts": "implemented_pending_validation",
         "data_migration": "not_executed",
         "production": "not_deployed"
-      }
+      },
+      "retired_operation_count": 1
     },
     {
       "id": "F16",
@@ -5884,8 +5885,8 @@
       ],
       "source": "app/api/quote-pool/route.ts",
       "source_sha256": "4f0c2bb48bb28f62eb1ac064791f0025d750c028471d350e91ebf5e5a9453508",
-      "status": "local_verified",
-      "target": "shared-domain-service-with-protocol-adapter",
+      "status": "retired",
+      "target": "user-requested-removal",
       "accepted": false,
       "auth_review": "local_verified",
       "contract_review": "local_verified",
@@ -5895,39 +5896,7 @@
         "legacy_web": "pending",
         "ios": "pending"
       },
-      "requires_action_expansion": false,
-      "subcontract_verification": [
-        {
-          "action": "client-pool-read",
-          "capability_key": "GET /api/quote-pool",
-          "method": "GET",
-          "path": "/api/market/pool",
-          "version": "0.1.134",
-          "tests": [
-            "tests/market_web_pool_candidate/test_web_pool.py",
-            "tests/market_legacy_read_candidate/test_market_reads.py"
-          ],
-          "source_sha256": "4f0c2bb48bb28f62eb1ac064791f0025d750c028471d350e91ebf5e5a9453508"
-        }
-      ],
-      "verification": {
-        "version": "0.1.134",
-        "tests": [
-          "tests/market_legacy_read_candidate/test_market_reads.py::test_actual_old_typescript_pool_and_subscription_DTOs_match_persistent_requests",
-          "tests/market_legacy_read_candidate/test_market_reads.py::test_reads_preserve_every_table_original_receipt_and_no_quote_or_volume_fabrication",
-          "tests/market_web_pool_candidate/test_web_pool.py"
-        ],
-        "source_reviewed_at": "2026-11-03",
-        "source_sha256": "4f0c2bb48bb28f62eb1ac064791f0025d750c028471d350e91ebf5e5a9453508",
-        "verification_scope": "legacy_protocol_only",
-        "contract_differences": [
-          "Old frontend needs adaptation to represent nullable unavailable business-source facts honestly; tested old hook limitation is documented."
-        ],
-        "data_migration": "not_executed",
-        "legacy_web_runtime": "not_connected",
-        "production": "not_deployed",
-        "release_status": "source_only"
-      }
+      "requires_action_expansion": false
     },
     {
       "id": "45ce681c7d408502",
@@ -25358,6 +25327,15 @@
         "a5ccf02f16513973",
         "f5b1dbe26828c79a"
       ]
+    },
+    {
+      "id": "removed_quote_pool",
+      "authorization": "user_requested",
+      "version": "2026-12-06",
+      "reason": "移除全球经济股票池页面和专用读取接口，保留原生行情订阅。",
+      "operation_ids": [
+        "af5963a8a95c5cd0"
+      ]
     }
   ],
   "implementation_staging": [
@@ -25602,59 +25580,6 @@
           "path": "/api/market/quotes/read"
         },
         {
-          "method": "GET",
-          "path": "/api/market/pool"
-        },
-        {
-          "method": "POST",
-          "path": "/api/market/subscriptions"
-        },
-        {
-          "method": "GET",
-          "path": "/api/market/subscriptions"
-        },
-        {
-          "method": "DELETE",
-          "path": "/api/market/subscriptions"
-        }
-      ],
-      "pending_validation": [
-        "整项集中验证：报价、订阅期限与原请求回执",
-        "独立扩展时段、原股、聚合资产与未知值核对",
-        "旧只读授权不隐式扩权，跟踪与新客户端改接验收",
-        "真实行情源、实际SDK及用户界面验收"
-      ],
-      "remaining_implementation": [],
-      "runtime": "source_candidate_not_deployed"
-    },
-    {
-      "key": "GET /api/quote-pool",
-      "status": "pending_validation",
-      "version": "0.1.101",
-      "implementation_files": [
-        "backend/alcor_api/legacy_quote_api.py",
-        "backend/alcor_api/legacy_market_subscription_api.py",
-        "backend/alcor_api/market_quote_reads.py",
-        "backend/alcor_api/market_subscription_writes.py",
-        "backend/alcor_api/market_api.py",
-        "backend/alcor_api/market_contract.py",
-        "backend/alcor_api/market_crypto_latest.py",
-        "backend/alcor_api/market_futu_sdk.py",
-        "backend/alcor_api/market_transport.py",
-        "backend/alcor_api/market_worker.py",
-        "apps/web/src/market-quotes.tsx",
-        "migrations/0109_market_diagnostic_admissions.sql"
-      ],
-      "routes": [
-        {
-          "method": "POST",
-          "path": "/api/market/quotes/read"
-        },
-        {
-          "method": "GET",
-          "path": "/api/market/pool"
-        },
-        {
           "method": "POST",
           "path": "/api/market/subscriptions"
         },
@@ -25884,10 +25809,6 @@
           "path": "/api/market/quotes/read"
         },
         {
-          "method": "GET",
-          "path": "/api/market/pool"
-        },
-        {
           "method": "POST",
           "path": "/api/market/subscriptions"
         },
@@ -25931,10 +25852,6 @@
         {
           "method": "POST",
           "path": "/api/market/quotes/read"
-        },
-        {
-          "method": "GET",
-          "path": "/api/market/pool"
         },
         {
           "method": "POST",
@@ -26642,10 +26559,6 @@
           "path": "/api/market/quotes/read"
         },
         {
-          "method": "GET",
-          "path": "/api/market/pool"
-        },
-        {
           "method": "POST",
           "path": "/api/market/subscriptions"
         },
@@ -26691,10 +26604,6 @@
           "path": "/api/market/quotes/read"
         },
         {
-          "method": "GET",
-          "path": "/api/market/pool"
-        },
-        {
           "method": "POST",
           "path": "/api/market/subscriptions"
         },
@@ -26738,10 +26647,6 @@
         {
           "method": "POST",
           "path": "/api/market/quotes/read"
-        },
-        {
-          "method": "GET",
-          "path": "/api/market/pool"
         },
         {
           "method": "POST",

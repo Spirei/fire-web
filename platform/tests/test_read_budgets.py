@@ -123,7 +123,6 @@ async def test_chart_pool_portfolio_and_asset_reads_share_redis_but_login_keeps_
         # A missing historical licence is expected in this empty isolated account.
         requests = [
             ('/api/kline/full?market=US&code=AAPL', 503),
-            ('/api/market/pool', 200),
             ('/api/market/subscriptions', 200),
             ('/api/portfolio/series', 200),
             ('/api/asset-catalog/lookup?keys=%5B%5D', 200),
@@ -133,7 +132,7 @@ async def test_chart_pool_portfolio_and_asset_reads_share_redis_but_login_keeps_
             response = await client.get(path)
             assert response.status_code == status, (path, response.text)
         assert await attempts() == before
-        assert len(await cache.keys('alcor:*:read-budget:*')) == 10
+        assert len(await cache.keys('alcor:*:read-budget:*')) == 9
         # The same counter is enforced at the HTTP boundary, across readers.
         for _ in range(39):
             assert await app.state.read_rate_limit(database, 'portfolio-series:'+admin, 40, window_seconds=60)
