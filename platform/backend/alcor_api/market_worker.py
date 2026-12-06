@@ -483,7 +483,12 @@ async def execute(authority, task, transport, *, owner_gate=None):
                 # A closed-window worker cannot use a minute proxy or a fact
                 # from another day to settle a session. Other grants keep their
                 # original live read semantics.
-                if len(final_demands) == len(demands):
+                hot_live = any(
+                    demand not in final_demands
+                    and (demand["origin"] == "price.alert" or demand["hot_until"] > job["now"])
+                    for demand in demands
+                )
+                if not hot_live:
                     facts = eligible[:1]
         if decode_failed or query.kind=='latest' and not facts:return await stop(conn,db,task,'source_outcome_unknown')
         changed = False

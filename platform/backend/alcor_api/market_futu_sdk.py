@@ -143,14 +143,17 @@ def snapshot_records(context, ret_ok, symbols):
 
 def trade_tails(context, ret_ok, symbols, subtype, session_enum, session):
     """Read bounded, actual trades on this temporary context only."""
-    from .market_contract import ZONES, futu_extended_clock, source_time
+    from alcor_api.market_contract import ZONES, futu_extended_clock, source_time
 
     ticker = getattr(subtype, "TICKER", None)
     if ticker is None or not symbols or not hasattr(context, "get_rt_ticker"):
         return []
-    status, _ = context.subscribe(
-        symbols, [ticker], subscribe_push=False, is_first_push=False, session=session_enum.ALL,
-    )
+    try:
+        status, _ = context.subscribe(
+            symbols, [ticker], subscribe_push=False, is_first_push=False, session=session_enum.ALL,
+        )
+    except Exception:
+        return []
     if status != ret_ok:
         return []
     try:
@@ -251,8 +254,7 @@ def collect(factory, ret_ok, payload, enums, *, close_context=True):
                 # Snapshot update_time is the regular close even while extended
                 # fields change. Obtain an actual source minute clock instead.
                 subscribed_symbols = [symbol for symbol in symbols if symbol not in skipped]
-                with contextlib.suppress(Exception):
-                    ticks = trade_tails(context, ret_ok, subscribed_symbols, enums["SubType"], enums["Session"], config["session"])
+                ticks = trade_tails(context, ret_ok, subscribed_symbols, enums["SubType"], enums["Session"], config["session"])
                 try:
                     subscribed_ret,_=context.subscribe(subscribed_symbols,[enums['SubType'].RT_DATA],subscribe_push=False,is_first_push=False,session=getattr(enums['Session'],'ALL'))
                     subscribed=subscribed_ret==ret_ok

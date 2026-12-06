@@ -159,3 +159,45 @@ def test_no_account_trade_login_subscribe_or_notification_method(action):
     with pytest.raises(ValueError, match="action_invalid"):
         collect(lambda **kwargs: created.append(kwargs), 0, {"action": action}, ENUMS)
     assert created == []
+
+
+def test_worker_script_imports_and_archives_per_symbol_trade_tails():
+    import runpy
+    from pathlib import Path
+    from alcor_api import market_futu_sdk
+
+    class Rows:
+        def __init__(self, rows): self.rows = rows
+        def to_dict(self, _): return self.rows
+
+    class Extended(Context):
+        def get_market_snapshot(self, symbols):
+            return 0, Rows([{"code": symbol, "last_price": 25.1} for symbol in symbols])
+
+        def subscribe(self, symbols, types, **kwargs):
+            self.calls.append(("subscribe", list(symbols), types))
+            return 0, None
+
+        def get_rt_ticker(self, symbol, num):
+            assert num == 500
+            return 0, Rows([{"code": symbol, "time": "2026-12-04 19:59:56.405",
+                             "sequence": 12, "price": 25.2, "type": "AUTO_MATCH"}])
+
+        def get_rt_data(self, _symbol):
+            return -1, None
+
+        def unsubscribe(self, symbols, types):
+            self.calls.append(("unsubscribe", list(symbols), types))
+
+    # Match the SDK child loader. A relative import can work in a package-
+    # imported unit test and fail when Docker invokes the script by pathname.
+    sdk = runpy.run_path(str(Path(market_futu_sdk.__file__)))
+    context = Extended()
+    symbols = ["US.AAPL", "US.MSFT"]
+    result = sdk["collect"](lambda **_: context, 0, {
+        "action": "latest", "host": "controlled", "port": 1234, "symbols": symbols,
+        "query": {"frame": "latest", "adjust": "none", "session": "AFTER"},
+    }, {**ENUMS, "SubType": SimpleNamespace(RT_DATA="source-rt", TICKER="source-tick")})
+    assert [row["code"] for row in result["tradeTicks"]] == symbols
+    assert ("unsubscribe", symbols, ["source-tick"]) in context.calls
+    assert context.closed

@@ -8561,7 +8561,7 @@ const V0_1_96_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_97_ENTRY: VersionEntry = {
   ...V0_1_96_ENTRY,
   version: "v0.1.97", date: "2026-12-06", summary: "持仓行情独立采集",
   software: V0_1_96_ENTRY.software.map(item => ({ ...item, version: "v0.1.97" })),
@@ -8571,10 +8571,20 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_97_ENTRY,
+  version: "v0.1.98", date: "2026-12-07", summary: "修复群晖富途逐笔采集",
+  software: V0_1_97_ENTRY.software.map(item => ({ ...item, version: "v0.1.98" })),
+  changes: [
+    { title: "富途归档", desc: "修复群晖独立 SDK 进程的逐笔入口，收尾补采等待真实逐笔并保存原始成交时间。", kind: "fix" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_97_ENTRY,
   V0_1_96_ENTRY,
   V0_1_95_ENTRY,
   V0_1_94_ENTRY,
