@@ -141,6 +141,46 @@ def snapshot_records(context, ret_ok, symbols):
     return result, sorted(set(skipped))
 
 
+def trade_tails(context, ret_ok, symbols, subtype, session_enum, session):
+    """Read bounded, actual trades on this temporary context only."""
+    from .market_contract import ZONES, futu_extended_clock, source_time
+
+    ticker = getattr(subtype, "TICKER", None)
+    if ticker is None or not symbols or not hasattr(context, "get_rt_ticker"):
+        return []
+    status, _ = context.subscribe(
+        symbols, [ticker], subscribe_push=False, is_first_push=False, session=session_enum.ALL,
+    )
+    if status != ret_ok:
+        return []
+    try:
+        result = []
+        for symbol in symbols:
+            try:
+                status, frame = context.get_rt_ticker(symbol, num=500)
+                if status != ret_ok:
+                    continue
+                candidates = []
+                for row in records(frame, limit=500):
+                    if (row.get("code") != symbol or row.get("type") not in ("AUTO_MATCH", "ODD_LOT")
+                            or type(row.get("sequence")) is not int):
+                        continue
+                    try:
+                        stamp = source_time(row.get("time"), ZONES["US"])
+                        if futu_extended_clock(stamp, session):
+                            candidates.append((stamp, row["sequence"], row))
+                    except (TypeError, ValueError):
+                        continue
+                result.extend(row for _, _, row in sorted(candidates, key=lambda item: item[:2])[-4:])
+            except Exception:
+                # Preserve the independent minute feed if a symbol is unavailable.
+                continue
+        return result
+    finally:
+        with contextlib.suppress(Exception):
+            context.unsubscribe(symbols, [ticker])
+
+
 def collect(factory, ret_ok, payload, enums, *, close_context=True):
     """One bounded quote read; only explicit price_series may subscribe its own symbol."""
     action = payload.get("action")
@@ -189,6 +229,7 @@ def collect(factory, ret_ok, payload, enums, *, close_context=True):
     subscribed = False
     subscribed_symbols = symbols
     realtime = []
+    ticks = []
     snapshot = None
     skipped = []
     try:
@@ -209,8 +250,10 @@ def collect(factory, ret_ok, payload, enums, *, close_context=True):
             if symbols[0].startswith('US.') and config['session'] in ('PRE','AFTER','OVERNIGHT'):
                 # Snapshot update_time is the regular close even while extended
                 # fields change. Obtain an actual source minute clock instead.
+                subscribed_symbols = [symbol for symbol in symbols if symbol not in skipped]
+                with contextlib.suppress(Exception):
+                    ticks = trade_tails(context, ret_ok, subscribed_symbols, enums["SubType"], enums["Session"], config["session"])
                 try:
-                    subscribed_symbols=[symbol for symbol in symbols if symbol not in skipped]
                     subscribed_ret,_=context.subscribe(subscribed_symbols,[enums['SubType'].RT_DATA],subscribe_push=False,is_first_push=False,session=getattr(enums['Session'],'ALL'))
                     subscribed=subscribed_ret==ret_ok
                     if subscribed:
@@ -265,6 +308,7 @@ def collect(factory, ret_ok, payload, enums, *, close_context=True):
             "records": snapshot if snapshot is not None else records(frame, limit=6000 if action=='price_series' else 1000),
             **({'skipped': skipped} if skipped else {}),
             **({"realTimeRecords":realtime} if realtime else {}),
+            **({"tradeTicks": ticks} if ticks else {}),
             "nextCursor": base64.b64encode(next_key).decode() if next_key is not None else None,
             "representation": "sdk_json_representation_not_wire_bytes",
             **({'subscriptionScope':'own_temporary_context_requested_symbol_only','subscriptionRelease':'unsubscribe_requested_and_context_closed_opend_retention_may_apply'} if action=='price_series' else {}),

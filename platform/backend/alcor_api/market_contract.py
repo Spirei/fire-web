@@ -320,6 +320,75 @@ def _latest_snapshot(row, query, stamp):
     return result
 
 
+def futu_extended_clock(stamp, session, *, minute_sample=False):
+    local = stamp.astimezone(ZoneInfo(ZONES["US"]))
+    minute = local.hour * 60 + local.minute
+    if session == "PRE":
+        return 240 <= minute < 570
+    if session == "OVERNIGHT":
+        return minute >= 1200 or minute < 240
+    if session == "AFTER":
+        # A provider minute stamped 16:00 can still be the regular close.
+        return 960 < minute < 1200 or (
+            minute == 960 and not minute_sample and bool(local.second or local.microsecond)
+        )
+    return False
+
+
+def latest_trade(payload, query, symbol, row, snapshot_at, observed_at):
+    ticks = payload.get("tradeTicks")
+    if not isinstance(ticks, list) or not 1 <= len(ticks) <= 4 or observed_at is None:
+        raise ValueError("source_individual_trade_unavailable")
+    candidates = []
+    for tick in ticks:
+        if (not isinstance(tick, dict) or tick.get("code") != symbol
+                or tick.get("type") not in ("AUTO_MATCH", "ODD_LOT")
+                or type(tick.get("sequence")) is not int or tick["sequence"] < 0):
+            continue
+        try:
+            stamp = source_time(tick.get("time"), ZONES["US"])
+            price = number(tick.get("price"), positive=True)
+        except (TypeError, ValueError):
+            continue
+        if stamp <= observed_at + timedelta(seconds=5) and futu_extended_clock(stamp, query.session):
+            candidates.append((stamp, tick["sequence"], price))
+    if not candidates:
+        raise ValueError("source_individual_trade_unavailable")
+    key = max(item[:2] for item in candidates)
+    prices = {item[2] for item in candidates if item[:2] == key}
+    if len(prices) != 1:
+        raise ValueError("source_individual_trade_ambiguous")
+    stamp, sequence = key
+    price = prices.pop()
+    baseline = number(row.get("last_price"), positive=True)
+    anchor = {"at": stamp.isoformat(), "session": query.session, "prevClose": str(baseline)}
+    if futu_regular_close(row, snapshot_at, anchor) is None:
+        # The same provider session's minute data can carry a verified baseline
+        # even when the snapshot has moved on to another trading day.
+        minute = latest_realtime(payload, query, symbol, observed_at)
+        def trading_day(when):
+            local = when.astimezone(ZoneInfo(ZONES["US"]))
+            return local.date() + timedelta(days=query.session == "OVERNIGHT" and local.hour >= 20)
+
+        if trading_day(source_time(minute["at"], ZONES["US"])) != trading_day(stamp):
+            raise ValueError("source_trade_baseline_unavailable")
+        baseline = number(minute["prevClose"], positive=True)
+    with localcontext() as context:
+        context.prec = 160
+        change = price - baseline
+        return {
+            "at": stamp.isoformat(), "name": str(row.get("name") or ""),
+            "price": str(price), "prevClose": str(baseline),
+            "change": str(change), "changePct": str(change / baseline * 100),
+            "session": query.session, "requestedSession": query.session,
+            "priceField": "ticker.price", "tradeSequence": sequence,
+            "sourceTimestampAuthority": "provider_individual_trade_clock",
+            "individualSessionTradeTimeKnown": True,
+            "rangeBasis": "individual_trade_not_whole_session_range",
+            "cached": None, "providerCacheState": "unknown",
+        }
+
+
 def latest_realtime(payload,query,symbol,observed_at=None):
     if query.market!='US' or query.session not in ('PRE','AFTER','OVERNIGHT'):
         raise ValueError('source_extended_clock_unavailable')
@@ -336,14 +405,8 @@ def latest_realtime(payload,query,symbol,observed_at=None):
         try:
             if not isinstance(row,dict) or row.get('code')!=symbol or row.get('is_blank') is not False:
                 continue
-            stamp=source_time(row.get('time'),ZONES['US']);local=stamp.astimezone(ZoneInfo(ZONES['US']))
-            minute=local.hour*60+local.minute
-            in_session = {
-                'PRE': 240 <= minute < 570,
-                'AFTER': 960 < minute < 1200,
-                'OVERNIGHT': minute >= 1200 or minute < 240,
-            }
-            if not in_session[query.session]:
+            stamp=source_time(row.get('time'),ZONES['US'])
+            if not futu_extended_clock(stamp, query.session, minute_sample=True):
                 continue
             if observed_at is not None and stamp>observed_at+timedelta(seconds=5):
                 continue
@@ -446,13 +509,20 @@ def futu_rows(payload, query, *, observed_at=None):
                 "session": "UNKNOWN" if query.kind == "latest" else query.session,
             }
             if query.kind == "latest":
-                used_realtime=False
+                used_realtime = False
                 try:
-                    if query.session in ('PRE','AFTER','OVERNIGHT') and observed_at is not None and stamp>observed_at+timedelta(seconds=5):
-                        raise ValueError('source_future_snapshot')
-                    fact.update(latest_snapshot(row, query, stamp))
+                    fact.update(latest_trade(payload, query, symbol, row, stamp, observed_at))
+                    used_realtime = True
                 except ValueError:
-                    fact.update(latest_realtime(payload,query,symbol,observed_at));fact['snapshotObservedAt']=stamp.isoformat();used_realtime=True
+                    try:
+                        if query.session in ('PRE', 'AFTER', 'OVERNIGHT') and observed_at is not None and stamp > observed_at + timedelta(seconds=5):
+                            raise ValueError('source_future_snapshot')
+                        fact.update(latest_snapshot(row, query, stamp))
+                    except ValueError:
+                        fact.update(latest_realtime(payload, query, symbol, observed_at))
+                        used_realtime = True
+                if used_realtime:
+                    fact["snapshotObservedAt"] = stamp.isoformat()
                     if query.instrument == 'equity':
                         regular_close = futu_regular_close(row, stamp, fact)
                         if regular_close is not None:

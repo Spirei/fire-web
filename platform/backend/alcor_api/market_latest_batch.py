@@ -56,8 +56,8 @@ class LatestBatch:
             value = json.loads(raw)
             if not isinstance(value, dict) or not isinstance(value.get('records'), list):
                 raise SDKReadRejected('sdk_batch_response_invalid')
-            if ('realTimeRecords' in value and not isinstance(value['realTimeRecords'], list)
-                    or 'skipped' in value and not isinstance(value['skipped'], list)):
+            if any(key in value and not isinstance(value[key], list)
+                   for key in ('realTimeRecords', 'tradeTicks', 'skipped')):
                 raise SDKReadRejected('sdk_batch_response_invalid')
             for original, future in active:
                 if future.done():
@@ -70,8 +70,9 @@ class LatestBatch:
                 # This is the exact SDK scalar representation for this requested
                 # security, not wire bytes. No price, time or baseline is derived.
                 own = {**value, 'records': records, 'requestSymbols': symbols}
-                if 'realTimeRecords' in own:
-                    own['realTimeRecords'] = [row for row in own['realTimeRecords'] if isinstance(row, dict) and row.get('code') == symbol]
+                for key in ('realTimeRecords', 'tradeTicks'):
+                    if key in own:
+                        own[key] = [row for row in own[key] if isinstance(row, dict) and row.get('code') == symbol]
                 if 'skipped' in own:
                     own['skipped'] = [code for code in own['skipped'] if code == symbol]
                 future.set_result(json.dumps(own, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode())

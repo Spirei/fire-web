@@ -4,7 +4,7 @@ import json
 import math
 import re
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from decimal import localcontext
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -38,14 +38,20 @@ def historical_after_quote(candidates, primary, friday):
             and quote.get('session') == 'AFTER'
             and quote.get('requestedSession') == 'AFTER'
             and quote.get('sourceTimestampAuthority') in (
-                'provider_real_time_minute_clock', 'provider_one_minute_bar_not_individual_trade_time'
+                'provider_individual_trade_clock', 'provider_real_time_minute_clock',
+                'provider_one_minute_bar_not_individual_trade_time'
             )
             and local.date() == friday
-            and (16, 0) < (local.hour, local.minute) < (20, 0)
+            and local.replace(tzinfo=None).time() > time(16)
+            and local.hour < 20
         ):
             matches.append((fact['source_time'], quote))
     if not matches:
         return None
+    trades = [(at, quote) for at, quote in matches
+              if quote.get("sourceTimestampAuthority") == "provider_individual_trade_clock"]
+    if trades:
+        matches = trades
     latest = max(at for at, _ in matches)
     keys = ('session', 'price', 'time', 'source', 'change', 'changePct', 'sourceTimestampAuthority')
     values = [{key: quote[key] for key in keys if quote.get(key) is not None}
@@ -432,11 +438,31 @@ class BatchQuotes:
                 for stream in all_streams:
                     grouped_streams.setdefault((stream['query']['market'],stream['query']['code']),[]).append(stream)
                 if all_streams:
-                    facts = await (await conn.execute("""SELECT f.* FROM unnest(%s::uuid[],%s::uuid[]) requested(id,revision)
-                        CROSS JOIN LATERAL (SELECT * FROM market_facts
+                    facts = await (await conn.execute("""
+                        SELECT (COALESCE(trade.fact, latest.fact)).*
+                        FROM unnest(%s::uuid[],%s::uuid[]) requested(id,revision)
+                        CROSS JOIN LATERAL (
+                            SELECT f AS fact FROM market_facts f
                             WHERE owner_id=%s AND stream_id=requested.id AND source_revision=requested.revision
-                            ORDER BY source_time DESC,sequence DESC LIMIT 1) f""",
-                        ([s['id'] for s in all_streams],[s['source_revision'] for s in all_streams],who.id))).fetchall()
+                            ORDER BY source_time DESC,sequence DESC LIMIT 1
+                        ) latest
+                        LEFT JOIN LATERAL (
+                            SELECT f AS fact FROM market_facts f
+                            WHERE f.owner_id=(latest.fact).owner_id AND f.stream_id=requested.id
+                              AND f.source_revision=requested.revision
+                              AND (latest.fact).contents->>'sourceTimestampAuthority'='provider_real_time_minute_clock'
+                              AND f.contents->>'sourceTimestampAuthority'='provider_individual_trade_clock'
+                              AND f.source_time >= (latest.fact).source_time-interval '8 hours'
+                              AND (
+                                  f.source_time AT TIME ZONE 'America/New_York' +
+                                  CASE WHEN f.contents->>'requestedSession'='OVERNIGHT' THEN interval '4 hours' ELSE interval '0' END
+                              )::date = (
+                                  (latest.fact).source_time AT TIME ZONE 'America/New_York' +
+                                  CASE WHEN (latest.fact).contents->>'requestedSession'='OVERNIGHT' THEN interval '4 hours' ELSE interval '0' END
+                              )::date
+                            ORDER BY f.source_time DESC,f.sequence DESC LIMIT 1
+                        ) trade ON true
+                        """, ([s['id'] for s in all_streams], [s['source_revision'] for s in all_streams], who.id))).fetchall()
                     latest_facts = {fact['stream_id']:fact for fact in facts}
             from .market_source_speed import choose_manual_quote, choose_quote, read_samples
             samples = await read_samples(conn, who.id) if fastest and all_streams else {}

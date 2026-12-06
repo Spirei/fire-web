@@ -457,9 +457,34 @@ async def execute(authority, task, transport, *, owner_gate=None):
             ),
         )
     async with task_transaction(db,owner_gate) as conn:
-        stream,policy,reason,_=await current(authority,conn,task)
+        stream,policy,reason,demands=await current(authority,conn,task)
         if reason=='lost':return reason
         if reason:return await stop(conn,db,task,reason)
+        finalized = []
+        if query.kind == "latest" and query.market == "US" and policy.source == "futu":
+            from .portfolio_latest import FINAL_PRINCIPAL, FINAL_SETTLE_DELAY, final_window
+
+            final_demands = [row for row in demands if row["origin"] == "portfolio.latest"
+                             and row["principal"].startswith(FINAL_PRINCIPAL)]
+            if final_demands:
+                eligible = []
+                for demand in final_demands:
+                    window = await final_window(conn, stream["query"], demand, observed_at)
+                    matching = [fact for fact in facts if window is not None
+                                and window.contains(source_time(fact["at"], "UTC"))
+                                and (query.session == "REGULAR"
+                                     or fact.get("sourceTimestampAuthority") == "provider_individual_trade_clock")]
+                    if matching:
+                        eligible.extend(matching)
+                        # Retain the initial mark immediately. Keep checking
+                        # through the provider's short closing settlement window.
+                        if observed_at >= window.end + FINAL_SETTLE_DELAY:
+                            finalized.append(demand["principal"])
+                # A closed-window worker cannot use a minute proxy or a fact
+                # from another day to settle a session. Other grants keep their
+                # original live read semantics.
+                if len(final_demands) == len(demands):
+                    facts = eligible[:1]
         if decode_failed or query.kind=='latest' and not facts:return await stop(conn,db,task,'source_outcome_unknown')
         changed = False
         if facts:
@@ -483,6 +508,14 @@ async def execute(authority, task, transport, *, owner_gate=None):
                     ) for fact in facts],
                 )
                 changed = writer.rowcount > 0
+        if finalized:
+            # Retire the exact closed session in the very transaction that
+            # inserts (or verifies the idempotent presence of) its quote.
+            await conn.execute("""
+                UPDATE market_demands SET revoked_at=clock_timestamp()
+                WHERE owner_id=%s AND stream_id=%s AND origin='portfolio.latest'
+                  AND principal=ANY(%s) AND revoked_at IS NULL
+            """, (task["owner_id"], stream["id"], finalized))
         if changed:
             await conn.execute(
                 "INSERT INTO market_cache_generations(owner_id) VALUES(%s) ON CONFLICT(owner_id) DO UPDATE SET generation=market_cache_generations.generation+1",

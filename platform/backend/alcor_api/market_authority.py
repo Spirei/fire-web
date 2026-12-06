@@ -611,7 +611,7 @@ async def active_demands(conn, stream, authority=None):
     for row in rows:
         if row["origin"] == "portfolio.latest":
             from .portfolio_latest import demand_alive as latest_alive
-            if not await latest_alive(conn, stream, authority):
+            if not await latest_alive(conn, stream, authority, row):
                 continue
         if row["origin"] == "portfolio.daily":
             from .portfolio_daily_history import demand_alive
