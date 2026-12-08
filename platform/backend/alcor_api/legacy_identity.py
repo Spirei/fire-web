@@ -17,7 +17,7 @@ from .fx_provider_parser import unique
 from .passwords import DUMMY_HASH, verify_password
 from .security import COOKIE, Identity, digest, trusted_origin, identity, csrf_token
 from .identity_service import FACTOR_COOKIE
-from .native_app_auth import CLIENT, REDIRECT, BASE_SCOPE, SCOPES, authenticate, issue_grant, active_grant, rotate, identity_from_grant, parse_scopes, security_stamp, opaque, remember_consent, consent_descriptor
+from .native_app_auth import ACCOUNT_SESSION, SELF_CREDENTIALS, CLIENT, REDIRECT, BASE_SCOPE, SCOPES, authenticate, issue_grant, active_grant, rotate, identity_from_grant, parse_scopes, security_stamp, opaque, remember_consent, consent_descriptor
 from . import native_device_approval as device_approval
 
 WEB_COOKIE='fire_session'
@@ -197,11 +197,11 @@ def native_profile_version(value, version):
 
 def discovery(version,config):
     p=f'/api/v{version}'
-    security={'version':version,'read_scope':'security.read','write_scope':'security.write','email_verification_path':p+'/auth/email-verification','totp_path':p+'/auth/totp','passkeys_path':p+'/auth/passkeys','devices_path':p+'/auth/security-devices','password_reset_path':p+'/auth/password-reset','password_reset_email_code_ttl_seconds':1800,'passkey_registration':{'supported':False,'rpID':config['rp_id'],'origin':config['origin'],'reason':'web_registration_only'},'account_change':{'version':1,'write_scope':'security.write','proof_ttl_seconds':300,'password':{'verify_path':p+'/auth/password-change/verify','confirm_path':p+'/auth/password-change/confirm','verification':'current_password','requires_totp':False},'email':{'request_path':p+'/auth/email-change/request','verify_path':p+'/auth/email-change/verify','confirm_path':p+'/auth/email-change/confirm','verification':'current_email_code','code_digits':6,'challenge_ttl_seconds':1800,'retry_after_seconds':60,'max_attempts':5,'requires_password':False,'requires_totp':False},'reauthentication_required':True}}
-    native={'supported':True,'version':2,'api_version':2,'client_id':CLIENT,'login_path':'/api/v2/auth/login','two_factor_path':'/api/v2/auth/login/totp','permissions_path':'/api/v2/auth/permissions','permissions_authentication':'current_grant','permissions_requires_password':False,'permissions_requires_2fa':False,'scope':BASE_SCOPE,'scopes_supported':sorted(SCOPES),'factors':['totp','backup_code'],'challenge_expires_in':300,'account_consent':{'version':1,'path':'/api/v2/auth/consent','authentication':'current_grant','scope_source':'account_client'},'email_registration':{'supported':False}}
+    security={'version':version,'read_scope':'security.read','write_scope':'security.write','email_verification_path':p+'/auth/email-verification','totp_path':p+'/auth/totp','passkeys_path':p+'/auth/passkeys','devices_path':p+'/auth/security-devices','password_reset_path':p+'/auth/password-reset','password_reset_email_code_ttl_seconds':1800,'passkey_registration':{'supported':False,'rpID':config['rp_id'],'origin':config['origin'],'reason':'web_registration_only'},'account_change':{'version':1,'current_account_session':version == 2,'write_scope':'security.write','proof_ttl_seconds':300,'password':{'verify_path':p+'/auth/password-change/verify','confirm_path':p+'/auth/password-change/confirm','verification':'current_password','requires_totp':False},'email':{'request_path':p+'/auth/email-change/request','verify_path':p+'/auth/email-change/verify','confirm_path':p+'/auth/email-change/confirm','verification':'current_email_code','code_digits':6,'challenge_ttl_seconds':1800,'retry_after_seconds':60,'max_attempts':5,'requires_password':False,'requires_totp':False},'reauthentication_required':True}}
+    native={'supported':True,'version':2,'api_version':2,'client_id':CLIENT,'login_path':'/api/v2/auth/login','two_factor_path':'/api/v2/auth/login/totp','permissions_path':'/api/v2/auth/permissions','permissions_authentication':'current_grant','permissions_requires_password':False,'permissions_requires_2fa':False,'scope':BASE_SCOPE,'account_session':ACCOUNT_SESSION,'scopes_supported':sorted(SCOPES - {SELF_CREDENTIALS}),'factors':['totp','backup_code'],'challenge_expires_in':300,'account_consent':{'version':1,'path':'/api/v2/auth/consent','authentication':'current_grant','scope_source':'account_client'},'email_registration':{'supported':False}}
     from .personal_profiles import personal_discovery
     from .resource_contract import discovery as resource_discovery
-    return {'resource_library': resource_discovery(p+'/resource-library'), 'personal_profile': personal_discovery(p+'/personal-profile'), 'version':version,'api_versions_supported':[1,2],'app_api_version':2,'app_api_base_path':'/api/v2','client_id':CLIENT,'redirect_uri':REDIRECT,'scope':BASE_SCOPE,'scopes_supported':sorted(SCOPES),'profile_path':p+'/auth/profile','upload_path':p+'/upload','email_path':p+'/auth/email','password_path':p+'/auth/password','feed_path':p+'/feed','authorization_path':'/app/authorize','authorization_submit_path':'/api/v1/auth/authorize','token_path':p+'/auth/token','revoke_path':p+'/auth/revoke','devices_path':'/app/devices','code_challenge_methods_supported':['S256'],'security':security,'native_login':native}
+    return {'resource_library': resource_discovery(p+'/resource-library'), 'personal_profile': personal_discovery(p+'/personal-profile'), 'version':version,'api_versions_supported':[1,2],'app_api_version':2,'app_api_base_path':'/api/v2','client_id':CLIENT,'redirect_uri':REDIRECT,'scope':BASE_SCOPE,'scopes_supported':sorted(SCOPES - {SELF_CREDENTIALS}),'profile_path':p+'/auth/profile','upload_path':p+'/upload','email_path':p+'/auth/email','password_path':p+'/auth/password','feed_path':p+'/feed','authorization_path':'/app/authorize','authorization_submit_path':'/api/v1/auth/authorize','token_path':p+'/auth/token','revoke_path':p+'/auth/revoke','devices_path':'/app/devices','code_challenge_methods_supported':['S256'],'security':security,'native_login':native}
 
 
 def canonical_native_discovery(value):
@@ -228,7 +228,7 @@ def canonical_native_discovery(value):
             'permissions_path': '/api/client/permissions',
             'permissions_authentication': 'current_grant',
             'permissions_requires_password': False, 'permissions_requires_2fa': False,
-            'scope': native['scope'], 'scopes_supported': native['scopes_supported'],
+            'scope': native['scope'], 'account_session': native['account_session'], 'scopes_supported': native['scopes_supported'],
             'factors': native['factors'], 'challenge_expires_in': native['challenge_expires_in'],
             'email_registration': native['email_registration'],
             'account_consent': {'path': '/api/client/consent', 'authentication': 'current_grant', 'scope_source': 'account_client'},
@@ -461,21 +461,27 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
                 raise LegacyError(400, 40002, '无效的令牌请求')
             try:
                 parsed = parse_qs(raw.decode('utf-8'),keep_blank_values=True,strict_parsing=True,errors='strict',max_num_fields=8)
-                if set(parsed)-{'grant_type','client_id','refresh_token','redirect_uri','code','code_verifier','approval_key','qr_approval_key'} or any(len(value)!=1 for value in parsed.values()):
+                if set(parsed)-{'grant_type','client_id','refresh_token','redirect_uri','code','code_verifier','approval_key','account_session','qr_approval_key'} or any(len(value)!=1 for value in parsed.values()):
                     raise ValueError()
                 data = {key:value[0] for key,value in parsed.items()}
             except (UnicodeError,ValueError):
                 raise LegacyError(400,40002,'无效的令牌请求') from None
         else:
-            data = await body(request, ('grant_type', 'client_id', 'refresh_token', 'redirect_uri', 'code', 'code_verifier', 'approval_key', 'qr_approval_key'), 8192)
+            data = await body(request, ('grant_type', 'client_id', 'refresh_token', 'redirect_uri', 'code', 'code_verifier', 'approval_key', 'account_session', 'qr_approval_key'), 8192)
         if any(not isinstance(value,str) for value in data.values()):
             raise LegacyError(400,40002,'无效的令牌请求')
         async with db.connection() as conn, conn.transaction():
             if data.get('grant_type') == 'refresh_token':
                 if 'approval_key' in data or 'qr_approval_key' in data:
                     raise LegacyError(400, 40002, '无效的令牌请求')
-                result = await rotate(conn, data.get('client_id', ''), data.get('refresh_token', ''))
+                policy = data.get('account_session')
+                if policy is not None and (version != 2 or policy != ACCOUNT_SESSION):
+                    raise LegacyError(400, 40002, '无效的令牌请求')
+                result = await rotate(conn, data.get('client_id', ''), data.get('refresh_token', ''),
+                                      account_session=policy == ACCOUNT_SESSION)
             elif data.get('grant_type') == 'authorization_code':
+                if 'account_session' in data:
+                    raise LegacyError(400, 40002, '无效的令牌请求')
                 if data.get('client_id') != CLIENT or data.get('redirect_uri') != REDIRECT or (not re.fullmatch('fac_[A-Za-z0-9_-]{43}', data.get('code', ''))) or (not re.fullmatch('[A-Za-z0-9._~-]{43,128}', data.get('code_verifier', ''))):
                     raise LegacyError(400, 40002, '无效的令牌请求')
                 approval_key = device_approval.key_bundle(data.get('approval_key'), data.get('qr_approval_key'))

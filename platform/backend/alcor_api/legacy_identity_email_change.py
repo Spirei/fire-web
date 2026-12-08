@@ -17,6 +17,9 @@ from .legacy_passkeys import text
 from .security import digest, identity
 
 
+from .native_app_auth import SELF_CREDENTIALS
+
+
 def mount_legacy_identity_email_change(app, settings, db, rate_limit):
     service = IdentityEmailChange(settings, db, app.state.identity_email.mail)
     app.state.identity_email_change = service
@@ -90,11 +93,16 @@ def mount_legacy_identity_email_change(app, settings, db, rate_limit):
         who, grant = await native_identity(request, db, "portfolio.read")
         return await direct_result(request, who, grant)
 
-    async def stepwise_result(action: str, request: Request):
+    async def stepwise_result(action: str, request: Request, *, account_session: bool):
         assert_native_origin(request, settings)
         if action not in ("request", "verify", "confirm"):
             raise LegacyError(404, 40401, "接口不存在")
-        who, _ = await native_identity(request, db, "security.write")
+        who, grant = await native_identity(request, db, None if account_session else "security.write")
+        if account_session:
+            scopes = grant["scope"].split()
+            who.required_scope = SELF_CREDENTIALS if SELF_CREDENTIALS in scopes else "security.write"
+            if who.required_scope not in scopes:
+                raise LegacyError(403, 40301, "连接缺少此操作的授权范围")
         await limits(request, who, True)
         raw = await body(
             request, {"request": (), "verify": ("challenge", "code"), "confirm": ("proof", "email")}[action]
@@ -120,19 +128,19 @@ def mount_legacy_identity_email_change(app, settings, db, rate_limit):
     @app.post("/api/v{version}/auth/email-change/{action}", tags=["legacy-native-identity"])
     async def stepwise(version: int, action: str, request: Request, response: Response):
         native_version(request)
-        return envelope(await stepwise_result(action, request), request, response)
+        return envelope(await stepwise_result(action, request, account_session=version == 2), request, response)
 
     @app.post("/api/client/email-change/request", tags=["client-identity"])
     async def client_email_request(request: Request):
-        return await stepwise_result("request", request)
+        return await stepwise_result("request", request, account_session=True)
 
     @app.post("/api/client/email-change/verify", tags=["client-identity"])
     async def client_email_verify(request: Request):
-        return await stepwise_result("verify", request)
+        return await stepwise_result("verify", request, account_session=True)
 
     @app.post("/api/client/email-change/confirm", tags=["client-identity"])
     async def client_email_confirm(request: Request):
-        return await stepwise_result("confirm", request)
+        return await stepwise_result("confirm", request, account_session=True)
 
     @app.get("/api/account/email", tags=["account"])
     async def own_email(request: Request):

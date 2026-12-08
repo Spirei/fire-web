@@ -10,7 +10,22 @@ from .security import Identity, digest
 CLIENT='fire-ios'
 REDIRECT='com.fire.app:/oauth/callback'
 BASE_SCOPE='portfolio.read portfolio.write'
-SCOPES=set(BASE_SCOPE.split())|{'assets.read','positions.read','cash.read','orders.read','orders.write','orders.cancel','profile.write','feed.read','feed.write','security.read','security.write','resources.read','resources.write'}
+ACCOUNT_SESSION='native-sync-v1'
+SELF_CREDENTIALS='account.self-credentials'
+ACCOUNT_SCOPES=frozenset({
+    SELF_CREDENTIALS,
+    'assets.read', 'positions.read', 'cash.read', 'orders.read',
+    'profile.write', 'feed.read', 'feed.write', 'resources.read', 'resources.write',
+})
+
+
+def account_session_scope(scope):
+    granted = set(scope.split())
+    if not set(BASE_SCOPE.split()) <= granted:
+        return scope
+    return ' '.join((*scope.split(), *sorted(ACCOUNT_SCOPES - granted)))
+
+SCOPES=set(BASE_SCOPE.split())|{SELF_CREDENTIALS,'assets.read','positions.read','cash.read','orders.read','orders.write','orders.cancel','profile.write','feed.read','feed.write','security.read','security.write','resources.read','resources.write'}
 
 
 def parse_scopes(value):
@@ -131,7 +146,7 @@ async def authenticate(conn,token,scope=None,*,lock=False,shared=False):
     return grant
 
 
-async def rotate(conn,client_id,refresh):
+async def rotate(conn,client_id,refresh,*,account_session=False):
     if client_id!=CLIENT or not re.fullmatch(r'frt_[A-Za-z0-9_-]{43}',refresh):return None
     token_hash=digest(refresh)
     candidate=await (await conn.execute('SELECT grant_id FROM identity_app_refresh_tokens WHERE token_hash=%s',(token_hash,))).fetchone()
@@ -145,8 +160,15 @@ async def rotate(conn,client_id,refresh):
         await conn.execute('UPDATE identity_app_grants SET revoked_at=clock_timestamp() WHERE id=%s',(grant['id'],))
         return None
     await conn.execute('UPDATE identity_app_refresh_tokens SET used_at=clock_timestamp() WHERE token_hash=%s',(token_hash,))
-    await conn.execute("UPDATE identity_app_grants SET expires_at=LEAST(created_at+interval '90 days',clock_timestamp()+interval '30 days'),last_used_at=clock_timestamp() WHERE id=%s",(grant['id'],))
-    return {**await token_pair(conn,grant['id']),'scope':grant['scope']}
+    scope = account_session_scope(grant['scope']) if account_session else grant['scope']
+    if scope != grant['scope']:
+        # Access tokens created under the previous policy cannot inherit the
+        # expanded grant. The new pair is issued after this change commits.
+        await conn.execute('DELETE FROM identity_app_access_tokens WHERE grant_id=%s', (grant['id'],))
+    await conn.execute("""UPDATE identity_app_grants SET scope=%s,
+        expires_at=LEAST(created_at+interval '90 days',clock_timestamp()+interval '30 days'),
+        last_used_at=clock_timestamp() WHERE id=%s""", (scope, grant['id']))
+    return {**await token_pair(conn,grant['id']),'scope':scope}
 
 
 async def lock_native_mutation(conn,who):

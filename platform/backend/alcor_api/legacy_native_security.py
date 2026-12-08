@@ -13,7 +13,7 @@ from .legacy_identity import (
     native_version,
 )
 from .legacy_passkeys import text
-from .native_app_auth import authenticate
+from .native_app_auth import SELF_CREDENTIALS, authenticate
 from .security import digest
 
 
@@ -21,10 +21,16 @@ def mount_legacy_native_security(app, settings, db, rate_limit):
     management = app.state.identity_management
     keys = app.state.passkey_management
 
-    async def member(request, write=False, action=None):
+    async def member(request, write=False, action=None, *, self_credentials=False):
         native_version(request)
         assert_native_origin(request, settings)
-        who, _ = await native_identity(request, db, "security.write" if write else "security.read")
+        required = "security.write" if write else "security.read"
+        who, grant = await native_identity(request, db, None if self_credentials else required)
+        if self_credentials:
+            scopes = grant["scope"].split()
+            who.required_scope = SELF_CREDENTIALS if SELF_CREDENTIALS in scopes else required
+            if who.required_scope not in scopes:
+                raise LegacyError(403, 40301, "连接缺少此操作的授权范围")
         if action:
             address = request.client.host if request.client else "unknown"
             maximum = 8 if action == "totp-setup" else 15 if action == "passkey-remove" else 20
@@ -139,7 +145,7 @@ def mount_legacy_native_security(app, settings, db, rate_limit):
 
         if action not in ("verify", "confirm"):
             raise LegacyError(404, 40401, "接口不存在")
-        who = await member(request, True, "password-change")
+        who = await member(request, True, "password-change", self_credentials=version == 2)
         raw = await body(request, ("currentPassword",) if action == "verify" else ("proof", "newPassword"))
         try:
             if action == "verify":

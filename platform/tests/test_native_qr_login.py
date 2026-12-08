@@ -468,3 +468,31 @@ async def test_camera_scan_tracks_progress_without_approving_and_honors_invalida
                            (digest(target['ticket']),))
     assert (await request(client, 'scan', path=APP_QR, headers=headers, ticket=target['ticket'])).json()['code'] == 40105
     assert (await request(client, 'poll_scan', path=APP_QR, **target)).json()['code'] == 40105
+
+
+async def test_daily_account_upgrade_needs_refresh_proof_and_does_not_grant_security_admin(client, admin, db):
+    source = await connect(client)
+    assert set(source['scope'].split()) == {'portfolio.read', 'portfolio.write'}
+    config = (await client.get('/api/app/auth/config')).json()['data']
+    policy = config['native_login']['account_session']
+    assert policy == 'native-sync-v1'
+    assert config['security']['account_change']['current_account_session'] is True
+    request_body = {'client_id': 'fire-ios', 'grant_type': 'refresh_token', 'account_session': policy}
+    bad = await client.post('/api/app/auth/token', headers=bearer(source),
+                            json={**request_body, 'refresh_token': source['access_token']})
+    assert bad.status_code != 200
+    refreshed = await client.post('/api/app/auth/token', json={**request_body, 'refresh_token': source['refresh_token']})
+    assert refreshed.status_code == 200, refreshed.text
+    current = refreshed.json()['data']
+    assert current['grant_id'] == source['grant_id']
+    assert (await client.get('/api/app/auth/me', headers=bearer(source))).status_code == 401
+    scopes = set(current['scope'].split())
+    assert {'cash.read', 'orders.read', 'profile.write', 'account.self-credentials'} <= scopes
+    assert scopes.isdisjoint({'security.write', 'orders.write', 'orders.cancel'})
+    me = await client.get('/api/app/auth/me', headers=bearer(current))
+    assert me.status_code == 200 and me.json()['data']['id'] == admin
+    proof = await client.post('/api/app/auth/password-change/verify', headers=bearer(current),
+                              json={'currentPassword': 'wrong synthetic password'})
+    assert proof.status_code == 403 and proof.json()['code'] == 40103
+    denied = await client.get('/api/app/auth/totp', headers=bearer(current))
+    assert denied.status_code == 403
