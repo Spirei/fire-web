@@ -11,6 +11,15 @@ from .security import digest
 FACTOR_COOKIE='alcor_factor_challenge'
 
 
+async def lock_password_login_user(conn, user_id):
+    # Serialize password logins for challenge/session limits. Ordinary readers
+    # can share the owner row; credential changes still need a conflicting lock.
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                       ("password-login:" + user_id,))
+    return await (await conn.execute("SELECT * FROM users WHERE id=%s FOR SHARE",
+                                     (user_id,))).fetchone()
+
+
 class IdentityService:
     def __init__(self,settings,db):
         self.settings,self.db=settings,db
@@ -57,9 +66,7 @@ class IdentityService:
                 "SELECT user_id FROM identity_challenges WHERE id=%s AND purpose='password-login'",
                 (digest(token),),
             )).fetchone()
-            user = await (await conn.execute(
-                'SELECT * FROM users WHERE id=%s FOR UPDATE', (candidate['user_id'],),
-            )).fetchone() if candidate else None
+            user = await lock_password_login_user(conn, candidate['user_id']) if candidate else None
             challenge = await (await conn.execute(
                 "SELECT *,expires_at>clock_timestamp() AS valid FROM identity_challenges WHERE id=%s AND purpose='password-login' FOR UPDATE",
                 (digest(token),),

@@ -8571,7 +8571,7 @@ const V0_1_97_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_98_ENTRY: VersionEntry = {
   ...V0_1_97_ENTRY,
   version: "v0.1.98", date: "2026-12-07", summary: "修复群晖富途逐笔采集",
   software: V0_1_97_ENTRY.software.map(item => ({ ...item, version: "v0.1.98" })),
@@ -8580,10 +8580,18 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_98_ENTRY,
+  version: "v0.1.99", date: "2026-12-09", summary: "修复账户读取期间的登录竞争",
+  software: V0_1_98_ENTRY.software.map(item => ({ ...item, version: "v0.1.99" })),
+  changes: [{ title: "账户登录", desc: "允许密码登录和二次验证与同账户的数据读取并行。", kind: "fix" }],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_98_ENTRY,
   V0_1_97_ENTRY,
   V0_1_96_ENTRY,
   V0_1_95_ENTRY,

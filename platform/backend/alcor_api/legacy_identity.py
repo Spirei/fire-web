@@ -16,7 +16,7 @@ from .models import LoginInput
 from .fx_provider_parser import unique
 from .passwords import DUMMY_HASH, verify_password
 from .security import COOKIE, Identity, digest, trusted_origin, identity, csrf_token
-from .identity_service import FACTOR_COOKIE
+from .identity_service import FACTOR_COOKIE, lock_password_login_user
 from .native_app_auth import ACCOUNT_SESSION, SELF_CREDENTIALS, CLIENT, REDIRECT, BASE_SCOPE, SCOPES, authenticate, issue_grant, active_grant, rotate, identity_from_grant, parse_scopes, security_stamp, opaque, remember_consent, consent_descriptor
 from . import native_device_approval as device_approval
 
@@ -276,8 +276,8 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
         row=rows[0] if len(rows)==1 else None
         valid=await asyncio.to_thread(verify_password,password,row['password_hash'] if row else DUMMY_HASH)
         if not row or not valid or not row['active']:raise LegacyError(403,40103,'用户名或密码错误')
-        current=await (await conn.execute('SELECT * FROM users WHERE id=%s FOR UPDATE',(row['id'],))).fetchone()
-        if current['password_hash']!=row['password_hash'] or not current['active'] or current['session_version']!=row['session_version']:
+        current=await lock_password_login_user(conn,row['id'])
+        if not current or current['password_hash']!=row['password_hash'] or not current['active'] or current['session_version']!=row['session_version']:
             raise LegacyError(403,40103,'账号状态已变化，请重新登录')
         return current
 
