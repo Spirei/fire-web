@@ -12,8 +12,7 @@ from alcor_api.security import Identity
 from .test_market_authority import demand, market, market_settings  # noqa: F401
 
 
-async def test_114_real_tasks_commit_twenty_leases_once_and_keep_revocation_and_stale_lease_guards(market):
-    client, app, authority, transport, revision = market
+async def schedule_114_quotes(client, authority, revision):
     await demand(client, revision, Query('latest', 'US', 'SYN000'))
     # Set up the production-sized registered set through the same domain proof,
     # without weakening the separate HTTP mutation budget to build a fixture.
@@ -26,6 +25,11 @@ async def test_114_real_tasks_commit_twenty_leases_once_and_keep_revocation_and_
         await authority.demand(who, uuid4(), revision, asdict(Query('latest', 'US', f'SYN{index:03}')))
     assert await schedule(authority) == 100
     assert await schedule(authority) == 14
+
+
+async def test_114_real_tasks_commit_twenty_leases_once_and_keep_revocation_and_stale_lease_guards(market):
+    client, app, authority, transport, revision = market
+    await schedule_114_quotes(client, authority, revision)
     first_worker, second_worker = uuid4(), uuid4()
     first, second = await asyncio.gather(
         claim_batch(authority.db, first_worker, kind='market.latest'),

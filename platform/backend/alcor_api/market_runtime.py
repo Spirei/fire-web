@@ -9,7 +9,7 @@ from .dividend_sources import Target
 from .market_alert_reader import SharedQuotes, project_alert_demands
 from .market_authority import Authority, Policy
 from .market_transport import Transport
-from .market_worker import claim, claim_batch, execute, schedule
+from .market_worker import claim, claim_batch, execute, renew_latest_leases, schedule
 
 
 def from_settings(db, *, reuse_latest=False, reuse_history=False):
@@ -43,6 +43,24 @@ async def cycle(authority, transport, worker_id, *, history_turn=False):
     }
 
 
+async def maintain_batch_leases(db, worker_id, tasks):
+    # Most batches finish before the first tick. Bound the total extension so
+    # a stalled provider or connection cannot reserve a task indefinitely.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 120
+    while True:
+        await asyncio.sleep(8)
+        if loop.time() >= deadline:
+            return
+        try:
+            async with asyncio.timeout(5):
+                await renew_latest_leases(db, worker_id, tasks)
+        except Exception as error:
+            logging.getLogger("alcor.worker").warning(
+                "market_lease_renewal_unavailable type=%s", type(error).__name__
+            )
+
+
 async def batch_cycle(authority, transport, worker_id, *, history_turn=False, maximum=20, allow_history=True):
     """Lease a bounded set of independent reads; every result keeps its own proof."""
     if type(maximum) is not int or not 1 <= maximum <= 100:
@@ -63,9 +81,17 @@ async def batch_cycle(authority, transport, worker_id, *, history_turn=False, ma
     # Gather all leased children before the next batch. A failed provider must
     # neither cancel unrelated securities nor leave unbounded orphan reads.
     owner_gates={owner:asyncio.Lock() for owner in {task['owner_id'] for task in tasks}}
-    outcomes = await asyncio.gather(
-        *(execute(authority, task, transport,owner_gate=owner_gates[task['owner_id']]) for task in tasks), return_exceptions=True,
-    )
+    if not tasks:
+        return False
+    renewal = asyncio.create_task(maintain_batch_leases(authority.db, worker_id, tasks))
+    try:
+        outcomes = await asyncio.gather(
+            *(execute(authority, task, transport, owner_gate=owner_gates[task['owner_id']]) for task in tasks),
+            return_exceptions=True,
+        )
+    finally:
+        renewal.cancel()
+        await asyncio.gather(renewal, return_exceptions=True)
     failures=Counter(type(outcome).__name__ for outcome in outcomes if isinstance(outcome,BaseException))
     if failures:
         logging.getLogger("alcor.worker").warning("market_latest_batch_unavailable types=%s",dict(failures))
@@ -113,7 +139,7 @@ async def loop(db, stop, current=lambda: True):
             progressed = False
             if current():
                 try:
-                    progressed = await batch_cycle(authority, transport, worker_id, maximum=100, allow_history=False)
+                    progressed = await batch_cycle(authority, transport, worker_id, maximum=20, allow_history=False)
                     from .public_market_worker import cycle as public_cycle
                     await public_cycle(db, worker_id)
                 except Exception:  # noqa: BLE001 -- Keep source errors and credentials out of platform logs.

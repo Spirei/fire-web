@@ -199,7 +199,7 @@ async def claim_batch(db, worker, *, kind=None, maximum=20):
             await conn.execute(
                 """WITH candidate AS (SELECT t.id FROM tasks t JOIN market_data_jobs j ON j.task_id=t.id
             JOIN market_streams s ON s.owner_id=j.owner_id AND s.id=j.stream_id WHERE t.kind IN ('market.latest','market.history')
-            AND (%s::text IS NULL OR t.kind=%s) AND s.next_due<=clock_timestamp() AND (t.status='queued' OR t.status='running' AND t.lease_until<clock_timestamp())
+            AND (%s::text IS NULL OR t.kind=%s) AND t.attempts<3 AND s.next_due<=clock_timestamp() AND (t.status='queued' OR t.status='running' AND t.lease_until<clock_timestamp())
             ORDER BY CASE WHEN t.kind='market.latest' THEN CASE WHEN EXISTS (
               SELECT 1 FROM market_demands d WHERE d.owner_id=s.owner_id AND d.stream_id=s.id
               AND d.revoked_at IS NULL AND (d.expires_at IS NULL OR d.expires_at>clock_timestamp())
@@ -211,6 +211,22 @@ async def claim_batch(db, worker, *, kind=None, maximum=20):
                 (kind, kind, maximum, worker),
             )
         ).fetchall()
+
+
+async def renew_latest_leases(db, worker, tasks):
+    """Extend only still-live claims from this batch, without waiting on a writer."""
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute(
+            """WITH live AS (
+                SELECT t.id FROM unnest(%s::uuid[], %s::bigint[]) AS claim(id, version)
+                JOIN tasks t ON t.id=claim.id AND t.lease_version=claim.version
+                WHERE t.kind='market.latest' AND t.status='running'
+                  AND t.lease_owner=%s AND t.lease_until>clock_timestamp()
+                ORDER BY t.id FOR UPDATE OF t SKIP LOCKED
+            ) UPDATE tasks t SET lease_until=clock_timestamp()+interval '30 seconds'
+              FROM live WHERE live.id=t.id AND t.lease_until>clock_timestamp()""",
+            ([task["id"] for task in tasks], [task["lease_version"] for task in tasks], worker),
+        )
 
 
 async def current(authority, conn, task):
