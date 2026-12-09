@@ -98,16 +98,21 @@ async def test_legacy_v1_ticket_and_bearer_shape_do_not_become_v2_cookie_fallbac
     assert (await client.post('/api/v2/auth/login',json={'client_id':'wrong-client','username':'SourceAdmin','password':'SyntheticSource9'})).status_code==400
 
 async def test_native_login_and_factor_can_complete_during_account_read(db, settings, client):
-    await prepare(db, settings)
+    fixture = await prepare(db, settings)
     async with db.connection() as reader, reader.transaction():
         await reader.execute("SELECT id FROM users WHERE id=%s FOR SHARE", ('source-user-001',))
-        login = await client.post('/api/v2/auth/login', json={
+        login = await client.post('/api/app/auth/login', json={
             'client_id': 'fire-ios', 'username': 'SourceAdmin', 'password': 'SyntheticSource9',
         })
         assert login.status_code == 200, login.text
-        factor = await client.post('/api/v2/auth/login/totp', json={
+        factor = await client.post('/api/app/auth/login/totp', json={
             'client_id': 'fire-ios', 'challenge_token': login.json()['data']['challenge_token'],
-            'code': 'ABCD-1234-5678-90EF',
+            'code': totp_code(fixture['users'][0]['totp_secret'], int(time.time())),
         })
         assert factor.status_code == 200, factor.text
         assert factor.json()['data']['status'] == 'authenticated'
+
+    token = factor.json()['data']['access_token']
+    profile = await client.get('/api/app/auth/me', headers={'authorization': 'Bearer ' + token})
+    assert profile.status_code == 200
+    assert profile.json()['data']['id'] == fixture['users'][0]['id']

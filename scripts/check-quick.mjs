@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const checks = [
   ["提交标题", process.execPath, ["scripts/check-commit-title.mjs", process.env.PR_BASE_SHA || process.env.BEFORE_SHA || "", process.env.HEAD_SHA || "HEAD"]],
+  ["发布阻断：App 密码登录、二次验证和登录态回读", "uv", ["run", "--frozen", "--project", "platform", "--group", "dev", "pytest", "platform/tests/test_legacy_identity.py::test_native_login_and_factor_can_complete_during_account_read", "-q"]],
   ["公开源码", "npm", ["run", "audit:public"]],
   ["部署配置", "npm", ["run", "audit:deploy"]],
   ["镜像发布契约", process.execPath, ["tests/deploy-publication.mjs"]],
