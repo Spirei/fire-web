@@ -8584,7 +8584,7 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ...V0_1_98_ENTRY,
   version: "v0.1.99", date: "2026-12-09", summary: "修复账户读取期间的登录竞争",
   software: V0_1_98_ENTRY.software.map(item => ({ ...item, version: "v0.1.99" })),
-  changes: [{ title: "账户登录", desc: "允许密码登录和二次验证与同账户的数据读取并行。", kind: "fix" }],
+  changes: [{ title: "请求日志", desc: "减少后台清理请求日志时的排序和重复写入。", kind: "fix" }, { title: "账户登录", desc: "允许密码登录和二次验证与同账户的数据读取并行。", kind: "fix" }],
 };
 
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;

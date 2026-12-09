@@ -94,7 +94,7 @@ class Observations:
                     ).fetchone()
                     delta = max(0, lost - (prior["lost"] if prior else 0))
                     await conn.execute(
-                        "INSERT INTO request_observation_producers(id,lost) VALUES(%s,%s) ON CONFLICT(id) DO UPDATE SET lost=greatest(request_observation_producers.lost,excluded.lost)",
+                        "INSERT INTO request_observation_producers(id,lost) VALUES(%s,%s) ON CONFLICT(id) DO UPDATE SET lost=excluded.lost WHERE request_observation_producers.lost<excluded.lost",
                         (self.producer_id, lost),
                     )
                     await conn.execute(
@@ -214,8 +214,21 @@ async def rollup(db):
                 "UPDATE request_rollup_state SET aggregate_revision=%s WHERE singleton", (high,)
             )
         await conn.execute(
-            "DELETE FROM request_observations WHERE id IN (SELECT id FROM request_observations WHERE imported_source IS NULL AND id<=%s AND (at<clock_timestamp()-interval '7 days' OR id<=coalesce((SELECT id FROM request_observations WHERE imported_source IS NULL ORDER BY id DESC OFFSET 100000 LIMIT 1),0)) ORDER BY id LIMIT 2000)",
-            (high,),
+            """WITH excess AS (
+                 SELECT greatest(count(*) - 100000, 0) AS n
+                 FROM request_observations WHERE imported_source IS NULL
+               ), oldest AS (
+                 SELECT id FROM request_observations WHERE imported_source IS NULL AND id<=%s
+                 ORDER BY id LIMIT (SELECT least(n,2000) FROM excess)
+               ), expired AS (
+                 SELECT id FROM request_observations WHERE imported_source IS NULL AND id<=%s
+                   AND at<statement_timestamp()-interval '7 days' ORDER BY at,id LIMIT 2000
+               ), candidates AS (
+                 SELECT id FROM oldest UNION SELECT id FROM expired
+               )
+               DELETE FROM request_observations WHERE id IN
+                 (SELECT id FROM candidates ORDER BY id LIMIT 2000)""",
+            (high, high),
         )
         await conn.execute(
             "UPDATE request_rollup_state SET detail_floor=greatest(detail_floor,coalesce((SELECT min(id)-1 FROM request_observations WHERE imported_source IS NULL),revision)) WHERE singleton"
