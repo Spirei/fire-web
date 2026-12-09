@@ -141,7 +141,9 @@ async def test_refresh_waits_for_read_proof_and_keeps_the_same_grant(client,admi
     entered=asyncio.Event()
     original=native.active_grant
     async def gated(conn,grant_id,**lock_options):
-        if lock_options.get('lock'): entered.set()
+        if lock_options.get('rotating'):
+            assert lock_options.get('lock') and not lock_options.get('shared')
+            entered.set()
         return await original(conn,grant_id,**lock_options)
     monkeypatch.setattr(native,'active_grant',gated)
     task=None
