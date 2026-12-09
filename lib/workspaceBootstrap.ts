@@ -1,4 +1,6 @@
 import type { WorkspaceInitial, WebSession, MaterialListing } from './workspaceInitial';
+import { FIRST_DAILY_QUERY, type DailyDirectorySeed } from './workspaceInitial';
+import { initialRequestLogs } from './initialRequestLogs';
 import { FX_CURRENCIES, fxCurrencyMeta, visibleFxOrder } from './fxConvert';
 import { defaultFlagUrl } from './flagAssets';
 import { selectMigrationPreparation } from './databaseMigration';
@@ -7,7 +9,15 @@ import { materialListingKey } from "./materialCatalogCache";
 
 export async function workspaceBootstrap(tab:string,query:URLSearchParams,identity:WebSession,read:<T>(path:string)=>Promise<T>,preferences:Record<string,unknown>={}):Promise<WorkspaceInitial>{
  const initial:WorkspaceInitial={};
- if(tab==='global'&&query.get('section')==='convert'){
+ if(tab==='data-management'){
+  const resume=identity.user.role==='admin' && /^[a-f0-9-]{36}$/i.test(query.get('backupRequest')||'');
+  if(!resume){
+   const value=await read<DailyDirectorySeed['value']>('/api/personal-data-transfer'+FIRST_DAILY_QUERY);
+   initial.dailyDirectory={value,path:FIRST_DAILY_QUERY,ownerId:identity.user.id,at:Date.now()};
+  }
+ }else if(tab==='activities' && identity.user.role==='admin'){
+  initial.requestLogs=await initialRequestLogs(query,read);
+ }else if(tab==='global'&&query.get('section')==='convert'){
   const order=Array.isArray(preferences['fire:fx-order'])?(preferences['fire:fx-order'] as unknown[]).filter((v):v is string=>typeof v==='string'):[...FX_CURRENCIES];
   const hidden=Array.isArray(preferences['fire:fx-hidden'])?(preferences['fire:fx-hidden'] as unknown[]).filter((v):v is string=>typeof v==='string'):[];
   const codes=[...new Set(visibleFxOrder(order,hidden).map(code=>fxCurrencyMeta(code).iso).filter(code=>/^[A-Z]{2}$/.test(code)))];
@@ -57,7 +67,7 @@ export async function workspaceBootstrap(tab:string,query:URLSearchParams,identi
   const mode=tab==='system-overview'?'overview':tab==='background-tasks'?'tasks':'migration';
   const filter=['queued','running','succeeded','failed','cancelled','cancel_requested'].includes(query.get('status')||'')?query.get('status')!:'';
   initial.system={mode,filter,identity};
-  if(mode==='migration')initial.system.directory=await read('/api/fire/system/api-migration');
+  if(mode==='migration')initial.system.directory=await read('/api/fire/system/api-migration?view=index');
   else{
    const [overview,tasks]=await Promise.all([read<NonNullable<WorkspaceInitial['system']>['overview']>('/api/fire/system/overview'),read<NonNullable<WorkspaceInitial['system']>['tasks']>('/api/fire/tasks?limit='+(mode==='overview'?5:25)+(mode==='tasks'&&filter?'&status='+filter:''))]);
    Object.assign(initial.system,{overview,tasks});

@@ -5,10 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import dynamic from "next/dynamic";
 import AppSelect from "@/components/AppSelect";
 import { Capsule } from "@/components/Capsule";
-import LedgerReconcilePanel from "@/components/LedgerReconcilePanel";
 import InvestmentRecordQuery, { InvestmentLedgerSummary, investmentRecordTitle, isVisualLedger, type DailyRow, type LedgerRow } from "@/components/InvestmentRecordQuery";
-import InvestmentSnapshotHoldings from "@/components/InvestmentSnapshotHoldings";
-import SnapshotPositionProfit from "@/components/SnapshotPositionProfit";
 import { copyText } from "@/lib/clipboard";
 import { MARKET_BADGE_ITEMS } from "@/lib/marketBadge";
 import { useWorkspaceActive } from "@/lib/workspacePanel";
@@ -17,6 +14,9 @@ import { useInvestmentDirectoryPages } from "@/lib/useInvestmentDirectoryPages";
 import styles from "./InvestmentDataManager.module.css";
 
 const ROOT = "/api/personal-data-transfer";
+const LedgerReconcilePanel = dynamic(() => import("@/components/LedgerReconcilePanel"));
+const InvestmentSnapshotHoldings = dynamic(() => import("@/components/InvestmentSnapshotHoldings"));
+const SnapshotPositionProfit = dynamic(() => import("@/components/SnapshotPositionProfit"));
 const ArchivedOrderQuery = dynamic(() => import("@/components/ArchivedOrderQuery"));
 const FOLDERS = [
   { key: "daily", title: "每日盈亏", icon: IconChartLine },
@@ -434,7 +434,7 @@ export function InvestmentArchiveAction({ icon, title, description, children }: 
   </div>;
 }
 
-export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveActions, resumeBackup }: { ownerId: string; sessionCsrf: string; archiveActions?: ReactNode; resumeBackup?: boolean }) {
+export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveActions, resumeBackup, initialDirectory }: { ownerId: string; sessionCsrf: string; archiveActions?: ReactNode; resumeBackup?: boolean; initialDirectory?: import("@/lib/workspaceInitial").DailyDirectorySeed }) {
   const workspaceActive = useWorkspaceActive();
   const foreground = useWorkspaceForeground();
   const [folder, setFolder] = useState<Folder>(resumeBackup ? "archive" : "daily");
@@ -483,7 +483,8 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
     return response.json();
   }, [ownerId, sessionCsrf]);
   const listForeground = foreground && !selection;
-  const { page, accessBlocked: listBlocked, error: listError, recheck, preload } = useInvestmentDirectoryPages({
+  const { page, accessBlocked: listBlocked, error: listError, recheck, preload } = useInvestmentDirectoryPages<DirectoryPage>({
+    initial: initialDirectory?.ownerId === ownerId ? initialDirectory : undefined,
     path, foreground: listForeground, read: readDirectory, resetPage,
   });
   const { page: markets, accessBlocked: marketsBlocked, error: marketsError, recheck: recheckMarkets } = useInvestmentDirectoryPages({

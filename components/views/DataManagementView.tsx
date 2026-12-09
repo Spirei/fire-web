@@ -1,11 +1,11 @@
 "use client";
 
-import { IconBriefcase, IconDatabaseExport, IconDatabaseImport, IconShieldCheck } from "@tabler/icons-react";
+import { IconDatabaseExport, IconDatabaseImport, IconShieldCheck } from "@tabler/icons-react";
 import { useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { Capsule } from "@/components/Capsule";
 import InvestmentDataManager, { InvestmentArchiveAction } from "@/components/InvestmentDataManager";
-import MigrationReadinessCard from "@/components/MigrationReadinessCard";
-import PlatformBackups from "@/components/PlatformBackups";
+import dynamic from "next/dynamic";
+import { RecordsArchiveAction } from "@/components/RecordsArchiveAction";
 import { platformRequest } from "@/lib/platformRequest";
 import { clientRequestId } from "@/lib/randomId";
 import { usePersistedState } from "@/lib/usePersistedState";
@@ -19,12 +19,14 @@ type WidthDrag = { pointerId: number; startX: number; startWidth: number; multip
 type Counts = { records?: number; tradeOrders?: number; watchGroups?: number };
 type ImportPlan = { requestId: string; previewId: string; state: string; confirmSupported: boolean; counts?: Counts; blocked?: unknown[] };
 
-export default function DataManagementView({ ownerId, sessionCsrf, admin, recordsCount, onExport }: {
+const MigrationReadinessCard = dynamic(() => import("@/components/MigrationReadinessCard"));
+const PlatformBackups = dynamic(() => import("@/components/PlatformBackups"));
+
+export default function DataManagementView({ ownerId, sessionCsrf, admin, initialDirectory }: {
   ownerId: string;
   sessionCsrf: string;
   admin: boolean;
-  recordsCount: number | null;
-  onExport: () => void;
+  initialDirectory?: import("@/lib/workspaceInitial").DailyDirectorySeed;
 }) {
   const [backupBusy, setBackupBusy] = useState<"export" | "import" | null>(null);
   const [pending, setPending] = useState<{ name: string; plan: ImportPlan }>();
@@ -161,7 +163,7 @@ export default function DataManagementView({ ownerId, sessionCsrf, admin, record
     <section ref={available} className="data-management-page mx-auto w-full min-w-0 max-w-[1100px]" aria-labelledby="data-management-title">
       <div ref={frame} className="data-management-frame" style={widthStyle} data-resizing={draftWidth !== null || undefined}>
       <h1 id="data-management-title" className="mb-5 text-2xl font-semibold text-ink">数据管理</h1>
-      <InvestmentDataManager key={ownerId} ownerId={ownerId} sessionCsrf={sessionCsrf} resumeBackup={resumeBackup} archiveActions={
+      <InvestmentDataManager key={ownerId} ownerId={ownerId} sessionCsrf={sessionCsrf} resumeBackup={resumeBackup} initialDirectory={initialDirectory} archiveActions={
           <>
             <InvestmentArchiveAction icon={<IconDatabaseExport size={18} />} title="旧版网站档案">
               <Capsule variant="secondary" size="sm" type="button" disabled={backupBusy !== null} onClick={exportSiteBackup}>{backupBusy === "export" ? "导出中…" : "导出 JSON"}</Capsule>
@@ -183,9 +185,7 @@ export default function DataManagementView({ ownerId, sessionCsrf, admin, record
                 {pending.plan.confirmSupported && <Capsule size="sm" busy={backupBusy === "import"} onClick={() => void confirmSiteBackup()}>确认导入</Capsule>}
               </div>
             </section>}
-            <InvestmentArchiveAction icon={<IconBriefcase size={18} />} title="持仓与自选" description={recordsCount === null ? undefined : `共 ${recordsCount} 条记录。`}>
-              <Capsule variant="secondary" size="sm" type="button" disabled={recordsCount === null} onClick={onExport}>导出</Capsule>
-            </InvestmentArchiveAction>
+            <RecordsArchiveAction ownerId={ownerId} />
             {admin && <PlatformBackups ownerId={ownerId} inline renderTrigger={(toggle, open) => (
               <InvestmentArchiveAction icon={<IconShieldCheck size={18} />} title="联合备份" description="完整数据库、登记原件和加密密钥。">
                 <Capsule variant="secondary" size="sm" aria-expanded={open} onClick={toggle}>{open ? "收起" : "管理备份"}</Capsule>

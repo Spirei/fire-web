@@ -119,6 +119,7 @@ export default function RecordsApp({
   initialTab,
   initialNow,
   initialVersion,
+  initialChangeCount,
   initialSymbol,
   initialCelebAvatars,
   initialCelebs,
@@ -144,6 +145,7 @@ export default function RecordsApp({
   initialWorkspace?: import("@/lib/workspaceInitial").WorkspaceInitial;
   initialNow: number;
   initialVersion: string;
+  initialChangeCount: number;
   initialSymbol?: string;
   initialCelebAvatars?: Record<string, string>;
   initialCelebs?: import("@/lib/celebsData").CelebsResult | null;
@@ -683,7 +685,7 @@ export default function RecordsApp({
       setValuationReady(next.filter(record => Number(record.qty) > 0 && record.code.trim()).every(record => Number.isFinite(Number(retained[record.id]?.price))));
     }, Date.now, () => router.refresh(), () => setRecordsError("投资记录读取失败"), initialRecordsReady ? initialNow : -Infinity);
     recordsSyncRef.current = sync;
-    const activate = () => sync.setActive(!document.hidden && (activeTabRef.current === "data-management" || RECORDS_WORKSPACES.has(activeTabRef.current) || activeTabRef.current === "settings" && new URLSearchParams(window.location.search).get("sub") === "profile" && new URLSearchParams(window.location.search).get("anchor") === "danger"));
+    const activate = () => sync.setActive(!document.hidden && (RECORDS_WORKSPACES.has(activeTabRef.current) || activeTabRef.current === "settings" && new URLSearchParams(window.location.search).get("sub") === "profile" && new URLSearchParams(window.location.search).get("anchor") === "danger"));
     const resume = () => { activate(); sync.resume(); };
     const changed = () => sync.changed();
     activate();
@@ -743,7 +745,7 @@ export default function RecordsApp({
   }, [watchesAccountChanges, initialNow, sessionCsrf, user.id]);
 
   useEffect(() => {
-    recordsSyncRef.current?.setActive(!document.hidden && (activeTab === "data-management" || RECORDS_WORKSPACES.has(activeTab) || activeTab === "settings" && settingsSub === "profile" && searchParams.get("anchor") === "danger"));
+    recordsSyncRef.current?.setActive(!document.hidden && (RECORDS_WORKSPACES.has(activeTab) || activeTab === "settings" && settingsSub === "profile" && searchParams.get("anchor") === "danger"));
   }, [activeTab, settingsSub, searchParams]);
 
   useEffect(() => {
@@ -934,18 +936,6 @@ export default function RecordsApp({
     return false;
   }
 
-  function exportJson() {
-    const blob = new Blob([JSON.stringify(records, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    const d = new Date();
-    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
-    a.href = url;
-    a.download = `alcor-backup-${stamp}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
   const sidebarTabs = useMemo(
     () =>
       navTabs
@@ -1020,9 +1010,9 @@ export default function RecordsApp({
     initialSettings, initialAssetLibrary, initialCardLibrary, initialFeed, initialWorkspace
   ]);
   // A quote refresh must not rebuild settings, calendars or other non-price views.
-  // The clear-data action in settings and the holding export use the current records.
+  // The clear-data action in settings uses the current records.
   const settingsPanelDataStamp = useMemo(() => ({}), [records, recordsReady, user, settingsSub, settingsSubReady, initialSettings, initialPasskeys, initialVersion]);
-  const dataManagementPanelDataStamp = useMemo(() => ({}), [records, recordsReady, user]);
+  const dataManagementPanelDataStamp = useMemo(() => ({}), [initialWorkspace.dailyDirectory, sessionCsrf, user]);
   const globalPanelDataStamp = useMemo(() => ({}), [initialNow, initialWorkspace.global, initialUser.role]);
   const feedPanelDataStamp = useMemo(() => ({}), [initialNow, initialFeed]);
   const celebsPanelDataStamp = useMemo(() => ({}), [user, initialCelebAvatars, initialCelebs]);
@@ -1044,7 +1034,7 @@ export default function RecordsApp({
         </div>
       )}
       <div className={settingsSubReady ? "h-full" : "hidden h-full"} aria-hidden={!settingsSubReady}>
-        {settingsSub === "palette" ? <PlatformAppearance /> : settingsSub === "profile-home" ? <PersonalHome user={user} initial={initialWorkspace.personal} onEdit={() => navigateTo("settings", "profile")} /> : <SettingsView
+        {settingsSub === "palette" ? <PlatformAppearance /> : settingsSub === "profile-home" ? <PersonalHome user={user} initial={initialWorkspace.personal} onEdit={() => navigateTo("settings", "profile")} /> : <SettingsView version={initialVersion} changeCount={initialChangeCount}
           user={{
             id: user.id,
             username: user?.username ?? "",
@@ -1190,8 +1180,8 @@ export default function RecordsApp({
               initialQuotes={quotes}
             /></MobileBackGesture>
           )}
-          {activeTab === "activities" && (user.role === "admin" ? <div className="w-full max-w-[1040px]"><ApiRequests key={user.id} /></div> : <NoPermission />)}
-          {activeTab === "data-management" && <DataManagementView key={user.id} ownerId={user.id} sessionCsrf={sessionCsrf} admin={user.role === "admin"} recordsCount={recordsReady ? records.length : null} onExport={exportJson} />}
+          {activeTab === "activities" && (user.role === "admin" ? <div className="w-full max-w-[1040px]"><ApiRequests key={user.id} initial={initialWorkspace.requestLogs} /></div> : <NoPermission />)}
+          {activeTab === "data-management" && <DataManagementView key={user.id} ownerId={user.id} sessionCsrf={sessionCsrf} admin={user.role === "admin"} initialDirectory={initialWorkspace.dailyDirectory} />}
           {activeTab === "global" && <GlobalPreviewView initialFx={initialWorkspace.global?.fx} initialNow={initialNow} />}
           {activeTab === "trading" && <FeedView initial={initialFeed} initialNow={initialNow} />}
           {activeTab === "earnings" && <EarningsCalendarView records={records} canManage={initialUser.role === "admin"} initialNow={initialNow} />}

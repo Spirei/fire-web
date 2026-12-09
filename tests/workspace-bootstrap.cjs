@@ -17,6 +17,32 @@ const identity={user:{id:'owner-one',role:'admin'},csrf:'synthetic',instance_id:
  assert.equal(new URLSearchParams(calls[0].split('?')[1]).get('review'),'1');
  calls.length=0;await bootstrap('library',new URLSearchParams(),{...identity,user:{id:'reader',role:'user'}},read);assert.equal(calls.length,0,'Non-admin never gets material administration bootstrap');
  calls.length=0;await bootstrap('settings',new URLSearchParams('sub=palette'),identity,read);assert.equal(calls.length,0,'Appearance must not wait for records, funds or unrelated pages');
+ calls.length=0;
+ const daily=await bootstrap('data-management',new URLSearchParams(),identity,read);
+ assert.deepEqual(calls,['/api/personal-data-transfer/daily-results?kind=real']);
+ assert.equal(daily.dailyDirectory.ownerId,identity.user.id);
+ assert.equal(daily.dailyDirectory.path,'/daily-results?kind=real');
+ calls.length=0;
+ await bootstrap('data-management',new URLSearchParams('backupRequest=01234567-89ab-cdef-0123-456789abcdef'),identity,read);
+ assert.equal(calls.length,0,'Resuming backup skips the daily query');
+ const ios = new URLSearchParams({rSource:'ios',rEntry:'v2',rQ:'auth/config',rSort:'duration'});
+ const initial = await bootstrap('activities',ios,identity,async path=>{
+   const url=new URL('http://test'+path);
+   assert.equal(url.pathname,'/api/request-logs');
+   assert.equal(url.searchParams.get('heatmap'),'0');
+   for(const [name,value] of ios) assert.equal(url.searchParams.get(name),value);
+   return {code:0,data:{logs:[{path:'/api/v2/auth/config'}]}};
+ });
+ assert.equal(initial.requestLogs.snapshot.logs[0].path,'/api/v2/auth/config');
+ const oldLink = await bootstrap('activities',new URLSearchParams({rQ:'/api/app/'}),identity,async path=>{
+   const params = new URL('http://test'+path).searchParams;
+   assert.equal(params.get('rEntry'),'app');assert.equal(params.has('rQ'),false);
+   return {code:0,data:{logs:[]}};
+ });
+ assert(oldLink.requestLogs);
+ calls.length=0;
+ const ordinary = await bootstrap('activities',ios,{...identity,user:{id:'reader',role:'user'}},read);
+ assert.equal(calls.length,0);assert.equal(ordinary.requestLogs,undefined);
  const pending=[],gate=path=>new Promise(resolve=>pending.push({path,resolve}));
  const system=bootstrap('system-overview',new URLSearchParams(),identity,gate);
  assert.equal(pending.length,2,'Overview and tasks start in parallel');assert(!pending.some(p=>p.path.includes('session')),'Already-authenticated server session is reused within this request');

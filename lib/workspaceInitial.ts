@@ -11,7 +11,14 @@ export type SystemService = {id:string;label:string;state:string;detail:string;o
 export type SystemOverview = {services:SystemService[];task_counts:Record<string,number>};
 export type SystemTask = {id:string;request_id:string;kind:string;status:string;created_at:string;attempts:number;result:unknown;error_code:string|null};
 export type WebSession = {user:User;csrf:string;instance_id:string};
+export const FIRST_DAILY_QUERY = "/daily-results?kind=real";
+export type DailyDirectorySeed = {
+ ownerId:string;path:string;at:number;
+ value:{items:import("@/components/InvestmentRecordQuery").DailyRow[];next:string|null};
+};
 export type WorkspaceInitial = {
+ dailyDirectory?:DailyDirectorySeed;
+ requestLogs?:import("./apiRequestTypes").InitialRequestLogs;
  global?:{fx:import('./fxRatesClient').FxRatesInitial;flagIcons:Record<string,string>};
  backupRecovery?:import('@/components/views/BackupRecoveryView').BackupRecoveryInitial;
  watchGroups?:import("./watchGroupsStore").WatchGroupDto[];

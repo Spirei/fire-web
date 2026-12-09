@@ -1,4 +1,4 @@
-import * as directory from "../platform/backend/alcor_api/data/discovery-related-etfs.json";
+const directory: typeof import("../platform/backend/alcor_api/data/discovery-related-etfs.json") = require("../platform/backend/alcor_api/data/discovery-related-etfs.json");
 
 /**
  * 个股详情页的相关 ETF 目录。

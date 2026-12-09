@@ -67,6 +67,18 @@ async def test_fire_progress_uses_method_catalog_and_real_routes(client, admin):
     assert response.status_code == 200, response.text
     data = response.json()
     assert data["summary"]["total"] == len(data["items"])
+    index = await client.get("/api/fire/system/api-migration?view=index")
+    summary = index.json()
+    assert index.headers["etag"] == summary["etag"] != response.headers["etag"]
+    assert "schemas" not in summary and summary["summary"] == data["summary"]
+    assert len(summary["items"]) == len(data["items"])
+    assert all(item["detailsOnDemand"] and "responses" not in item for item in summary["items"])
+    operation = data["items"][0]
+    detail = await client.get("/api/fire/system/api-migration", params={
+        "view": "operation", "path": operation["path"], "method": operation["method"],
+    })
+    assert detail.json() == {"operation": operation, "schemas": data["schemas"]}
+
     assert any(
         item["path"] == "/api/records" and item["method"] == "GET" and item["backend_available"]
         for item in data["items"]

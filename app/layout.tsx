@@ -113,7 +113,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <PwaRegister />
             {/* 全站拖拽上传：文件拖进页面就近落到最近的上传入口 */}
             <FileDropAnywhere />
-            <SiteBg />
+            <SiteBg initialBackground={settings.homepageBg} />
             <LoginModal />
             <AppDialogHost />
             {children}

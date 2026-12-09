@@ -32,7 +32,6 @@ export default function SiteLogo({
         })
         .catch(() => {});
     }
-    apply();
     window.addEventListener("fire:settings-updated", apply);
     return () => window.removeEventListener("fire:settings-updated", apply);
   }, []);

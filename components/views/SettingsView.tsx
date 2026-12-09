@@ -50,7 +50,6 @@ import { SettingsSection, SettingsSectionSelection, SubNavIcon } from "@/compone
 import { LOGO_FONT_LABELS, logoFontClass } from "@/lib/logoFont";
 import MarketIcon from "@/components/MarketIcon";
 import DeleteIcon from "@/components/DeleteIcon";
-import { CURRENT_VERSION } from "@/lib/versions";
 import { useAssetIcons } from "@/lib/useAssetIcons";
 import { NAV_ICONS } from "@/lib/navIcons";
 import SafeAssetImage from "@/components/SafeAssetImage";
@@ -78,6 +77,8 @@ const DEFAULT_TICKER: TickerConfig = {
 };
 
 interface Props {
+  version: string;
+  changeCount: number;
   user: { id: string; username: string; nickname?: string; uid?: string; email?: string; emailVerified?: boolean; avatar?: string; role?: string };
   recordsCount: number | null;
   onClearAll: (password: string) => Promise<boolean>;
@@ -689,7 +690,7 @@ const SOURCE_ICON_PATHS: Record<string, React.ReactNode> = {
 // 连续点击则目标不断前移，弹簧持续追赶，产生连续顺滑的转动。
 // 临界阻尼（无过冲、无回弹）+ 弹簧自身正是“起步缓、中间快、收尾柔”的缘故，
 // 比直接给速度/摩擦更流畅，不会有速度突跳或生硬停下的卡顿感。
-export default function SettingsView({ user, recordsCount, onClearAll, initialSub, initialSettings, initialPasskeys, initialSettingsVersion }: Props) {
+export default function SettingsView({ version, changeCount, user, recordsCount, onClearAll, initialSub, initialSettings, initialPasskeys, initialSettingsVersion }: Props) {
   const foreground = useWorkspaceForeground();
   const avatarCrop = useImageCrop();
   const futuSave = useMemo(() => new SiteSettingsCommand(user.id), [user.id]);
@@ -3482,7 +3483,7 @@ export default function SettingsView({ user, recordsCount, onClearAll, initialSu
               <div id="about" className="flex flex-col gap-6">
                 <SettingsSection icon="info" title="关于" desc="版本、技术栈与外部数据源">
                   <button type="button" onClick={() => setVersionOpen(true)} className="sw-row settings-navigation-row" aria-label="查看版本记录">
-                    <span className="sw-row-label"><b>当前版本</b><span>Alcor {CURRENT_VERSION.version} · {CURRENT_VERSION.changes.length} 项更新</span></span>
+                    <span className="sw-row-label"><b>当前版本</b><span>Alcor {version} · {changeCount} 项更新</span></span>
                     <svg className="settings-navigation-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
                   </button>
                   <div className="sw-row">

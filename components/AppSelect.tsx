@@ -89,6 +89,15 @@ export default function AppSelect({ value, options, onChange, className = "", me
     const dismiss = () => close(false);
     const outside = (event: Event) => {
       if (event.target instanceof Node && (menuRef.current?.contains(event.target) || buttonRef.current?.contains(event.target))) return;
+      const strip = event.target;
+      const trigger = buttonRef.current;
+      if (event.type === "scroll" && strip instanceof HTMLElement && strip.hasAttribute("data-select-scroll") && trigger && strip.contains(trigger)) {
+        const button = trigger.getBoundingClientRect(), bounds = strip.getBoundingClientRect();
+        if (button.right > bounds.left && button.left < bounds.right) {
+          place();
+          return;
+        }
+      }
       dismiss();
     };
     // Capture before the parent dialog's Escape handler: dismiss exactly one layer.

@@ -6,13 +6,14 @@ const UPDATE_EVENTS = ["fire:records-updated", "fire:orders-updated", "fire:fund
 
 type Cached<Page> = { value: Page; at: number };
 
-export function useInvestmentDirectoryPages<Page>({ path, foreground, read, resetPage }: {
+export function useInvestmentDirectoryPages<Page>({ path, foreground, read, resetPage, initial }: {
+  initial?: Cached<Page> & {path:string};
   path: string | null;
   foreground: boolean;
   read: (path: string, signal: AbortSignal) => Promise<Page>;
   resetPage: () => void;
 }) {
-  const cache = useRef(new Map<string, Cached<Page>>());
+  const cache = useRef(new Map<string, Cached<Page>>(initial ? [[initial.path, initial]] : []));
   const requests = useRef(new Map<string, { controller: AbortController; response: Promise<void> }>());
   const [, setUpdated] = useState(0);
   const [attempt, setAttempt] = useState(0);

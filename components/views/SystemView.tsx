@@ -222,7 +222,7 @@ export default function SystemView({
           return { items, next_cursor: next };
         };
         const data = await (mode === "migration"
-          ? json<Migration>("/api/fire/system/api-migration", {
+          ? json<Migration>("/api/fire/system/api-migration?view=index", {
               signal,
               headers: { "x-csrf-token": identity.csrf },
             }, 30000, directorySnapshot.current?.etag ? { etag: directorySnapshot.current.etag, value: directorySnapshot.current } : undefined)

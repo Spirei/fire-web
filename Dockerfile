@@ -49,6 +49,7 @@ COPY platform/pyproject.toml platform/uv.lock platform/
 COPY platform/backend platform/backend
 COPY platform/migrations platform/migrations
 COPY platform/contracts platform/contracts
+RUN PYTHONPATH=/app/platform/backend /platform/.venv/bin/python -m alcor_api.cli export-openapi --output /app/platform/contracts/image.openapi.json
 RUN groupadd -g 1000 fire && useradd -u 1000 -g fire -m fire && chmod 700 /home/fire && mkdir -p /app/run /app/public/uploads /app/.next/cache && chown -R fire:fire /app/run /app/public/uploads /app/.next/cache
 ENV NODE_ENV=production PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FIRE_PYTHON=/platform/.venv/bin/python TMPDIR=/app/run FIRE_BUILD_SHA=${FIRE_BUILD_SHA}
 USER 1000:1000

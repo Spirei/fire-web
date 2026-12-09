@@ -225,6 +225,13 @@ async def test_ios_entry_paths_in_logs_rankings_and_filters(client, admin, app, 
         assert compact.json()["data"]["summary"] == data["summary"]
 
 
+    for entry, count in (("app", 2), ("v2", 1)):
+        filtered = await client.get("/api/request-logs", params={"rSource": "ios", "rEntry": entry, "rQ": "auth/config"})
+        data = filtered.json()["data"]
+        assert data["summary"]["total"] == count
+        assert {row["path"] for row in data["logs"]} == {f"/api/{entry}/auth/config"}
+        assert [row["count"] for row in data["endpoints"]] == [count]
+
 
 async def test_admin_snapshot_recovers_from_concurrent_session_update(client, admin, app, db, monkeypatch):
     from alcor_api import request_observability_api as api

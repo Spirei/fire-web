@@ -2,7 +2,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import AppSelect from "@/components/AppSelect";
 import { IconChevronRight } from "@tabler/icons-react";
-export type ApiOperation = {method:string;path:string;status:"connected"|"pending"|"presentation";category?:string;subcategory?:string;categoryOrder?:number;categoryNumber?:number;subcategoryOrder?:number;categoryFeatureIds?:string[];featureIds?:string[];summary?:string;description?:string;parameters?:unknown[];requestBody?:unknown;responses?:Record<string,unknown>};
+export type ApiOperation = {detailsOnDemand?:boolean;method:string;path:string;status:"connected"|"pending"|"presentation";category?:string;subcategory?:string;categoryOrder?:number;categoryNumber?:number;subcategoryOrder?:number;categoryFeatureIds?:string[];featureIds?:string[];summary?:string;description?:string;parameters?:unknown[];requestBody?:unknown;responses?:Record<string,unknown>};
 type Schemas = Record<string, unknown>;
 export const apiStatusLabel=(status:ApiOperation["status"])=>({connected:"已匹配后端",pending:"未匹配后端",presentation:"网页端接口"})[status];
 export function apiDisplayNumber(value:string|number|undefined) {
@@ -24,10 +24,29 @@ export function expandSchema(value:unknown,schemas:Schemas,seen:string[]=[],dept
  }
  return value;
 }
-function Operation({item,schemas}:{item:ApiOperation;schemas:Schemas}){
+function Operation({item:summary,schemas:initialSchemas}:{item:ApiOperation;schemas:Schemas}){
  const [open,setOpen]=useState(false);
+ const [detail,setDetail]=useState<{operation:ApiOperation;schemas:Schemas}>();
+ const [failed,setFailed]=useState(false);
+ const [attempt,setAttempt]=useState(0);
+ const {method,path,detailsOnDemand}=summary;
+ useEffect(()=>{
+   if(!open || !detailsOnDemand || detail)return;
+   const request=new AbortController();
+   const query=new URLSearchParams({view:"operation",method,path});
+   setFailed(false);
+   fetch("/api/fire/system/api-migration?"+query,{signal:request.signal,cache:"no-store"})
+     .then(async response=>{
+       if(!response.ok)throw new Error();
+       const data=await response.json();
+       if(data.operation?.method!==method || data.operation?.path!==path)throw new Error();
+       if(!request.signal.aborted)setDetail(data);
+     }).catch(()=>{if(!request.signal.aborted)setFailed(true);});
+   return ()=>request.abort();
+ },[open,detailsOnDemand,detail,method,path,attempt]);
+ const item=detail?.operation??summary, schemas=detail?.schemas??initialSchemas;
  const sections:[string,unknown][]=[['请求参数',item.parameters?.length?item.parameters:null],['请求正文',item.requestBody],['响应结构',Object.keys(item.responses||{}).length?item.responses:null]];
- return <details className="api-operation" open={open} onToggle={e=>setOpen(e.currentTarget.open)}><summary><code className="api-method" data-method={item.method}>{item.method}</code><code className="api-path">{item.path}</code><span className="api-summary">{item.summary||''}</span><IconChevronRight className="api-chevron" size={16} aria-hidden="true"/></summary>{open&&<div className="api-operation-detail">{item.description&&<p>{item.description}</p>}<dl><dt>入口匹配</dt><dd title="仅核对请求方法和路径，不代表调用成功">{apiStatusLabel(item.status)}</dd>{!!item.featureIds?.length&&<><dt>原 Alcor API 编号</dt><dd>{item.featureIds.join(" · ")}</dd></>}</dl>{sections.map(([label,value])=>value?<details key={label}><summary>{label}</summary><pre>{JSON.stringify(expandSchema(value,schemas),null,2)}</pre></details>:null)}</div>}</details>;
+ return <details className="api-operation" open={open} onToggle={e=>setOpen(e.currentTarget.open)}><summary><code className="api-method" data-method={item.method}>{item.method}</code><code className="api-path">{item.path}</code><span className="api-summary">{item.summary||''}</span><IconChevronRight className="api-chevron" size={16} aria-hidden="true"/></summary>{open&&<div className="api-operation-detail">{detailsOnDemand&&!detail&&(failed?<button type="button" onClick={()=>setAttempt(value=>value+1)}>重新读取接口详情</button>:<p role="status">正在读取接口详情…</p>)}{item.description&&<p>{item.description}</p>}<dl><dt>入口匹配</dt><dd title="仅核对请求方法和路径，不代表调用成功">{apiStatusLabel(item.status)}</dd>{!!item.featureIds?.length&&<><dt>原 Alcor API 编号</dt><dd>{item.featureIds.join(" · ")}</dd></>}</dl>{sections.map(([label,value])=>value?<details key={label}><summary>{label}</summary><pre>{JSON.stringify(expandSchema(value,schemas),null,2)}</pre></details>:null)}</div>}</details>;
 }
 function Subcategory({name,items,expanded,schemas}:{name:string;items:ApiOperation[];expanded:boolean;schemas:Schemas}) {
  const [open,setOpen]=useState(expanded);

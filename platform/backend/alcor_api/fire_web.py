@@ -224,11 +224,32 @@ async def api_migration(request: Request, who: Admin):
     try:
         with measure('catalogue'):
             result = await read_catalogue(request.app)
+        variant = request.query_params.get("view")
+        if variant == "operation":
+            method, path = request.query_params.get("method"), request.query_params.get("path")
+            item = next((item for item in result["items"] if (item["method"], item["path"]) == (method, path)), None)
+            if item is None:
+                raise HTTPException(404, "未找到该接口")
+            return JSONResponse({"operation": item, "schemas": result["schemas"]}, headers={"cache-control": "private, no-store"})
         etag = result["etag"]
+        if variant == "index":
+            etag = etag[:-1] + '-index"'
         candidates = request.headers.get("if-none-match", "").split(",")
         if any(value.strip().removeprefix("W/") == etag.removeprefix("W/") or value.strip() == "*" for value in candidates):
             return Response(status_code=304, headers={"etag": etag, "cache-control": "private, no-store"})
         with measure('json_encode'):
+            if variant == "index":
+                cached = getattr(request.app.state, "api_index_response", None)
+                if cached is None or cached[0] != etag:
+                    fields = ("method", "path", "status", "category", "subcategory", "categoryOrder",
+                              "categoryNumber", "subcategoryOrder", "summary", "description")
+                    payload = {key: result[key] for key in ("summary", "retirements")}
+                    payload["items"] = [{key: item[key] for key in fields if key in item} | {"detailsOnDemand": True}
+                                        for item in result["items"]]
+                    payload["etag"] = etag
+                    cached = (etag, JSONResponse(payload).body)
+                    request.app.state.api_index_response = cached
+                return Response(cached[1], media_type="application/json", headers={"etag": etag, "cache-control": "private, no-store"})
             return JSONResponse(result, headers={"etag": etag, "cache-control": "private, no-store"})
     except (OSError, ValueError):
         raise HTTPException(503, "Fire API 清单尚未生成") from None

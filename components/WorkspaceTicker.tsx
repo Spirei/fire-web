@@ -8,9 +8,9 @@ import type { TickerConfig } from "@/lib/types";
 const IndexTicker = dynamic(() => import("@/components/IndexTicker"));
 
 /** 手机及设置页隐藏顶栏时，不加载指数模块，也不启动轮询。 */
-export default function WorkspaceTicker({configuration,ownerId,logsPath}:{configuration?:TickerConfig;ownerId?:string;logsPath:string}) {
+export default function WorkspaceTicker({configuration,ownerId,hiddenPaths}:{configuration?:TickerConfig;ownerId?:string;hiddenPaths:string[]}) {
   const path = usePathname();
-  const showTicker = path !== "/library" && path !== logsPath;
+  const showTicker = !hiddenPaths.includes(path);
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {

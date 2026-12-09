@@ -180,3 +180,15 @@ async def test_logical_identity_survives_a_new_preferred_filename_variant(tmp_pa
     assert after['id']==before['id']
     assert len(after['fileVariants'])==2
     assert (tmp_path/'asset/stock/US/示例DEMO.svg').read_bytes()==SVG
+
+
+def test_wire_snapshot_revision_retains_existing_canonical_digest():
+    from alcor_api.broker_metadata import fingerprint
+    from alcor_api.legacy_asset_snapshot import snapshot_fingerprint
+
+    cases = [
+        {"positions": [{"code": "恒生", "quantity": None, "values": [0, False, "0.00"]}]},
+        {"broker": {"_sa_private": "old projection", "name": "账户"}},
+    ]
+    for value in cases:
+        assert snapshot_fingerprint(value) == fingerprint(value)

@@ -19,6 +19,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from starlette.requests import ClientDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -320,6 +321,11 @@ def create_app(settings: Settings | None = None):
             },
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.exception_handler(ClientDisconnect)
+    async def client_disconnected(request, exc):
+        # The client closed the connection while the request body was streaming.
+        return Response(status_code=499, headers={"Cache-Control": "no-store"})
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request, exc):

@@ -57,6 +57,7 @@ def filters(params, now):
         day = ""
     year = positive("rYear", today.year, today.year)
     return {
+        "entry": pick("rEntry", {"all", "app", "v2"}, "all"),
         "period": pick("rPeriod", {"today", "7d", "30d"}, "today"),
         "status": pick("rStatus", {"all", "success", "4xx", "5xx", "cancelled"}, "all"),
         "source": pick("rSource", {"all", "web", "ios", "app", "other"}, "all"),
@@ -87,6 +88,9 @@ async def snapshot(conn, params, now=None, *, include_timing=False, include_impo
         if f[column] != "all":
             parts.append(column + "=%s")
             args.append(f[column])
+    if f["entry"] != "all":
+        parts.append("starts_with(path,%s)")
+        args.append("/api/" + f["entry"] + "/")
     if f["q"]:
         parts.append("strpos(lower(path),lower(%s))>0")
         args.append(f["q"])

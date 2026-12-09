@@ -34,6 +34,10 @@ async def test_web_list_exact_shape_owner_header_and_missing_zero(client, db):
     assert response.status_code == 200
     assert response.headers["x-alcor-account-id"] == owner
     assert response.headers["x-alcor-records-revision"] == str(created["collectionRevision"])
+    count = await client.get("/api/records?countOnly=1")
+    assert count.json() == {"count": len(response.json())}
+    assert count.headers["x-alcor-account-id"] == owner
+    assert count.headers["x-alcor-records-revision"] == response.headers["x-alcor-records-revision"]
     value = response.json()[0]
     assert set(value) == {"id", "name", "code", "market", "accountMarket", "price", "cost", "qty", "group", "watchGroupId", "watchGroupSort", "note", "updatedAt", "revision"}
     assert value["price"] == 0 and value["cost"] == -2.5 and value["qty"] == ""

@@ -9,26 +9,16 @@ import ThemeToggle from "@/components/ThemeToggle";
 import AppSelect from "@/components/AppSelect";
 import ApiPathText from "@/components/ApiPathText";
 import { usePersistedState } from "@/lib/usePersistedState";
-import { parseRequestFilters, type RequestFilters, type RequestSnapshot } from "@/lib/apiRequestTypes";
+import { FILTER_KEYS, filterParams, parseRequestFilters, type InitialRequestLogs, type RequestFilters, type RequestSnapshot } from "@/lib/apiRequestTypes";
 import { useWorkspaceForeground } from "@/lib/useWorkspaceForeground";
 
 const SOURCE_NAMES = { web: "网页", ios: "iOS", app: "App", other: "其他" };
-const FILTER_KEYS: Record<keyof RequestFilters, string> = { period: "rPeriod", status: "rStatus", source: "rSource", method: "rMethod", q: "rQ", sort: "rSort", dir: "rDir", page: "rPage", anchor: "rAnchor", day: "rDay", year: "rYear" };
 const fmt = (value: number) => value.toLocaleString("zh-CN");
 const ms = (value: number) => value >= 1000 ? `${(value / 1000).toFixed(2)} s` : `${Math.round(value)} ms`;
 const time = (value: number) => new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(value);
 const logStamp = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const stamp = (value: number) => logStamp.format(value);
 
-function filterParams(filters: RequestFilters) {
-  const params = new URLSearchParams();
-  for (const key of Object.keys(FILTER_KEYS) as Array<keyof RequestFilters>) {
-    const value = filters[key];
-    if (key === "sort" && value === "time" || key === "dir" && value === "desc") continue;
-    if (value !== "" && value !== "all" && value !== 0) params.set(FILTER_KEYS[key], String(value));
-  }
-  return params;
-}
 // A pending sort can retain the same page. Other dimensions select different records.
 function sameLogPage(left: string, right: string) {
   if (left === right) return true;
@@ -76,7 +66,7 @@ function RequestHeatmap({ counts, today, filters, onChange }: { counts: Record<s
   </section>;
 }
 
-export default function ApiRequests({ standalone = false }: { standalone?: boolean }) {
+export default function ApiRequests({ standalone = false, initial }: { standalone?: boolean; initial?: InitialRequestLogs }) {
   const foreground = useWorkspaceForeground();
   const foregroundRef = useRef(foreground);
   foregroundRef.current = foreground;
@@ -90,7 +80,8 @@ export default function ApiRequests({ standalone = false }: { standalone?: boole
   const filterKey = requestParams.toString();
   const keyRef = useRef(filterKey);
   keyRef.current = filterKey;
-  const [result, setResult] = useState<{ key: string; snapshot: RequestSnapshot } | null>(null);
+  const firstRead = initial?.key === filterKey ? initial : undefined;
+  const [result, setResult] = useState<{ key: string; snapshot: RequestSnapshot } | null>(firstRead ?? null);
   const snapshot = foreground && result && sameLogPage(result.key, filterKey) ? result.snapshot : null;
   const visibleQuery = new URLSearchParams(result?.key);
   const sorting = Boolean(snapshot && (visibleQuery.get("rSort") !== requestParams.get("rSort") || visibleQuery.get("rDir") !== requestParams.get("rDir")));
@@ -104,13 +95,13 @@ export default function ApiRequests({ standalone = false }: { standalone?: boole
   const [error, setError] = useState("");
   const [blocked, setBlocked] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [checkedAt, setCheckedAt] = useState(0);
+  const [checkedAt, setCheckedAt] = useState(firstRead?.at ?? 0);
   const [live, setLive] = usePersistedState("fire:api-requests:live", true);
   const [connection, setConnection] = useState<"connecting" | "live" | "reconnecting" | "paused">("connecting");
   const flight = useRef<AbortController | null>(null);
   const flightKey = useRef("");
   const changedDuringRead = useRef(false);
-  const confirmed = useRef({ key: "", at: 0 });
+  const confirmed = useRef({ key: firstRead?.key ?? "", at: firstRead?.at ?? 0 });
   const queueRefresh = useRef<() => void>(() => {});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chartRef = useRef<HTMLDivElement | null>(null);
@@ -277,11 +268,10 @@ export default function ApiRequests({ standalone = false }: { standalone?: boole
     {error && <div role="alert" className="rq-error">{error}{snapshot && " · 显示上次读取结果"}</div>}
     {sorting && !error && <p role="status" className="rq-meta">正在更新排序</p>}
     {!blocked && <>
-      <div className="rq-entry-filters" role="group" aria-label="按客户端入口筛选">
-        {["", "/api/app/", "/api/v2/"].map(path => <button key={path} type="button" aria-pressed={filters.q === path}
-          onClick={() => change({ q: path })}>{path ? path.slice(0, -1) : "全部入口"}</button>)}
-      </div>
-      <div className="rq-filters">
+      <div className="rq-filters" data-select-scroll>
+        <AppSelect ariaLabel="请求入口" value={filters.entry} options={[
+          { value: "all", label: "全部入口" }, { value: "app", label: "/api/app" }, { value: "v2", label: "/api/v2" },
+        ]} onChange={entry => change({ entry: entry as RequestFilters["entry"] })} className={selectClass} />
         <AppSelect ariaLabel="请求时间范围" value={filters.period} options={[{ value: "today", label: "今天" }, { value: "7d", label: "近 7 天" }, { value: "30d", label: "近 30 天" }]} onChange={period => change({ period: period as RequestFilters["period"] })} className={selectClass} />
         <AppSelect ariaLabel="请求状态" value={filters.status} options={[{ value: "all", label: "全部状态" }, { value: "success", label: "成功" }, { value: "4xx", label: "客户端错误" }, { value: "5xx", label: "服务端错误" }, { value: "cancelled", label: "连接中断" }]} onChange={status => change({ status: status as RequestFilters["status"] })} className={selectClass} />
         <AppSelect ariaLabel="请求来源" value={filters.source} options={[{ value: "all", label: "全部来源" }, ...Object.entries(SOURCE_NAMES).map(([value, label]) => ({ value, label }))]} onChange={source => change({ source: source as RequestFilters["source"] })} className={selectClass} />

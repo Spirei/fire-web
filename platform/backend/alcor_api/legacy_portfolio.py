@@ -129,6 +129,8 @@ def mount_legacy_portfolio(app, settings, db):
             source = (" FROM portfolio_records r LEFT JOIN portfolio_legacy_ordering o "
                       "ON o.owner_id=r.owner_id AND o.record_id=r.id WHERE " + where)
             total = (await (await conn.execute("SELECT count(*) AS n" + source, params)).fetchone())["n"]
+            if size == 0:
+                return [], revision, total
             rows = await (await conn.execute(
                 "SELECT r.*,COALESCE(o.display_timestamp,r.updated_at) AS legacy_updated_at" + source
                 + " ORDER BY COALESCE(o.display_timestamp,r.updated_at) DESC,r.id OFFSET %s LIMIT %s",
@@ -142,11 +144,16 @@ def mount_legacy_portfolio(app, settings, db):
             if request.headers.get('authorization','').startswith('Bearer fat_'):
                 raise LegacyError(401,40101,'接口不接受 App 连接')
             who, _, _ = await web_identity(request, db,allow_v1_bearer=True)
-            rows, revision = await snapshot(who, collection_value(request.query_params.get("collectionRevision")))
+            expected = collection_value(request.query_params.get("collectionRevision"))
+            if request.query_params.get("countOnly") == "1":
+                _, revision, count = await paged_snapshot(who, expected, market="", group="", page=1, size=0)
+                result = {"count": count}
+            else:
+                result, revision = await snapshot(who, expected)
             response.headers.update({'Cache-Control':'no-store, private','Vary':'Cookie, Authorization'})
             response.headers["X-Alcor-Account-Id"] = who.id
             response.headers["X-Alcor-Records-Revision"] = str(revision)
-            return rows
+            return result
         except HTTPException as exc:
             return JSONResponse({"error": str(exc.detail), "code": getattr(exc, "business_code", exc.status_code * 100 + 1)}, status_code=exc.status_code, headers=exc.headers)
 

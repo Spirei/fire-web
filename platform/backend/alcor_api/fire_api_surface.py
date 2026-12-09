@@ -88,7 +88,12 @@ def catalogue(app, *, document=None):
                         "client_acceptance": "pending",
                     }
                 )
-    specification = app.openapi()
+    # Production images generate this schema from the very same routes at build time.
+    # Local and custom app instances still support schema generation on demand.
+    schema_file = contract_root / "image.openapi.json"
+    specification = json.loads(schema_file.read_bytes()) if cacheable and schema_file.is_file() else None
+    if specification is None or specification.get("info", {}).get("version") != app.version:
+        specification = app.openapi()
     descriptions = {}
     for path, methods in specification.get('paths', {}).items():
         for method, operation in methods.items():

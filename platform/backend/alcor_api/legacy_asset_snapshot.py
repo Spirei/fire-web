@@ -1,6 +1,8 @@
 """Existing asset DTO projection from PG records, licensed quotes, FX and cash books."""
 
 import asyncio
+import hashlib
+import json
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from zoneinfo import ZoneInfo
@@ -100,6 +102,19 @@ async def averages(conn,owner,records,actual):
         except ValueError:
             continue
     return result,cleared
+
+
+def snapshot_fingerprint(result):
+    # Snapshot fields already form the public JSON response. Keep the original
+    # canonical bytes, without walking every primitive again in FastAPI.
+    try:
+        encoded = json.dumps(result, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()
+    except TypeError:
+        return fingerprint(result)
+    if b'"_sa' in encoded:
+        # The established encoder excludes SQLAlchemy-private dictionary keys.
+        return fingerprint(result)
+    return hashlib.sha256(encoded).hexdigest()
 
 
 async def snapshot(service,who,options):
@@ -285,6 +300,7 @@ async def snapshot(service,who,options):
         'migration':{'coverageScope':'platform_owned_records_quotes_fx_cash_books','accountKindsSeparated':separated,'cashBooks':overview['books'],
                      'quoteStates':quoted['quoteStates'],'fxObservation':{key:value for key,value in fx.items() if key!='rates'},
                      'historicalCoverageKnown':False,'realTimePricesAssumed':False,'financialWrites':False}}
-    result['snapshotRevision']=fingerprint(result)
+    with measure('assets_fingerprint'):
+        result['snapshotRevision']=snapshot_fingerprint(result)
     result['asOf']=iso(now)
     return result

@@ -1,5 +1,6 @@
 export type RequestSource = "web" | "ios" | "app" | "other";
 export interface RequestFilters {
+  entry: "all" | "app" | "v2";
   period: "today" | "7d" | "30d";
   status: "all" | "success" | "4xx" | "5xx" | "cancelled";
   source: "all" | RequestSource;
@@ -50,16 +51,33 @@ export function parseRequestFilters(params: URLSearchParams, now = Date.now()): 
   const selectedYear = int("rYear", year, year);
   const day = params.get("rDay") || "";
   const validDay = /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(`${day}T00:00:00Z`)) && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day && day <= today;
+  const search = (params.get("rQ") || "").trim().slice(0, 120);
+  const oldEntry = !params.has("rEntry") && (search === "/api/app/" || search === "/api/v2/") ? search.slice(5, -1) : "";
   return {
+    entry: pick("rEntry", ["all", "app", "v2"], oldEntry === "app" || oldEntry === "v2" ? oldEntry : "all"),
     period: pick("rPeriod", ["today", "7d", "30d"], "today"),
     status: pick("rStatus", ["all", "success", "4xx", "5xx", "cancelled"], "all"),
     source: pick("rSource", ["all", "web", "ios", "app", "other"], "all"),
     method: pick("rMethod", ["all", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "OTHER"], "all"),
-    q: (params.get("rQ") || "").trim().slice(0, 120),
+    q: oldEntry ? "" : search,
     sort: pick("rSort", ["time", "status", "duration"], "time"),
     dir: pick("rDir", ["asc", "desc"], "desc"),
     page: int("rPage", 1, 5000), anchor: int("rAnchor", 0, Number.MAX_SAFE_INTEGER),
     day: validDay && day >= `${year - 1}-01-01` ? day : "",
     year: selectedYear >= year - 1 ? selectedYear : year
   };
+}
+
+export type InitialRequestLogs = { key: string; at: number; snapshot: RequestSnapshot };
+
+export const FILTER_KEYS: Record<keyof RequestFilters, string> = { entry: "rEntry", period: "rPeriod", status: "rStatus", source: "rSource", method: "rMethod", q: "rQ", sort: "rSort", dir: "rDir", page: "rPage", anchor: "rAnchor", day: "rDay", year: "rYear" };
+
+export function filterParams(filters: RequestFilters) {
+  const params = new URLSearchParams();
+  for (const key of Object.keys(FILTER_KEYS) as Array<keyof RequestFilters>) {
+    const value = filters[key];
+    if (key === "sort" && value === "time" || key === "dir" && value === "desc") continue;
+    if (value !== "" && value !== "all" && value !== 0) params.set(FILTER_KEYS[key], String(value));
+  }
+  return params;
 }

@@ -3,7 +3,9 @@
 import AppModal from "@/components/AppModal";
 
 import { useEffect, useState } from "react";
-import LoginForm from "@/components/LoginForm";
+import dynamic from "next/dynamic";
+
+const LoginForm = dynamic(() => import("@/components/LoginForm"));
 import { logoFontClass } from "@/lib/logoFont";
 
 export const OPEN_LOGIN_EVENT = "fire:open-login";

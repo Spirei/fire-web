@@ -19,6 +19,19 @@ class Records:
         self.items.append(args)
 
 
+async def test_abandoned_body_read_is_not_a_server_error(client, app, monkeypatch, caplog):
+    from starlette.requests import ClientDisconnect
+
+    async def abandoned(*args, **kwargs):
+        raise ClientDisconnect()
+
+    monkeypatch.setattr(app.state, "read_rate_limits", abandoned)
+    response = await client.get("/api/v2/search")
+    assert response.status_code == 499
+    assert not response.content
+    assert "request_failed" not in caplog.text
+
+
 @pytest.mark.parametrize('deadline',[LockNotAvailable,QueryCanceled])
 async def test_database_deadlines_report_native_retry_without_sql_details(client,app,monkeypatch,caplog,deadline):
     async def busy(*args,**kwargs):

@@ -63,7 +63,7 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
     redirect(rest?`${dataUrl}?${rest}`:dataUrl);
   }
   const cookieHeaders={cookie:rawCookie};
-  const financial=['holdings','watchlist','assets','pnl','fire','earnings','data-management'].includes(tab.key) || tab.key==='settings'&&query.get('sub')==='profile'&&query.get('anchor')==='danger';
+  const financial=['holdings','watchlist','assets','pnl','fire','earnings'].includes(tab.key) || tab.key==='settings'&&query.get('sub')==='profile'&&query.get('anchor')==='danger';
   // A transient failure in one of these heavy reads must not replace the whole
   // workspace with the global error page; the client can retry or show its own
   // empty state. Only settings/session are required to render the shell.
@@ -77,8 +77,7 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
   const needBrokerIcons=['holdings','watchlist','assets','pnl'].includes(tab.key);
   // Artwork reads start as soon as records are known instead of waiting for
   // funds and the tab bootstrap; the three icon sets already run in parallel.
-  const iconRequests=recordsRequest.then(({value})=>{
-    const artworkRecords=tab.key===DATA_MANAGEMENT_TAB.key?[]:value;
+  const iconRequests=recordsRequest.then(({value: artworkRecords})=>{
     return Promise.all([
       readStockIcons(artworkRecords,iconRead),
       artworkRecords.length?iconRead<{assets:{market:string;imageUrl?:string;url?:string}[]}>('/api/assets?type=market&icons=1').catch(()=>({assets:[]})):Promise.resolve({assets:[]}),
@@ -88,7 +87,10 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
   const [initialRecordsRead,funds,initialWorkspace,[recordIcons,marketAssets,brokerAssets]]=await Promise.all([
     recordsRequest,
     fundsRequest,
-    workspaceBootstrap(tab.key,query,identity,path=>platformJson(path,cookieHeaders,{signal:AbortSignal.timeout(8000)}),preferences).catch(()=>({} as WorkspaceInitial)),
+    workspaceBootstrap(tab.key,query,identity,path=>platformJson(path,
+      tab.key === "activities" ? {...cookieHeaders,"x-alcor-request-log-timing":"1"}
+        : tab.key === "data-management" ? {...cookieHeaders,"X-Alcor-Expected-Account":user.id,"X-CSRF-Token":identity.csrf} : cookieHeaders,
+      {signal:AbortSignal.timeout(8000)}),preferences).catch(()=>({} as WorkspaceInitial)),
     iconRequests
   ]);
   const initialRecords=initialRecordsRead.value;
@@ -127,7 +129,7 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
           <Link href="/" className="inline-flex flex-none items-center gap-2.5 hover:opacity-90">
             <SiteLogo initialLogo={settings.siteLogo} initialText={settings.logoText} initialFont={settings.logoFont} />
           </Link>
-          <WorkspaceTicker logsPath={settings.tabs.find(item => item.key === "activities")?.url || "/activities"} configuration={settings.ticker} ownerId={user.id} />
+          <WorkspaceTicker hiddenPaths={[...settings.tabs.filter(item => ["activities", "users", "library", "settings", "data-management"].includes(item.key)).map(item => item.url || `/${item.key}`), ...Object.keys(system).map(key => `/${key}`)]} configuration={settings.ticker} ownerId={user.id} />
           <div className="workspace-header-account ml-auto flex flex-none items-center gap-2.5">
             <GlobalSearchTrigger />
             <UserMenu initialUser={user} initialAvatar={initialAvatar} />
@@ -143,6 +145,7 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
           initialTab={tab.key}
           initialNow={initialNow}
           initialVersion={CURRENT_VERSION.version}
+          initialChangeCount={CURRENT_VERSION.changes.length}
           initialSymbol={initialSymbol}
           initialCelebAvatars={celebAvatars}
           initialCelebs={initialCelebs}
