@@ -14,7 +14,6 @@ export type WebSession = {user:User;csrf:string;instance_id:string};
 export type WorkspaceInitial = {
  global?:{fx:import('./fxRatesClient').FxRatesInitial;flagIcons:Record<string,string>};
  backupRecovery?:import('@/components/views/BackupRecoveryView').BackupRecoveryInitial;
- logs?:{userLogs:import("./types").SystemLog[];systemLogs:import("./types").SystemLog[]};
  watchGroups?:import("./watchGroupsStore").WatchGroupDto[];
  material?:{key:string;data:MaterialListing};
  cards?:CardLibraryPayload;

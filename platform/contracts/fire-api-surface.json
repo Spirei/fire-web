@@ -3,16 +3,6 @@
   "operations": [
     {
       "method": "GET",
-      "path": "/api/activities",
-      "owner": "platform"
-    },
-    {
-      "method": "GET",
-      "path": "/api/activities/daily-summary",
-      "owner": "platform"
-    },
-    {
-      "method": "GET",
       "path": "/api/api-docs",
       "owner": "platform"
     },
@@ -2704,6 +2694,34 @@
       "owner": "fire",
       "reason": "沿用主分支已完成的3D展示迁出，清理展示台专用接口",
       "replacement": "/global"
+    },
+    {
+      "method": "GET",
+      "path": "/api/activities",
+      "owner": "platform",
+      "reason": "用户日志、系统日志和持仓日汇总页已移除",
+      "replacement": "无"
+    },
+    {
+      "method": "GET",
+      "path": "/api/activities/daily-summary",
+      "owner": "platform",
+      "reason": "用户日志、系统日志和持仓日汇总页已移除",
+      "replacement": "无"
+    },
+    {
+      "method": "GET",
+      "path": "/api/portfolio/daily-summary",
+      "owner": "platform",
+      "reason": "用户日志、系统日志和持仓日汇总页已移除",
+      "replacement": "无"
+    },
+    {
+      "method": "GET",
+      "path": "/api/activities/imported",
+      "owner": "platform",
+      "reason": "用户日志、系统日志和持仓日汇总页已移除",
+      "replacement": "/api/personal-data-transfer/export"
     }
   ]
 }

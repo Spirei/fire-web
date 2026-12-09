@@ -26,10 +26,10 @@ function timers() {
 }
 
 module.exports = async function workspaceBackground() {
-  const api = 'components/ApiRequests.tsx', library = 'components/views/AssetCatalogView.tsx', activities = 'components/views/ActivitiesView.tsx';
+  const api = 'components/ApiRequests.tsx', library = 'components/views/AssetCatalogView.tsx';
   const apiCode = slice(api, '  const refresh = useCallback', '  useEffect(() => {', '\nexports.refresh=refresh;exports.scheduleRefresh=scheduleRefresh;');
   const net = network(), clock = timers(), commits = [];
-  const apiContext = { exports: {}, ...net, ...clock, AbortController, Date, document: { hidden: false }, foreground: true, foregroundRef: ref(true), filtersRef: ref({ q: 'first' }), filterParams: value => new URLSearchParams(value), flight: ref(null), flightKey: ref(''), changedDuringRead: ref(false), confirmed: ref({ key: '', at: 0 }), queueRefresh: ref(null), timer: ref(null), loadingShape: ref({}), useCallback: fn => fn, setRefreshing() {}, setResult: value => commits.push(value), setError() {}, setBlocked() {}, setCheckedAt() {} };
+  const apiContext = { exports: {}, ...net, ...clock, AbortController, Date, document: { hidden: false }, foreground: true, foregroundRef: ref(true), keyRef: ref('q=first'), flight: ref(null), flightKey: ref(''), changedDuringRead: ref(false), confirmed: ref({ key: '', at: 0 }), queueRefresh: ref(null), timer: ref(null), loadingShape: ref({}), useCallback: fn => fn, setRefreshing() {}, setResult: value => commits.push(value), setError() {}, setBlocked() {}, setCheckedAt() {} };
   vm.runInNewContext(apiCode, apiContext);
   apiContext.exports.scheduleRefresh(0, true); clock.run(1000);
   for (let i = 0; i < 20; i++) apiContext.exports.scheduleRefresh();
@@ -40,7 +40,7 @@ module.exports = async function workspaceBackground() {
   net.requests[0].resolve(payload); await settle();
   assert.equal(commits.length, 1); assert.equal(clock.pending.size, 1, 'changes during the read leave one trailing refresh');
   clock.run(1000); assert.equal(net.requests.length, 2);
-  apiContext.filtersRef.current = { q: 'second' };
+  apiContext.keyRef.current = 'q=second';
   apiContext.exports.scheduleRefresh(0, true); clock.run(1000);
   assert(net.requests[1].signal.aborted); assert.equal(net.requests.length, 3);
   const current = apiContext.flight.current;
@@ -57,6 +57,17 @@ module.exports = async function workspaceBackground() {
   const retry = accessContext.exports.refresh();
   deniedNet.requests[0].resolve(payload); await retry;
   assert.deepEqual(accessStates, [true, false], 'a successful authorized retry restores the log view');
+  const transient = [503, 200], recoveredStates = [];
+  const busyContext = { ...apiContext, exports: {}, flight: ref(null), changedDuringRead: ref(false),
+    fetch: async () => { const status = transient.shift(); return {status, ok: status === 200, json: async () => payload}; },
+    setResult: value => recoveredStates.push(value) };
+  vm.runInNewContext(apiCode, busyContext);
+  await busyContext.exports.refresh();
+  assert.equal(recoveredStates.length, 1); assert.equal(transient.length, 0);
+  const proxyErrors = [];
+  busyContext.fetch = async () => ({status: 502, ok: false, json: async () => { throw new SyntaxError('HTML'); }});
+  busyContext.setError = value => proxyErrors.push(value);
+  await busyContext.exports.refresh(); assert.match(proxyErrors.at(-1), /暂时无法读取/);
   const cleanups = [];
   apiContext.useEffect = fn => cleanups.push(fn()); apiContext.filterKey = 'q=second';
   vm.runInNewContext(slice(api, '  useEffect(() => {\n    if (foreground)', '  useEffect(() => {'), apiContext);
@@ -71,6 +82,7 @@ module.exports = async function workspaceBackground() {
   vm.runInNewContext(slice(api, 'function sameLogPage', 'function Method', '\nexports.same=sameLogPage;'), pageContext);
   const same = pageContext.exports.same;
   assert(same('rPage=2&rAnchor=80', 'rSort=status&rDir=asc&rPage=2&rAnchor=80'));
+  assert(same('rPage=2&rAnchor=80&heatmap=0', 'rPage=2&rAnchor=80'));
   for (const next of ['rQ=other', 'rPeriod=30d', 'rStatus=5xx', 'rPage=3&rAnchor=80', 'rPage=2&rAnchor=81']) {
     assert(!same('rPage=2&rAnchor=80', next));
   }
@@ -112,22 +124,11 @@ module.exports = async function workspaceBackground() {
   release(); assert.equal(documentEvents.size + windowEvents.size, 0);
   console.log('PASS common foreground hook follows workspace, document and BFCache visibility and cleans up');
 
-  const logNet = network(), logClock = timers(), logEffects = [], logCommits = []; let revisions = 0, finished = 0;
-  const parent = { exports: {}, ...logNet, document: { hidden: false }, activeTabRef: ref('activities'), useCallback: fn => fn, setUserLogs: value => logCommits.push(value), setSystemLogs() {} };
-  vm.runInNewContext(slice('components/RecordsApp.tsx', '  const reloadActivities = useCallback', '  const reloadSettings', '\nexports.reload=reloadActivities;'), parent);
-  const logs = { exports: {}, ...logClock, Date, AbortController, document: parent.document, foreground: true, foregroundRef: ref(true), onRefresh: parent.exports.reload, logRead: ref(null), logsCheckedAt: ref(0), completeLogs: ref(false), scope: 'user', isAdmin: true, setRefreshing() {}, setLastRefreshed: () => ++finished, setSummaryRevision: () => ++revisions, showToast() {}, useEffect: fn => logEffects.push(fn()) };
-  vm.runInNewContext(slice(activities, '  const refreshLogs =', '  const sourceLogs', '\nexports.refreshLogs=refreshLogs;'), logs);
-  const first = logs.exports.refreshLogs(); assert.equal(first, logs.exports.refreshLogs()); assert.equal(logNet.requests.length, 1); assert.equal(finished, 0);
-  logNet.requests[0].resolve({ userLogs: [{ event: 'fixture' }] }); await first;
-  assert.equal(finished, 1); assert.equal(revisions, 1); assert.equal(logCommits.length, 1); assert(logs.completeLogs.current);
-  const logPoll = slice(activities, '  useEffect(() => {\n    if (!foreground || !onRefresh', '  useEffect(() => {');
-  vm.runInNewContext(logPoll, logs); assert([...logClock.pending.values()][0].delay > 29_000, 'warm return keeps the remaining deadline');
-  logClock.run(); await settle(); assert.equal(logNet.requests.length, 1, 'an earlier scheduled tick honors the latest manual refresh timestamp');
-  logs.exports.refreshLogs(); logs.foregroundRef.current = false; logEffects.pop()();
-  assert(logNet.requests[1].signal.aborted); logNet.requests[1].resolve({ userLogs: [{ event: 'late' }] }); await settle(); assert.equal(logCommits.length, 1); assert.equal(finished, 1);
-  logs.foregroundRef.current = true; logs.scope = 'system'; logs.completeLogs.current = false; vm.runInNewContext(logPoll, logs);
-  assert.equal([...logClock.pending.values()][0].delay, 0, 'SSR user logs cannot suppress the first system read'); logEffects.pop()();
-  console.log('PASS activity reads await the parent, share manual clicks, pause, preserve freshness and load unseeded system logs');
+  const workspace = source('components/RecordsApp.tsx');
+  assert(!workspace.includes('reloadActivities'));
+  assert(!source('lib/workspaceBootstrap.ts').includes('/api/activities'));
+  assert(workspace.includes('<ApiRequests key={user.id}'));
+  console.log('PASS logs open the admin request dashboard without loading retired activity panels');
 
   const assetNet=network(),assetCommits=[],assetCleanups=[];
   const materialExports={}; vm.runInNewContext(ts.transpileModule(source('lib/materialRead.ts'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:materialExports,fetch:assetNet.fetch,AbortController,DOMException,setTimeout,clearTimeout,Error,TypeError});

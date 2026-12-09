@@ -14,9 +14,9 @@
     "method_bindings": 516,
     "identified_dispatches": 54,
     "accepted_operations": 0,
-    "local_verified_operations": 463,
-    "retired_operations": 53,
-    "active_method_bindings": 463
+    "local_verified_operations": 461,
+    "retired_operations": 55,
+    "active_method_bindings": 461
   },
   "domains": [
     {
@@ -582,7 +582,8 @@
       "status": "pending_validation",
       "accepted": false,
       "operation_count": 6,
-      "local_verified_count": 6
+      "local_verified_count": 4,
+      "retired_operation_count": 2
     },
     {
       "id": "F34",
@@ -686,8 +687,8 @@
       ],
       "source": "app/api/activities/daily-summary/route.ts",
       "source_sha256": "6aa29c064b9f12637358593017a85c449a7a0efc456712be6c7b630ab1e9d87a",
-      "status": "local_verified",
-      "target": "shared-domain-service-with-protocol-adapter",
+      "status": "retired",
+      "target": "user-requested-removal",
       "accepted": false,
       "auth_review": "local_verified",
       "contract_review": "local_verified",
@@ -697,26 +698,7 @@
         "legacy_web": "pending",
         "ios": "pending"
       },
-      "requires_action_expansion": false,
-      "verification": {
-        "version": "0.1.154",
-        "tests": [
-          "tests/f33_observability_candidate",
-          "tests/activity_read_candidate",
-          "tests/observability_candidate",
-          "tests/test_activity_api.py",
-          "tests/test_request_activity.py"
-        ],
-        "source_sha256": "6aa29c064b9f12637358593017a85c449a7a0efc456712be6c7b630ab1e9d87a",
-        "contract_differences": [
-          "Legacy API docs GET remains public as original; admin POST and request-log/activity reads enforce exact credential realm, duplicate or invalid supplied authorization cannot borrow cookie identity.",
-          "Logs, durable observations, rollups and SSE have own retained bounded scope. Daily summary is verified security price effect only; current exposure estimate is separately named, missing historical quantity leaves actual P/L unknown.",
-          "Actual legacy Web/iOS interaction, live source IO, data cutover and production deployment not accepted."
-        ],
-        "data_migration": "not_executed",
-        "production": "not_deployed",
-        "release_status": "source_only"
-      }
+      "requires_action_expansion": false
     },
     {
       "id": "fe843d52934eaad7",
@@ -727,8 +709,8 @@
       ],
       "source": "app/api/activities/route.ts",
       "source_sha256": "0f7c3f96e738165cbc6b5fceb2570cfea878c6e5e36441b4dfb2885aa0520474",
-      "status": "local_verified",
-      "target": "shared-domain-service-with-protocol-adapter",
+      "status": "retired",
+      "target": "user-requested-removal",
       "accepted": false,
       "auth_review": "local_verified",
       "contract_review": "local_verified",
@@ -738,26 +720,7 @@
         "legacy_web": "pending",
         "ios": "pending"
       },
-      "requires_action_expansion": false,
-      "verification": {
-        "version": "0.1.154",
-        "tests": [
-          "tests/f33_observability_candidate",
-          "tests/activity_read_candidate",
-          "tests/observability_candidate",
-          "tests/test_activity_api.py",
-          "tests/test_request_activity.py"
-        ],
-        "source_sha256": "0f7c3f96e738165cbc6b5fceb2570cfea878c6e5e36441b4dfb2885aa0520474",
-        "contract_differences": [
-          "Legacy API docs GET remains public as original; admin POST and request-log/activity reads enforce exact credential realm, duplicate or invalid supplied authorization cannot borrow cookie identity.",
-          "Logs, durable observations, rollups and SSE have own retained bounded scope. Daily summary is verified security price effect only; current exposure estimate is separately named, missing historical quantity leaves actual P/L unknown.",
-          "Actual legacy Web/iOS interaction, live source IO, data cutover and production deployment not accepted."
-        ],
-        "data_migration": "not_executed",
-        "production": "not_deployed",
-        "release_status": "source_only"
-      }
+      "requires_action_expansion": false
     },
     {
       "id": "652f8f9e72508eba",
@@ -25335,6 +25298,16 @@
       "reason": "移除全球经济股票池页面和专用读取接口，保留原生行情订阅。",
       "operation_ids": [
         "af5963a8a95c5cd0"
+      ]
+    },
+    {
+      "id": "removed_activity_views",
+      "authorization": "user_requested",
+      "version": "2026-12-10",
+      "reason": "下线用户日志和系统日志及其持仓日汇总读取。",
+      "operation_ids": [
+        "67ca9de264a4ea0b",
+        "fe843d52934eaad7"
       ]
     }
   ],

@@ -19,16 +19,16 @@ def test_user_removed_assistant_and_allocation_keep_baseline_but_leave_active_de
         summary["baseline_legacy_methods"],
         summary["legacy_methods"],
         summary["retired_legacy_methods"],
-    ) == (516, 463, 53)
+    ) == (516, 461, 55)
     assert (summary["catalog_capabilities"], summary["capabilities"], summary["retired_capabilities"]) == (
         346,
-        303,
-        43,
+        301,
+        45,
     )
-    assert summary["implementation_local_verified"] == 303 and summary["legacy_local_verified"] == 463
+    assert summary["implementation_local_verified"] == 301 and summary["legacy_local_verified"] == 461
     assert summary["legacy_accepted"] == summary["client_integrations_accepted"] == 0
     retired = [o for o in register["operations"] if o["status"] == "retired"]
-    assert len(retired) == 53 and {fid for o in retired for fid in o["feature_ids"]} == {"F14", "F15", "F23", "F29", "F36"}
+    assert len(retired) == 55 and {fid for o in retired for fid in o["feature_ids"]} == {"F14", "F15", "F23", "F29", "F33", "F36"}
     assert len(result["bindings"]) == 570
     for op in retired:
         cap = find_binding(result, op["method"], op["path"])

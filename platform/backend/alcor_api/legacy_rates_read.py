@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from psycopg_pool import PoolTimeout, TooManyRequests
 
-from .activity_api import legacy_activity_user
+from .api_documents import legacy_docs_user
 from .legacy_identity import assert_native_origin, native_identity
 
 
@@ -34,7 +34,7 @@ async def read_snapshot(request, version, settings, db, service):
                 headers={"Cache-Control": "no-store"},
             )
         headers["X-Alcor-API-Version"] = "2"
-    elif version is None and await legacy_activity_user(db, request) is None:
+    elif version is None and await legacy_docs_user(request) is None:
         return JSONResponse({"error": "未登录"}, status_code=401)
     try:
         snapshot = await service.snapshot()

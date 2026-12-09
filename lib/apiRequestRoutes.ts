@@ -1,7 +1,5 @@
 // Generated from contracts/fire-api-surface.json.
 export const API_REQUEST_ROUTES = [
-  "/api/activities",
-  "/api/activities/daily-summary",
   "/api/api-docs",
   "/api/app-packages",
   "/api/app-packages/download/[id]",

@@ -2849,20 +2849,6 @@
         "Actual legacy Web/iOS interaction, live source IO, data cutover and production deployment not accepted."
       ]
     },
-    "GET /api/activities/daily-summary": {
-      "constraints": [
-        "Legacy API docs GET remains public as original; admin POST and request-log/activity reads enforce exact credential realm, duplicate or invalid supplied authorization cannot borrow cookie identity.",
-        "Logs, durable observations, rollups and SSE have own retained bounded scope. Daily summary is verified security price effect only; current exposure estimate is separately named, missing historical quantity leaves actual P/L unknown.",
-        "Actual legacy Web/iOS interaction, live source IO, data cutover and production deployment not accepted."
-      ]
-    },
-    "GET /api/activities": {
-      "constraints": [
-        "Legacy API docs GET remains public as original; admin POST and request-log/activity reads enforce exact credential realm, duplicate or invalid supplied authorization cannot borrow cookie identity.",
-        "Logs, durable observations, rollups and SSE have own retained bounded scope. Daily summary is verified security price effect only; current exposure estimate is separately named, missing historical quantity leaves actual P/L unknown.",
-        "Actual legacy Web/iOS interaction, live source IO, data cutover and production deployment not accepted."
-      ]
-    },
     "GET /api/api-docs": {
       "constraints": [
         "Legacy API docs GET remains public as original; admin POST and request-log/activity reads enforce exact credential realm, duplicate or invalid supplied authorization cannot borrow cookie identity.",
@@ -7499,30 +7485,6 @@
         "tests/f22_public_people_candidate/test_people.py::test_actual_archive_and_xueqiu_parsers_bind_author_identity_date_and_retained_sha",
         "tests/f22_public_people_candidate/test_people.py::test_public_translation_reparses_model_original_and_withholds_on_corruption_or_permission_revoke[mymemory]",
         "tests/f22_public_people_candidate/test_people.py::test_public_translation_reparses_model_original_and_withholds_on_corruption_or_permission_revoke[deepseek]"
-      ],
-      "clients": {}
-    },
-    {
-      "key": "GET /api/activities/daily-summary",
-      "version": "0.1.154",
-      "tests": [
-        "tests/f33_observability_candidate",
-        "tests/activity_read_candidate",
-        "tests/observability_candidate",
-        "tests/test_activity_api.py",
-        "tests/test_request_activity.py"
-      ],
-      "clients": {}
-    },
-    {
-      "key": "GET /api/activities",
-      "version": "0.1.154",
-      "tests": [
-        "tests/f33_observability_candidate",
-        "tests/activity_read_candidate",
-        "tests/observability_candidate",
-        "tests/test_activity_api.py",
-        "tests/test_request_activity.py"
       ],
       "clients": {}
     },

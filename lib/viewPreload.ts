@@ -13,7 +13,7 @@ const loaders: Record<string, () => Promise<unknown>> = {
     import("@/components/PnlTrendChart")
   ]),
   fire: () => import("@/components/views/FireView"),
-  activities: () => import("@/components/views/ActivitiesView"),
+  activities: () => import("@/components/ApiRequests"),
   "data-management": () => import("@/components/views/DataManagementView"),
   earnings: () => import("@/components/views/EarningsCalendarView"),
   celebs: () => import("@/components/views/CelebsView"),

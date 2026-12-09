@@ -99,7 +99,6 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
   const celebAvatars:Record<string,string>={};
   const initialAssetLibrary=null,initialCardLibrary=initialWorkspace.cards,initialCelebs=initialWorkspace.celebs,initialFeed=initialWorkspace.feed;
   const initialWatchGroups=initialWorkspace.watchGroups ?? [];
-  const initialUserLogs=initialWorkspace.logs?.userLogs ?? [];
   const initialStockIcons={...recordIcons,...initialCelebs?.stockIcons};
   const initialMarketIcons:Record<string,string>={};
   for(const asset of marketAssets.assets||[])if(asset.market&&(asset.imageUrl||asset.url))initialMarketIcons[asset.market.toUpperCase()]=asset.imageUrl||asset.url!;
@@ -128,7 +127,7 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
           <Link href="/" className="inline-flex flex-none items-center gap-2.5 hover:opacity-90">
             <SiteLogo initialLogo={settings.siteLogo} initialText={settings.logoText} initialFont={settings.logoFont} />
           </Link>
-          <WorkspaceTicker configuration={settings.ticker} ownerId={user.id} />
+          <WorkspaceTicker logsPath={settings.tabs.find(item => item.key === "activities")?.url || "/activities"} configuration={settings.ticker} ownerId={user.id} />
           <div className="workspace-header-account ml-auto flex flex-none items-center gap-2.5">
             <GlobalSearchTrigger />
             <UserMenu initialUser={user} initialAvatar={initialAvatar} />
@@ -152,7 +151,6 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
           initialRecords={initialRecords}
           initialRecordsReady={initialRecordsReady}
           initialWatchGroups={initialWatchGroups}
-          initialUserLogs={initialUserLogs}
           initialPasskeys={tab.key === "settings" ? null : null}
           initialFundBalances={initialFundBalances}
           initialStockIcons={initialStockIcons}

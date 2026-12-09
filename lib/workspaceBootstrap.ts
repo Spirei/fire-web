@@ -39,7 +39,6 @@ export async function workspaceBootstrap(tab:string,query:URLSearchParams,identi
   initial.material={key:materialListingKey(identity.user.id,type,market,q,page,removed,review),data};
  }else if(tab==='cards')initial.cards=await read('/api/cards');
  else if(tab==='watchlist'){const value=await read<{data:{groups:NonNullable<WorkspaceInitial['watchGroups']>}}>('/api/v1/watch-groups');initial.watchGroups=value.data.groups;}
- else if(tab==='activities')initial.logs=await read('/api/activities');
  else if(tab==='trading')initial.feed=await read('/api/feed?'+new URLSearchParams({group:query.get('feedGroup')||'default',author:query.get('feedPerson')||'',limit:'10'}));
  else if(tab==='celebs'){
   const directory=await read<NonNullable<WorkspaceInitial['celebs']>>('/api/celebs');

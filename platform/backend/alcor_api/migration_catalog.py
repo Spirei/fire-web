@@ -71,7 +71,7 @@ def retired_operations(register):
     for decision in register.get("retirements", []):
         ids = decision.get("operation_ids", [])
         if (
-            decision.get("id") not in {"legacy_web_smart_assistant", "global_asset_allocation", "removed_3d_showcase", "removed_app_distribution", "removed_quote_pool"}
+            decision.get("id") not in {"legacy_web_smart_assistant", "global_asset_allocation", "removed_3d_showcase", "removed_app_distribution", "removed_quote_pool", "removed_activity_views"}
             or decision.get("authorization") != "user_requested"
             or not decision.get("version")
             or not decision.get("reason")
@@ -93,6 +93,9 @@ def retired_operations(register):
                     and op["feature_ids"] == ["F14"]
                     and normalized_path(op["path"])
                     in {"/api/asset-allocation", "/api/asset-allocation/assign"}
+                    or decision["id"] == "removed_activity_views"
+                    and op["feature_ids"] == ["F33"] and op["method"] == "GET"
+                    and op["path"] in {"/api/activities", "/api/activities/daily-summary"}
                     or decision["id"] == "removed_quote_pool"
                     and op["feature_ids"] == ["F15"] and op["method"] == "GET" and op["path"] == "/api/quote-pool"
                     or decision["id"] == "removed_3d_showcase"

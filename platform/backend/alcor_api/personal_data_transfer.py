@@ -458,17 +458,6 @@ class PersonalDataTransfer:
         return group_map,record_map,children
 
 
-async def legacy_activities_on_connection(conn,owner,*,limit=200,offset=0):
-    present=await(await conn.execute("SELECT to_regclass('public.personal_legacy_activities') AS relation,EXISTS(SELECT 1 FROM schema_migrations WHERE name='0134_personal_data_transfer.sql') AS installed")).fetchone()
-    if not present['relation']:
-        if present['installed']:raise HTTPException(503,'个人活动声明结构不完整')
-        return {'items':[],'hasMore':False,'nextOffset':None,'state':'not_installed'}
-    if not present['installed']:raise HTTPException(503,'个人活动声明结构未完整登记')
-    if type(limit) is not int or not 1<=limit<=200 or type(offset) is not int or offset<0:raise HTTPException(400,'活动分页无效')
-    rows=await(await conn.execute('SELECT id,source_id,original_id,raw,created_at FROM personal_legacy_activities WHERE owner_id=%s ORDER BY created_at DESC,id DESC LIMIT %s OFFSET %s',(owner,limit+1,offset))).fetchall()
-    return {'items':[{'id':str(row['id']),'sourceId':str(row['source_id']),'originalId':row['original_id'],'source':'personal_import_declaration','platformAudit':False,'original':row['raw']} for row in rows[:limit]],'hasMore':len(rows)>limit,'nextOffset':offset+limit if len(rows)>limit else None}
-
-
 async def order_declarations_on_connection(conn,owner,*,limit=50,offset=0):
     present=await(await conn.execute("SELECT to_regclass('public.personal_order_declarations') AS relation,EXISTS(SELECT 1 FROM schema_migrations WHERE name='0134_personal_data_transfer.sql') AS installed" )).fetchone()
     if not present['relation']:

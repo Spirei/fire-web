@@ -71,7 +71,6 @@ interface Props {
   marketLabels: { key: string; label: string; flag: string }[];
   marketOptions: MarketOption[];
   onMarketsChange?: (markets: string[], labels: { key: string; label: string; flag: string }[]) => void;
-  onOrdersChanged?: () => void;
   initialFundBalances: Record<string, number|null>;
   valuationReady: boolean;
 }
@@ -139,7 +138,7 @@ function SortTh({
   );
 }
 
-export default function HoldingsView({ ownerId = "", isAdmin = false, assetMarketOrder, records, quotes, livePrice, refreshQuotes, onAddMatch, onUpdate, onRemove, groups, markets, marketLabels, marketOptions, onMarketsChange, onOrdersChanged, initialFundBalances, valuationReady }: Props) {
+export default function HoldingsView({ ownerId = "", isAdmin = false, assetMarketOrder, records, quotes, livePrice, refreshQuotes, onAddMatch, onUpdate, onRemove, groups, markets, marketLabels, marketOptions, onMarketsChange, initialFundBalances, valuationReady }: Props) {
   const workspaceActive = useWorkspaceActive();
   const { brokerIcons, stockIcons, assetIcons } = useAssetIcons(["broker", "stock", "crypto", "metal"]);
   const { columns: holdingColumns } = useHoldingColumns();
@@ -763,7 +762,6 @@ export default function HoldingsView({ ownerId = "", isAdmin = false, assetMarke
       if (nextPosition && selectedHolding.id === order.recordId) setSelectedHolding({ ...selectedHolding, qty: nextPosition.qty || "", cost: nextPosition.cost ?? "" });
       window.dispatchEvent(new Event("fire:records-updated"));
       window.dispatchEvent(new Event("fire:orders-updated"));
-      onOrdersChanged?.();
       await loadOrders(selectedHolding.id);
       showToast("订单已删除，持仓与后续订单已重新计算");
     } catch (error) {
@@ -888,7 +886,6 @@ export default function HoldingsView({ ownerId = "", isAdmin = false, assetMarke
       setEditingOrder(null);
       window.dispatchEvent(new Event("fire:records-updated"));
       window.dispatchEvent(new Event("fire:orders-updated"));
-      onOrdersChanged?.();
       const sideLabel = tradeSide === "buy" ? "买入" : tradeSide === "sell" ? "卖出" : "股息";
       showToast(corrected ? "订单已更正，持仓与后续订单已重新计算" : `${sideLabel}已入账，订单已更新`);
       await loadOrders(tradeRecord.id);

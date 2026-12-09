@@ -12,6 +12,7 @@ from psycopg import Error as DatabaseError
 from psycopg_pool import PoolTimeout, TooManyRequests
 
 from . import request_timing
+from .app_api import client_route_template
 from .db import TargetMismatch
 
 METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
@@ -177,7 +178,7 @@ class ObserveRequests:
                     route = "/api/[unmatched]"
                 # Unregistered API paths must never be copied into observation storage.
                 self.observations.record(
-                    route,
+                    client_route_template(route, path, scope.get("state", {}).get("stable_app_api", False)),
                     scope.get("method", "OTHER"),
                     source_for(dict(scope.get("headers", []))),
                     status,

@@ -75,6 +75,25 @@ def app_route_patterns(routes):
     return patterns
 
 
+def client_route_template(route, path, stable_app):
+    """Restore the public prefix while keeping dynamic IDs in the framework template."""
+    if stable_app:
+        for aliases in (FIXED_TARGETS, RAW_READ_TARGETS):
+            for suffix, target in aliases.items():
+                if route == target:
+                    return APP_PREFIX + suffix
+        for prefix in (VERSION_TEMPLATE, VERSIONED_PREFIX):
+            if route.startswith(prefix + "/"):
+                return APP_PREFIX + route[len(prefix):]
+    for prefix in (APP_PREFIX, "/api/v1", VERSIONED_PREFIX):
+        if path.startswith(prefix + "/"):
+            if route.startswith(VERSION_TEMPLATE + "/"):
+                return prefix + route[len(VERSION_TEMPLATE):]
+            if route == "/api/[unmatched]":
+                return (APP_PREFIX if stable_app else prefix) + "/[unmatched]"
+    return route
+
+
 class AppAPIRouting:
     """Translate only reviewed paths into the same ASGI route before body and auth checks."""
 

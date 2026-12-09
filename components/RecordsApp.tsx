@@ -14,7 +14,6 @@ import { useRouter } from "next/navigation";
 import {
   MARKET_LIST,
   marketMeta,
-  type SystemLog,
   type GroupConfig,
   type Market,
   type MarketOption,
@@ -62,7 +61,7 @@ const WatchlistView = preloadedWorkspace("watchlist", dynamic(() => import("@/co
 const HoldingsView = preloadedWorkspace("holdings", dynamic(() => import("@/components/views/HoldingsView"), { loading: WorkspaceLoading }));
 const AssetAnalysisView = preloadedWorkspace("assets", dynamic(() => import("@/components/views/AssetAnalysisView"), { loading: WorkspaceLoading }));
 const FireView = preloadedWorkspace("fire", dynamic(() => import("@/components/views/FireView"), { loading: WorkspaceLoading }));
-const ActivitiesView = preloadedWorkspace("activities", dynamic(() => import("@/components/views/ActivitiesView"), { loading: WorkspaceLoading }));
+const ApiRequests = preloadedWorkspace("activities", dynamic(() => import("@/components/ApiRequests"), { loading: WorkspaceLoading }));
 const DataManagementView = preloadedWorkspace("data-management", dynamic(() => import("@/components/views/DataManagementView"), { loading: WorkspaceLoading }));
 const EarningsCalendarView = preloadedWorkspace("earnings", dynamic(() => import("@/components/views/EarningsCalendarView"), { loading: WorkspaceLoading }));
 const CelebsView = preloadedWorkspace("celebs", dynamic(() => import("@/components/views/CelebsView"), { loading: WorkspaceLoading }));
@@ -129,7 +128,6 @@ export default function RecordsApp({
   initialRecordsReady = true,
   initialSettingsVersion,
   initialWatchGroups = [],
-  initialUserLogs,
   initialPasskeys = null,
   initialFundBalances,
   initialSettings,
@@ -154,7 +152,6 @@ export default function RecordsApp({
   initialRecords: StockRecord[];
   initialRecordsReady?: boolean;
   initialWatchGroups?: WatchGroup[];
-  initialUserLogs: SystemLog[];
   initialPasskeys?: import("@/lib/passkeySettingsData").PasskeySettingsSnapshot | null;
   initialFundBalances: Record<string, number|null>;
   initialSettingsVersion?: import("@/lib/siteSettingsCommand").SettingsVersion;
@@ -197,8 +194,6 @@ export default function RecordsApp({
   const [sidebarCollapsed, setSidebarCollapsed] = usePersistedState("fire:platform-sidebar-collapsed", false);
   const [tabletSidebarSide, setTabletSidebarSide] = usePersistedState<"left" | "right">("fire:tablet-sidebar-side", "left");
   const platformSidebarCollapsed = tabletDevice ? tabletSidebarCollapsed : sidebarCollapsed;
-  const [userLogs, setUserLogs] = useState<SystemLog[]>(initialUserLogs);
-  const [systemLogs, setSystemLogs] = useState<SystemLog[]>(initialWorkspace.logs?.systemLogs ?? []);
   const [activeTab, setActiveTab] = useState<TabKey>(initialTab as TabKey);
   const [panelDirection, setPanelDirection] = useState("none");
   const navigationTab = activeTab;
@@ -370,16 +365,6 @@ export default function RecordsApp({
     (r: StockRecord) => accountHoldingPrice(r, quotes),
     [quotes]
   );
-
-  const reloadActivities = useCallback(async (signal?: AbortSignal) => {
-    if (activeTabRef.current !== "activities" || document.hidden || signal?.aborted) return;
-    const response = await fetch("/api/activities", { cache: "no-store", signal });
-    if (!response.ok) throw new Error("日志读取失败");
-    const data = await response.json();
-    if (signal?.aborted || document.hidden || activeTabRef.current !== "activities") return;
-    if (data?.userLogs) setUserLogs(data.userLogs);
-    if (data?.systemLogs) setSystemLogs(data.systemLogs);
-  }, []);
 
   const reloadSettings = useCallback(() => {
     const generation = ++settingsReloadGeneration.current;
@@ -796,7 +781,6 @@ export default function RecordsApp({
           })
           .catch(() => { /* 补图失败不影响新增股票 */ });
       }
-      reloadActivities();
       return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : "保存失败", "err");
@@ -823,7 +807,6 @@ export default function RecordsApp({
       }
       setRecords((prev) => prev.map((r) => (r.id === id ? data : r)));
       window.dispatchEvent(new Event("fire:records-updated"));
-      reloadActivities();
       return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : "保存失败", "err");
@@ -838,7 +821,6 @@ export default function RecordsApp({
       setRecords((prev) => prev.filter((x) => x.id !== r.id));
       showToast(`已删除 ${r.name}`);
       window.dispatchEvent(new Event("fire:records-updated"));
-      reloadActivities();
     } else {
       const data = await res.json().catch(() => null);
       if (res.status === 409) recordsSyncRef.current?.changed();
@@ -886,7 +868,6 @@ export default function RecordsApp({
       });
       showToast(`已取消关注 ${r.name}`);
       window.dispatchEvent(new Event("fire:records-updated"));
-      reloadActivities();
       return true;
     } catch {
       return false;
@@ -910,7 +891,6 @@ export default function RecordsApp({
       setRecords((prev) => prev.filter((r) => !ids.includes(r.id)));
       showToast(`已删除 ${ids.length} 条记录`);
       window.dispatchEvent(new Event("fire:records-updated"));
-      reloadActivities();
       return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : "删除失败", "err");
@@ -947,7 +927,6 @@ export default function RecordsApp({
       setQuotes({});
       showToast("已清空全部记录");
       window.dispatchEvent(new Event("fire:records-updated"));
-      reloadActivities();
       return true;
     }
     const data = await res.json().catch(() => null);
@@ -970,13 +949,14 @@ export default function RecordsApp({
   const sidebarTabs = useMemo(
     () =>
       navTabs
-        .filter((t) => (user?.role === "admin") || (t.key !== "users" && t.key !== "library" && !SYSTEM_TABS.some(item=>item.key===t.key)))
+        .filter((t) => (user?.role === "admin") || (t.key !== "users" && t.key !== "activities" && t.key !== "library" && !SYSTEM_TABS.some(item=>item.key===t.key)))
         .map((t) => {
           return { key: t.key as TabKey, label: t.label, icon: NAV_ICONS[t.key] };
         }),
     [navTabs, user]
   );
   useEffect(() => {
+    if (activeTab === "activities") return;
     // Warm only the two likely next destinations. Other views load on hover,
     // focus or press; importing every page at once competes with button input.
     const neighbors = ["library", "cards"].includes(activeTab) ? ["library", "cards"] : ["system-overview", "background-tasks", "backup-recovery", "api-migration"].includes(activeTab) ? ["settings"] : [];
@@ -1033,7 +1013,7 @@ export default function RecordsApp({
   // 行情、持仓等没变时戳保持不变。换页就能沿用上次的节点，不再把整页重算一遍。
   const financialPanelDataStamp = useMemo(() => ({}), [
     records, recordsReady, recordsError, quotes, quoteAt, refreshing, livePrice, valuationReady,
-    groups, markets, marketLabels, marketOptions, userLogs, systemLogs, user,
+    groups, markets, marketLabels, marketOptions, user,
     navTabs, mobileNavigationOrder, settingsSub, settingsSubReady,
     initialNow, initialVersion, initialSymbol, initialCelebAvatars, initialCelebs, initialUser,
     initialWatchGroups, initialPasskeys, initialFundBalances,
@@ -1051,7 +1031,7 @@ export default function RecordsApp({
   const independentPanelStamps: Partial<Record<TabKey, object>> = {
     settings: settingsPanelDataStamp, "data-management": dataManagementPanelDataStamp, global: globalPanelDataStamp,
     trading: feedPanelDataStamp, celebs: celebsPanelDataStamp, earnings: earningsPanelDataStamp,
-    users: managementPanelDataStamp,
+    activities: managementPanelDataStamp, users: managementPanelDataStamp,
     library: managementPanelDataStamp, cards: managementPanelDataStamp
   };
 
@@ -1090,7 +1070,7 @@ export default function RecordsApp({
   // 实测把「繁體」改成了「繁体」），React 一比对就报 Hydration failed。站内的繁简 / 英文切换不受影响。
   return (
     <>
-    <div translate="no" data-sidebar-collapsed={platformSidebarCollapsed ? "true" : "false"} data-tablet-device={tabletDevice ? "true" : "false"} data-tablet-sidebar-collapsed={tabletSidebarCollapsed === true ? "true" : "false"} data-tablet-sidebar-side={tabletSidebarSide === "right" ? "right" : "left"} className={`records-app notranslate flex items-start${activeTab === "settings" ? " is-settings" : ""}`}>
+    <div translate="no" data-active-workspace={activeTab} data-sidebar-collapsed={platformSidebarCollapsed ? "true" : "false"} data-tablet-device={tabletDevice ? "true" : "false"} data-tablet-sidebar-collapsed={tabletSidebarCollapsed === true ? "true" : "false"} data-tablet-sidebar-side={tabletSidebarSide === "right" ? "right" : "left"} className={`records-app notranslate flex items-start${activeTab === "settings" ? " is-settings" : ""}`}>
       {/* 桌面侧边导航 */}
       <aside className={`fire-sidebar sticky top-[88px] hidden w-[240px] flex-none lg:flex ${activeTab === "settings" ? "is-settings" : ""}`}>
         <PlatformSidebarHeader key={user?.id || "guest"} collapsed={platformSidebarCollapsed} onToggle={() => tabletDevice ? setTabletSidebarCollapsed(value => !value) : setSidebarCollapsed(value => !value)} items={sidebarTabs} onSelect={key => selectTab(key as TabKey)} admin={user?.role === "admin"} ownerId={user?.id || "guest"} onSettings={(sub, anchor) => anchor ? activateWorkspace("settings", "link", `/settings?${new URLSearchParams({ sub, anchor })}`) : navigateTo("settings", sub)} title={initialSettings.logoText || "Alcor"} />
@@ -1164,7 +1144,6 @@ export default function RecordsApp({
               marketLabels={marketLabels}
               marketOptions={marketOptions}
               onMarketsChange={applyMarkets}
-              onOrdersChanged={reloadActivities}
               initialFundBalances={initialFundBalances}
               valuationReady={valuationReady}
             />
@@ -1211,7 +1190,7 @@ export default function RecordsApp({
               initialQuotes={quotes}
             /></MobileBackGesture>
           )}
-          {activeTab === "activities" && <ActivitiesView userLogs={userLogs} systemLogs={systemLogs} isAdmin={user?.role === "admin"} onRefresh={reloadActivities} initialCheckedAt={initialTab === "activities" && initialWorkspace.logs ? initialNow : 0} />}
+          {activeTab === "activities" && (user.role === "admin" ? <div className="w-full max-w-[1040px]"><ApiRequests key={user.id} /></div> : <NoPermission />)}
           {activeTab === "data-management" && <DataManagementView key={user.id} ownerId={user.id} sessionCsrf={sessionCsrf} admin={user.role === "admin"} recordsCount={recordsReady ? records.length : null} onExport={exportJson} />}
           {activeTab === "global" && <GlobalPreviewView initialFx={initialWorkspace.global?.fx} initialNow={initialNow} />}
           {activeTab === "trading" && <FeedView initial={initialFeed} initialNow={initialNow} />}

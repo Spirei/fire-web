@@ -23,9 +23,7 @@ from .security import COOKIE, identity
 
 async def actor(request, db, *, write=False):
     from .legacy_optional_credentials import credentials_present
-    canonical = request.url.path.startswith(("/api/portfolio/", "/api/personal-data-transfer/")) or request.url.path in {
-        "/api/activities/imported", "/api/activities/daily-summary",
-    }
+    canonical = request.url.path.startswith(("/api/portfolio/", "/api/personal-data-transfer/"))
     if "authorization" in request.headers or COOKIE not in request.cookies or not canonical:
         credentials_present(request)
     if request.headers.get("authorization", "").startswith("Bearer fat_"):

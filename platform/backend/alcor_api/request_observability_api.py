@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg import Error as PostgresError
+from psycopg.errors import SerializationFailure
 from psycopg_pool import PoolTimeout, TooManyRequests
 
 from .api_documents import legacy_docs_user
@@ -72,7 +73,7 @@ def filters(params, now):
     }
 
 
-async def snapshot(conn, params, now=None, *, include_timing=False):
+async def snapshot(conn, params, now=None, *, include_timing=False, include_import=True):
     now = now or datetime.now(UTC)
     f = filters(params, now)
     today = (now + timedelta(hours=8)).date()
@@ -100,23 +101,25 @@ async def snapshot(conn, params, now=None, *, include_timing=False):
     suffix = " AND " + " AND ".join(parts) if parts else ""
     where = "unit='day' AND bucket>=%s AND bucket<%s" + suffix
     range_args = [from_at, until, *args]
-    summary = await (
+    by_source = await (
         await conn.execute(
-            'SELECT coalesce(sum(count),0)::bigint AS total,coalesce(sum(count) FILTER(WHERE status>=400),0)::bigint AS errors,coalesce(sum(count) FILTER(WHERE status>=500),0)::bigint AS "serverErrors",coalesce(sum(total_ms)/nullif(sum(count),0),0)::float8 AS "averageMs" FROM request_rollups WHERE '
-            + where,
+            """SELECT source, sum(count)::bigint AS total,
+                      coalesce(sum(count) FILTER (WHERE status>=400),0)::bigint AS errors,
+                      coalesce(sum(count) FILTER (WHERE status>=500),0)::bigint AS server_errors,
+                      sum(total_ms) AS total_ms
+               FROM request_rollups WHERE """ + where + " GROUP BY source",
             range_args,
         )
-    ).fetchone()
-    summary["sources"] = dict.fromkeys(("web", "ios", "app", "other"), 0)
-    for row in await (
-        await conn.execute(
-            "SELECT source,sum(count)::bigint AS count FROM request_rollups WHERE "
-            + where
-            + " GROUP BY source",
-            range_args,
-        )
-    ).fetchall():
-        summary["sources"][row["source"]] = row["count"]
+    ).fetchall()
+    total_requests = sum(row["total"] for row in by_source)
+    sources = dict.fromkeys(("web", "ios", "app", "other"), 0)
+    sources.update({row["source"]: row["total"] for row in by_source})
+    summary = {
+        "total": total_requests, "errors": sum(row["errors"] for row in by_source),
+        "serverErrors": sum(row["server_errors"] for row in by_source),
+        "averageMs": sum(row["total_ms"] for row in by_source) / total_requests if total_requests else 0,
+        "sources": sources,
+    }
     endpoints = await (
         await conn.execute(
             'SELECT path,method,sum(count)::bigint AS count,sum(CASE WHEN status>=400 THEN count ELSE 0 END)::bigint AS errors,(sum(total_ms)/sum(count))::float8 AS "averageMs" FROM request_rollups WHERE '
@@ -163,18 +166,20 @@ async def snapshot(conn, params, now=None, *, include_timing=False):
             [('YYYY-MM-DD"T"HH24:00' if hourly else "YYYY-MM-DD"), unit, from_at, until, *args],
         )
     ).fetchall()
-    heat = await (
-        await conn.execute(
-            "SELECT to_char(bucket AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS day,sum(count)::bigint AS count FROM request_rollups WHERE unit='day' AND bucket>=%s AND bucket<%s"
-            + suffix
-            + " GROUP BY bucket",
-            [
-                datetime(f["year"], 1, 1, tzinfo=from_at.tzinfo),
-                datetime(f["year"] + 1, 1, 1, tzinfo=from_at.tzinfo),
-                *args,
-            ],
-        )
-    ).fetchall()
+    heat = []
+    if params.get("heatmap") != "0":
+        heat = await (
+            await conn.execute(
+                "SELECT to_char(bucket AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS day,sum(count)::bigint AS count FROM request_rollups WHERE unit='day' AND bucket>=%s AND bucket<%s"
+                + suffix
+                + " GROUP BY bucket",
+                [
+                    datetime(f["year"], 1, 1, tzinfo=from_at.tzinfo),
+                    datetime(f["year"] + 1, 1, 1, tzinfo=from_at.tzinfo),
+                    *args,
+                ],
+            )
+        ).fetchall()
     return {
         "revision": state["revision"],
         "aggregateRevision": state["aggregate_revision"],
@@ -193,7 +198,7 @@ async def snapshot(conn, params, now=None, *, include_timing=False):
         "lostBuffered": state["lost"],
         "crashLossKnown": False,
         "rollupPending": state["aggregate_revision"] < state["revision"],
-        "legacyImport": await legacy_import(conn),
+        **({"legacyImport": await legacy_import(conn)} if include_import else {}),
     }
 
 
@@ -272,6 +277,19 @@ def mount_request_observability(app, settings, db):
             return None, legacy_fail(40301, "需要管理员权限", 403)
         return who, None
 
+    async def read_snapshot(request, who, *, include_timing, include_import):
+        # A concurrent session update can invalidate the first repeatable-read snapshot.
+        # Recheck the same admin identity in a fresh transaction on the one safe retry.
+        for attempt in range(2):
+            try:
+                async with db.connection() as conn, conn.transaction():
+                    await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    await lock_mutation_identity(conn, who, require_admin=True)
+                    return await snapshot(conn, request.query_params, include_timing=include_timing, include_import=include_import)
+            except SerializationFailure:
+                if attempt:
+                    raise
+
     @app.get("/api/request-logs")
     async def read(request: Request, response: Response):
         if legacy_logs_client(request):
@@ -280,10 +298,7 @@ def mount_request_observability(app, settings, db):
                 return denied
             include_timing = request.headers.get("x-alcor-request-log-timing") == "1"
             try:
-                async with db.connection() as conn, conn.transaction():
-                    await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                    await lock_mutation_identity(conn, who, require_admin=True)
-                    value = await snapshot(conn, request.query_params, include_timing=include_timing)
+                value = await read_snapshot(request, who, include_timing=include_timing, include_import=False)
             except HTTPException as exc:
                 if exc.status_code == 403:
                     return legacy_fail(40301, "需要管理员权限", 403)
@@ -294,10 +309,7 @@ def mount_request_observability(app, settings, db):
                 return legacy_fail(50001, "请求日志读取失败", 500)
             return legacy_ok(legacy_snapshot(value, include_timing=include_timing))
         who = await admin(request)
-        async with db.connection() as conn, conn.transaction():
-            await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            await lock_mutation_identity(conn, who, require_admin=True)
-            value = await snapshot(conn, request.query_params, include_timing=True)
+        value = await read_snapshot(request, who, include_timing=True, include_import=True)
         value["localCollector"] = app.state.request_observations.status()
         response.headers["Cache-Control"] = "no-store, private"
         return {"code": 0, "message": "ok", "data": value}

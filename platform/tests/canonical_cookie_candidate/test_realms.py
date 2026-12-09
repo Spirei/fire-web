@@ -22,8 +22,8 @@ async def setup(app,db,settings,admin):
             await conn.execute('INSERT INTO legacy_flat_order_operations(owner_id,request_id,fingerprint,result)VALUES(%s,%s,%s,%s)',(owner,flat_id,'b'*64,Jsonb(result)))
     return token,[('/api/watch-groups',200),('/api/watch-groups/'+gid+'/icon',200),
         ('/api/portfolio/record-imports/capabilities',200),('/api/request-logs',200),('/api/system/api-docs',200),
-        ('/api/activities',200),('/api/market/operations/'+market_id,200),
-        ('/api/trading/history/operations/'+flat_id,200),('/api/feed',200),('/api/activities/imported',200),('/api/activities/daily-summary',200),
+        ('/api/market/operations/'+market_id,200),
+        ('/api/trading/history/operations/'+flat_id,200),('/api/feed',200),
         ('/api/portfolio/overview',200),('/api/personal-data-transfer/export',200),
         ('/api/portfolio/records/export',200),('/api/trading/history/export',200),
         ('/api/trading/history/import/operations/'+str(uuid4()),404),

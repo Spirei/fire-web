@@ -109,7 +109,7 @@ else
   echo "SKIP 外部行情、公开内容与汇率：隔离实例未接入真实数据源，来源策略由后端回归验证。"
 fi
 
-for API in /api/records /api/activities /api/settings /api/cards/holdings /api/cards/amounts /api/cards/wallet; do
+for API in /api/records /api/settings /api/cards/holdings /api/cards/amounts /api/cards/wallet; do
   check "${API} 未登录拒绝" 401 "$(code "$BASE$API")"
   check "${API} 登录读取" 200 "$(code -b "$JAR_ACCOUNT" "$BASE$API")"
 done

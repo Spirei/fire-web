@@ -23,7 +23,7 @@ async def test_real_http_route_template_privacy_pg_restart_and_worker(client, ad
     )
     oversized = await client.post("/api/session/login", content=b"x" * 70000)
     assert oversized.status_code == 413
-    denied = await client.get("/api/activities", headers={"Origin": "https://unapproved.example.invalid"})
+    denied = await client.post("/api/session/login", json={"login": "Synthetic", "password": "Synthetic9Pass"}, headers={"Origin": "https://unapproved.example.invalid"})
     assert denied.status_code == 403
     observations = app.state.request_observations
     await observations.flush()
@@ -35,7 +35,7 @@ async def test_real_http_route_template_privacy_pg_restart_and_worker(client, ad
             r["path"] == "/api/[unmatched]" and r["status"] == 404 and r["source"] == "web" for r in rows
         )
         assert any(r["path"] == "/api/session/login" and r["status"] == 413 for r in rows)
-        assert any(r["path"] == "/api/activities" and r["status"] == 403 for r in rows)
+        assert any(r["path"] == "/api/session/login" and r["status"] == 403 for r in rows)
         assert probe not in str(rows)
         before = await snapshot(conn, {})
         assert before["rollupPending"]
@@ -139,16 +139,16 @@ async def test_admin_snapshot_get_does_not_flush_queue_or_rollup_prune_or_write_
 
     obs = app.state.request_observations
     await obs.flush()
-    obs.record("/api/still-buffered/{id}", "GET", "other", 200, 1)
-    pending = len(obs.queue)
     # Hold the collector serialization row so its independent timer cannot make
     # an unrelated operational write during this read-only HTTP proof.
     async with db.connection() as conn, conn.transaction():
         await conn.execute("SELECT singleton FROM request_rollup_state WHERE singleton FOR UPDATE")
+        obs.record("/api/still-buffered/{id}", "GET", "other", 200, 1)
+        pending = obs.status()["buffered"]
         before = await tables_and_hashes(conn)
         result = await client.get("/api/request-logs")
         assert result.status_code == 200, result.text
-        assert len(obs.queue) == pending
+        assert obs.status()["buffered"] == pending
         assert await tables_and_hashes(conn) == before
         assert result.json()["data"]["localCollector"]["buffered"] == pending
 
@@ -175,3 +175,74 @@ async def test_request_log_sort_by_status_and_duration_keeps_default_time_order(
         assert [row["id"] for row in default["logs"]] == sorted(
             [row["id"] for row in default["logs"]], reverse=True
         )
+
+
+async def test_ios_entry_paths_in_logs_rankings_and_filters(client, admin, app, db):
+    from collections import Counter
+    from alcor_api.config import ROOT
+
+    headers = {"user-agent": "Alcor CFNetwork Darwin"}
+    paths = [
+        "/api/app/auth/config", "/api/app/auth/config", "/api/v2/auth/config", "/api/v1/auth/config",
+        "/api/app/account-assets/trading-cycle", "/api/v2/account-assets/trading-cycle",
+        "/api/app/records/private-record-id", "/api/v2/records/private-record-id",
+        "/api/app/market/sources", "/api/app/unknown-private-record-id",
+    ]
+    # Model both already-aggregated and pending pre-upgrade rows on the same day.
+    obs = app.state.request_observations
+    obs.record("/api/v2/account-assets/trading-cycle", "GET", "ios", 200, 2)
+    await obs.flush()
+    await rollup(db)
+    obs.record("/api/v2/account-assets/trading-cycle", "GET", "ios", 200, 3)
+    await obs.flush()
+    migration = ROOT / "migrations/0183_request_entry_paths.sql"
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute(migration.read_text())
+    for path in paths:
+        await client.get(path + "?probe=private-value", headers=headers)
+    await obs.flush()
+    await rollup(db)
+    for query, expected in (
+        ("/api/app/", {"/api/app/auth/config": 2, "/api/app/account-assets/trading-cycle": 1,
+                       "/api/app/records/{record_id}": 1, "/api/app/market/sources": 1,
+                       "/api/app/[unmatched]": 1}),
+        ("/api/v2/", {"/api/v2/auth/config": 1, "/api/v2/account-assets/trading-cycle": 1,
+                      "/api/v2/records/{record_id}": 1}),
+        ("/api/v1/", {"/api/v1/auth/config": 1}),
+        ("入口未知", {"入口未知/v2/account-assets/trading-cycle": 2}),
+    ):
+        response = await client.get("/api/request-logs", params={"rSource": "ios", "rQ": query})
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert Counter(row["path"] for row in data["logs"]) == expected
+        assert {r["path"]: r["count"] for r in data["endpoints"]} == expected
+        assert data["summary"]["total"] == data["summary"]["sources"]["ios"] == sum(expected.values())
+        assert "private-record-id" not in response.text and "private-value" not in response.text
+        assert sum(data["heatmap"].values()) == sum(expected.values())
+        compact = await client.get("/api/request-logs", params={"rSource": "ios", "rQ": query, "heatmap": "0"})
+        assert compact.status_code == 200
+        assert compact.json()["data"]["heatmap"] == {}
+        assert compact.json()["data"]["summary"] == data["summary"]
+
+
+
+async def test_admin_snapshot_recovers_from_concurrent_session_update(client, admin, app, db, monkeypatch):
+    from alcor_api import request_observability_api as api
+
+    lock = api.lock_mutation_identity
+    attempts = 0
+
+    async def concurrent_update(conn, who, **options):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            # Establish the old snapshot before another connection renews this session.
+            await conn.execute("SELECT 1 FROM sessions WHERE token_hash=%s", (who.token_hash,))
+            async with db.connection() as writer:
+                await writer.execute("UPDATE sessions SET expires_at=expires_at + interval '1 second' WHERE token_hash=%s", (who.token_hash,))
+        return await lock(conn, who, **options)
+
+    monkeypatch.setattr(api, "lock_mutation_identity", concurrent_update)
+    response = await client.get("/api/request-logs")
+    assert response.status_code == 200, response.text
+    assert response.json()["code"] == 0 and attempts == 2

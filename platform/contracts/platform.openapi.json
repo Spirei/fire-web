@@ -6568,38 +6568,6 @@
         }
       }
     },
-    "/api/activities/imported": {
-      "get": {
-        "summary": "Imported Activity",
-        "operationId": "imported_activity_api_activities_imported_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/activities": {
-      "get": {
-        "summary": "Activity",
-        "operationId": "activity_api_activities_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v2/account-sync": {
       "get": {
         "summary": "Legacy Signals",
@@ -12262,38 +12230,6 @@
       "get": {
         "summary": "Series",
         "operationId": "series_api_portfolio_series_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/activities/daily-summary": {
-      "get": {
-        "summary": "Read",
-        "operationId": "legacy_activities_daily_summary",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/portfolio/daily-summary": {
-      "get": {
-        "summary": "Read",
-        "operationId": "portfolio_daily_summary",
         "responses": {
           "200": {
             "description": "Successful Response",

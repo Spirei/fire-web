@@ -477,8 +477,6 @@ def create_app(settings: Settings | None = None):
     mount_api_documents(app, settings, db)
     from .request_observability_api import mount_request_observability
     mount_request_observability(app, settings, db)
-    from .activity_api import mount_activity
-    mount_activity(app, settings, db)
     from .account_sync_api import mount_account_sync
     mount_account_sync(app, settings, db, rate_limit)
     from .feed_api import mount_feed
@@ -557,8 +555,6 @@ def create_app(settings: Settings | None = None):
     mount_native_portfolio_analysis(app, db, app.state.market_authority)
     from .native_trading_cycle import mount as mount_native_trading_cycle
     mount_native_trading_cycle(app, db, app.state.market_authority)
-    from .daily_activity_summary_api import mount_daily_activity_summary
-    mount_daily_activity_summary(app, db)
     from .legacy_portfolio_analysis import mount_legacy_portfolio_analysis
     mount_legacy_portfolio_analysis(app, db, app.state.market_authority)
     from .legacy_monthly_kline import mount_legacy_monthly_kline

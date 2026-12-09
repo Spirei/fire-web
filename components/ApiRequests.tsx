@@ -17,7 +17,8 @@ const FILTER_KEYS: Record<keyof RequestFilters, string> = { period: "rPeriod", s
 const fmt = (value: number) => value.toLocaleString("zh-CN");
 const ms = (value: number) => value >= 1000 ? `${(value / 1000).toFixed(2)} s` : `${Math.round(value)} ms`;
 const time = (value: number) => new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(value);
-const stamp = (value: number) => new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(value);
+const logStamp = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const stamp = (value: number) => logStamp.format(value);
 
 function filterParams(filters: RequestFilters) {
   const params = new URLSearchParams();
@@ -32,7 +33,7 @@ function filterParams(filters: RequestFilters) {
 function sameLogPage(left: string, right: string) {
   if (left === right) return true;
   const previous = new URLSearchParams(left), next = new URLSearchParams(right);
-  for (const field of ["rSort", "rDir"]) { previous.delete(field); next.delete(field); }
+  for (const field of ["rSort", "rDir", "heatmap"]) { previous.delete(field); next.delete(field); }
   return previous.toString() === next.toString();
 }
 
@@ -83,24 +84,29 @@ export default function ApiRequests({ standalone = false }: { standalone?: boole
   const searchParams = useSearchParams();
   const query = searchParams.toString();
   const filters = useMemo(() => parseRequestFilters(new URLSearchParams(query)), [query]);
-  const filterKey = filterParams(filters).toString();
+  const [showCalendar, setShowCalendar] = useState(false);
+  const requestParams = filterParams(filters);
+  if (!showCalendar) requestParams.set("heatmap", "0");
+  const filterKey = requestParams.toString();
+  const keyRef = useRef(filterKey);
+  keyRef.current = filterKey;
   const [result, setResult] = useState<{ key: string; snapshot: RequestSnapshot } | null>(null);
   const snapshot = foreground && result && sameLogPage(result.key, filterKey) ? result.snapshot : null;
-  const sorting = Boolean(snapshot && result?.key !== filterKey);
+  const visibleQuery = new URLSearchParams(result?.key);
+  const sorting = Boolean(snapshot && (visibleQuery.get("rSort") !== requestParams.get("rSort") || visibleQuery.get("rDir") !== requestParams.get("rDir")));
   const searchInput = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   useEffect(() => {
     const input = searchInput.current;
     if (input && !composing.current && input.value.trim() !== filters.q) input.value = filters.q;
   }, [filters.q]);
+  const calendarId = useId();
   const [error, setError] = useState("");
   const [blocked, setBlocked] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [checkedAt, setCheckedAt] = useState(0);
   const [live, setLive] = usePersistedState("fire:api-requests:live", true);
   const [connection, setConnection] = useState<"connecting" | "live" | "reconnecting" | "paused">("connecting");
-  const filtersRef = useRef(filters);
-  filtersRef.current = filters;
   const flight = useRef<AbortController | null>(null);
   const flightKey = useRef("");
   const changedDuringRead = useRef(false);
@@ -114,7 +120,7 @@ export default function ApiRequests({ standalone = false }: { standalone?: boole
 
   const refresh = useCallback(async () => {
     if (!foregroundRef.current || document.hidden) return;
-    const key = filterParams(filtersRef.current).toString();
+    const key = keyRef.current;
     if (flight.current && !flight.current.signal.aborted && flightKey.current === key) {
       changedDuringRead.current = true;
       return;
@@ -123,24 +129,31 @@ export default function ApiRequests({ standalone = false }: { standalone?: boole
     const controller = new AbortController(); flight.current = controller;
     flightKey.current = key;
     setRefreshing(true);
-    const isCurrent = () => !controller.signal.aborted && foregroundRef.current && !document.hidden && key === filterParams(filtersRef.current).toString();
+    const isCurrent = () => !controller.signal.aborted && foregroundRef.current && !document.hidden && key === keyRef.current;
     const deadline = setTimeout(() => {
       if (isCurrent()) setError("请求日志读取超时，请重试");
       controller.abort();
     }, 20_000);
     try {
-      const response = await fetch(`/api/request-logs?${key}`, { cache: "no-store", signal: controller.signal, headers: { "x-alcor-request-log-timing": "1" } });
+      const read = () => fetch(`/api/request-logs?${key}`, { cache: "no-store", signal: controller.signal, headers: { "x-alcor-request-log-timing": "1" } });
+      let response = await read();
+      if ([502, 503, 504].includes(response.status) && isCurrent()) {
+        await response.body?.cancel();
+        response = await read();
+      }
       if (!isCurrent()) return;
-      if (response.status === 401 || response.status === 403) {
+      if (response.redirected || response.status === 401 || response.status === 403) {
         setBlocked(true);
         setResult(null);
         setCheckedAt(0);
         confirmed.current = { key: "", at: 0 };
         throw new Error(response.status === 403 ? "需要管理员权限才能查看请求日志" : "请先登录再查看请求日志");
       }
-      const data = await response.json();
+      const data = await response.json().catch(() => null);
       if (!isCurrent()) return;
-      if (!response.ok || data.code !== 0) throw new Error(data.message || "请求日志读取失败");
+      if (!response.ok || data?.code !== 0 || !data.data) {
+        throw new Error(typeof data?.message === "string" ? data.message : "请求日志暂时无法读取，请重试");
+      }
       setBlocked(false);
       loadingShape.current = { rows: data.data.logs.length, endpoints: data.data.endpoints.length };
       const at = Date.now(); confirmed.current = { key, at };
@@ -170,7 +183,7 @@ export default function ApiRequests({ standalone = false }: { standalone?: boole
   useEffect(() => {
     if (foreground) {
       setError("");
-      if (confirmed.current.key !== filterKey || Date.now() - confirmed.current.at >= 30_000) scheduleRefresh(180, true);
+      if (confirmed.current.key !== filterKey || Date.now() - confirmed.current.at >= 30_000) scheduleRefresh(0, true);
     } else {
       setRefreshing(false);
       setResult(null);
@@ -196,7 +209,7 @@ export default function ApiRequests({ standalone = false }: { standalone?: boole
       events.onopen = () => { if (!stopped) setConnection("live"); };
       events.addEventListener("change", () => { if (!stopped) scheduleRefresh(); });
       events.onerror = () => { if (!stopped) { setConnection("reconnecting"); scheduleRefresh(); } };
-      if (confirmed.current.key !== filterParams(filtersRef.current).toString() || Date.now() - confirmed.current.at >= 30_000) scheduleRefresh();
+      if (confirmed.current.key !== keyRef.current || Date.now() - confirmed.current.at >= 30_000) scheduleRefresh();
     };
     open();
     // EventSource reconnects itself. This bounded fallback also works behind buffering proxies.
@@ -251,19 +264,23 @@ export default function ApiRequests({ standalone = false }: { standalone?: boole
   const safePage = snapshot?.pagination.page || filters.page;
 
   return <div className="rq-dashboard">
-    <header className="rq-header"><div className="rq-title"><span className="rq-title-icon"><IconActivity size={22} stroke={1.6} /></span><div>{standalone ? <h1>API 请求</h1> : <h2>API 请求</h2>}{snapshot && checkedAt > 0 && <span className="rq-meta">更新于 {time(checkedAt)}</span>}</div></div>
+    <header className="rq-header"><div className="rq-title"><div>{standalone ? <h1>API 请求</h1> : <h2>API 请求</h2>}{snapshot && checkedAt > 0 && <span className="rq-meta">更新于 {time(checkedAt)}</span>}</div></div>
       <div className="rq-actions">
         {standalone && <ThemeToggle />}
         <button type="button" className="rq-live rq-control" aria-pressed={live} disabled={blocked} onClick={() => setLive(!live)} title={live ? "暂停实时刷新" : "开启实时刷新"}>
           {live ? <><i className={`rq-live-dot ${connection === "live" ? "is-live" : ""}`} /><IconPlayerPause size={13} /></> : <IconPlayerPlay size={14} />}{!live || connection === "paused" ? "已暂停" : connection === "connecting" ? "连接中" : connection === "reconnecting" ? "重连中" : "实时"}
         </button>
         <button type="button" className="rq-icon-button" aria-label="刷新请求日志" title="刷新" disabled={refreshing} onClick={() => scheduleRefresh(0, true)}><IconRefresh size={17} className={refreshing ? "rq-spinning" : ""} /></button>
-        <Link className="rq-icon-button" href={standalone ? "/activities?scope=requests" : `/api-requests?${filterParams(filters)}`} aria-label={standalone ? "返回日志" : "打开 API 请求页"} title={standalone ? "返回日志" : "独立页面"}>{standalone ? <IconArrowLeft size={17} /> : <IconArrowUpRight size={17} />}</Link>
+        <Link className="rq-icon-button" href={standalone ? `/activities?${filterParams(filters)}` : `/api-requests?${filterParams(filters)}`} aria-label={standalone ? "返回日志" : "打开 API 请求页"} title={standalone ? "返回日志" : "独立页面"}>{standalone ? <IconArrowLeft size={17} /> : <IconArrowUpRight size={17} />}</Link>
       </div>
     </header>
     {error && <div role="alert" className="rq-error">{error}{snapshot && " · 显示上次读取结果"}</div>}
     {sorting && !error && <p role="status" className="rq-meta">正在更新排序</p>}
     {!blocked && <>
+      <div className="rq-entry-filters" role="group" aria-label="按客户端入口筛选">
+        {["", "/api/app/", "/api/v2/"].map(path => <button key={path} type="button" aria-pressed={filters.q === path}
+          onClick={() => change({ q: path })}>{path ? path.slice(0, -1) : "全部入口"}</button>)}
+      </div>
       <div className="rq-filters">
         <AppSelect ariaLabel="请求时间范围" value={filters.period} options={[{ value: "today", label: "今天" }, { value: "7d", label: "近 7 天" }, { value: "30d", label: "近 30 天" }]} onChange={period => change({ period: period as RequestFilters["period"] })} className={selectClass} />
         <AppSelect ariaLabel="请求状态" value={filters.status} options={[{ value: "all", label: "全部状态" }, { value: "success", label: "成功" }, { value: "4xx", label: "客户端错误" }, { value: "5xx", label: "服务端错误" }, { value: "cancelled", label: "连接中断" }]} onChange={status => change({ status: status as RequestFilters["status"] })} className={selectClass} />
@@ -283,29 +300,34 @@ export default function ApiRequests({ standalone = false }: { standalone?: boole
         {[{ name: "请求总数", value: summary ? fmt(summary.total) : "—", className: "" }, { name: "成功率", value: successRate, className: summary?.errors ? summary.errors === summary.total ? "rq-negative" : "rq-caution" : "rq-positive" }, { name: "平均耗时", value: summary?.total ? ms(summary.averageMs) : "—", className: "" }, { name: "服务端错误", value: summary ? fmt(summary.serverErrors) : "—", className: summary?.serverErrors ? "rq-negative" : "" }].map(item => <div key={item.name} className="rq-card rq-stat"><span>{item.name}</span><strong className={item.className}>{item.value}</strong></div>)}
       </section>
       <div className="rq-middle">
-        <section className="rq-card rq-trend"><div className="rq-section-head"><h2>请求趋势</h2><span className="rq-meta">{filters.day || ({ today: "今天", "7d": "近 7 天", "30d": "近 30 天" }[filters.period])}</span></div>
-          <div className="rq-chart">
-            <div className="rq-chart-axis" aria-hidden="true"><span>{fmt(chartMax)}</span><span>{fmt(Math.floor(chartMax / 2))}</span><span>0</span></div>
-            <div className="rq-chart-plot" ref={chartRef} onPointerLeave={() => setChartHover(null)}>
-              <div className="rq-chart-lines" aria-hidden="true"><span /><span /><span /></div>
-              <div className={`rq-chart-bars${hoverRow ? " is-inspecting" : ""}`}>{chart.map((row, index) => <button type="button" className={`rq-chart-slot${chartHover?.index === index ? " is-active" : ""}`} key={row.key} aria-label={`${row.key.replace("T", " ")}，${fmt(row.count)} 次请求，${fmt(row.errors)} 次错误`} aria-describedby={chartHover?.index === index ? tooltipId : undefined} onPointerEnter={event => inspectChart(index, event.clientX)} onPointerMove={event => inspectChart(index, event.clientX)} onFocus={() => inspectChart(index)} onBlur={() => setChartHover(null)} onClick={() => inspectChart(index)}><span className={`rq-chart-bar${row.count ? "" : " is-empty"}`} style={{ height: row.count ? `${row.count / chartMax * 100}%` : undefined }}><i style={{ height: `${row.count ? row.errors / row.count * 100 : 0}%` }} /></span>{index % Math.max(1, Math.floor(chart.length / 5)) === 0 && <span className="rq-chart-label">{row.key.includes("T") ? row.key.slice(11, 16) : row.key.slice(5)}</span>}</button>)}</div>
-              {hoverRow && chartHover && <><div className="rq-chart-cursor" style={{ left: `${(chartHover.index + 0.5) / chart.length * 100}%` }} /><div id={tooltipId} role="tooltip" className="rq-chart-tooltip" style={{ left: chartHover.x }}><time>{hoverRow.key.replace("T", " ")}</time><div><span><i />请求</span><strong>{fmt(hoverRow.count)}</strong></div><div><span><i className="is-error" />错误</span><strong>{fmt(hoverRow.errors)}</strong></div></div></>}
-            </div>
-          </div>
-          <div className="rq-chart-legend"><span><i />请求</span><span><i className="is-error" />错误</span></div>
+        <section className="rq-card rq-ranking"><div className="rq-section-head is-inline"><h2>常用接口</h2><span className="rq-meta">{snapshot ? `${snapshot.endpoints.length} 个` : "—"}</span></div>
+          {snapshot?.endpoints.length ? snapshot.endpoints.map(row => <button type="button" key={`${row.method}:${row.path}`} className="rq-endpoint" onClick={() => change({ q: row.path, method: row.method })}><Method value={row.method} /><ApiPath path={row.path} className="rq-endpoint-path" /><span className="rq-endpoint-track"><i style={{ width: `${row.count / snapshot.endpoints[0].count * 100}%` }} /></span><strong>{fmt(row.count)}</strong><span className="rq-meta">{ms(row.averageMs)}</span></button>) : snapshot ? <div className="rq-empty">暂无请求</div> : Array.from({ length: Math.max(1, loadingShape.current.endpoints) }, (_, index) => <div className="rq-endpoint rq-placeholder" aria-hidden="true" key={index}><i className="rq-skeleton" /></div>)}
         </section>
-        <section className="rq-card rq-sources"><div className="rq-section-head"><h2>请求来源</h2><IconActivity size={17} className="rq-muted" /></div><div className="rq-source-total">{summary ? fmt(summary.total) : "—"}<span>次请求</span></div><div className="rq-source-track">{Object.keys(SOURCE_NAMES).map((key, index) => <i key={key} className={`rq-source-${index}`} style={{ width: `${summary?.total ? summary.sources[key as keyof typeof SOURCE_NAMES] / summary.total * 100 : 0}%` }} />)}</div><div className="rq-source-list">{Object.entries(SOURCE_NAMES).map(([key, label], index) => <div key={key}><span><i className={`rq-source-${index}`} />{label}</span><strong>{summary ? fmt(summary.sources[key as keyof typeof SOURCE_NAMES]) : "—"}</strong></div>)}</div></section>
+        <section className="rq-card rq-sources"><div className="rq-section-head"><h2>请求来源</h2><IconActivity size={17} className="rq-muted" /></div><div className="rq-source-total">{summary ? fmt(summary.total) : "—"}<span>次请求</span></div><div className="rq-source-track">{Object.keys(SOURCE_NAMES).map((key, index) => <i key={key} className={`rq-source-${index}`} style={{ width: `${summary?.total ? summary.sources[key as keyof typeof SOURCE_NAMES] / summary.total * 100 : 0}%` }} />)}</div><div className="rq-source-list">{Object.entries(SOURCE_NAMES).map(([key, label], index) => <button key={key} type="button" aria-label={`筛选来源：${label}`} aria-pressed={filters.source === key}
+            onClick={() => change({ source: filters.source === key ? "all" : key as RequestFilters["source"] })}><span><i className={`rq-source-${index}`} />{label}</span><strong>{summary ? fmt(summary.sources[key as keyof typeof SOURCE_NAMES]) : "—"}</strong></button>)}</div></section>
       </div>
-      <section className="rq-card rq-ranking"><div className="rq-section-head is-inline"><h2>常用接口</h2><span className="rq-meta">{snapshot ? `${snapshot.endpoints.length} 个` : "—"}</span></div>
-        {snapshot?.endpoints.length ? snapshot.endpoints.map(row => <button type="button" key={`${row.method}:${row.path}`} className="rq-endpoint" onClick={() => change({ q: row.path, method: row.method })}><Method value={row.method} /><ApiPath path={row.path} className="rq-endpoint-path" /><span className="rq-endpoint-track"><i style={{ width: `${row.count / snapshot.endpoints[0].count * 100}%` }} /></span><strong>{fmt(row.count)}</strong><span className="rq-meta">{ms(row.averageMs)}</span></button>) : snapshot ? <div className="rq-empty">暂无请求</div> : Array.from({ length: Math.max(1, loadingShape.current.endpoints) }, (_, index) => <div className="rq-endpoint rq-placeholder" aria-hidden="true" key={index}><i className="rq-skeleton" /></div>)}
-      </section>
       <section className="rq-card rq-records"><div className="rq-section-head is-inline"><h2>请求日志</h2><span className="rq-count">{snapshot ? fmt(snapshot.pagination.total) : "—"}</span></div>
         <div className="rq-table-scroll"><table><thead><tr>{sortHeader("time", "时间")}<th>接口</th>{sortHeader("status", "状态")}{sortHeader("duration", "耗时")}<th>来源</th></tr></thead><tbody>{snapshot ? snapshot.logs.map(row => <tr key={row.id}><td><time dateTime={new Date(row.at).toISOString()} title={new Date(row.at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}>{stamp(row.at)}</time></td><td><div className="rq-table-path"><Method value={row.method} /><ApiPath path={row.path} /></div></td><td><span className={`rq-status ${row.status >= 500 ? "is-error" : row.status >= 400 ? "is-warn" : "is-success"}`}>{row.status < 400 && <IconCheck size={11} />}{row.status}</span></td><td className={row.duration >= 1000 ? "rq-slow" : "rq-fast"} title={row.timing || undefined}>{ms(row.duration)}</td><td>{SOURCE_NAMES[row.source]}</td></tr>) : Array.from({ length: Math.max(1, loadingShape.current.rows) }, (_, index) => <tr className="rq-placeholder" aria-hidden="true" key={index}>{[0, 1, 2, 3, 4].map(column => <td key={column}><i className="rq-skeleton" /></td>)}</tr>)}</tbody></table></div>
         {snapshot && !snapshot.logs.length && <div className="rq-empty">{filters.anchor > 0 ? "此分页范围内暂无请求记录" : filters.day && Date.parse(`${filters.day}T23:59:59+08:00`) < snapshot.detailFrom ? "该日期的请求明细已过保留期" : "暂无请求记录"}</div>}
         {snapshot && (totalPages > 1 || filters.anchor > 0) && <div className="rq-pagination"><span>第 {safePage} / {totalPages} 页</span><div>{filters.anchor > 0 && <button type="button" className="rq-control rq-latest" onClick={() => change({ page: 1, anchor: 0 })}>返回最新请求</button>}<button type="button" className="rq-icon-button" disabled={safePage <= 1 || refreshing} aria-label="上一页请求" onClick={() => change({ page: safePage - 1, anchor: safePage === 2 ? 0 : snapshot?.pagination.anchor || 0 })}><IconChevronLeft size={15} /></button><button type="button" className="rq-icon-button" disabled={safePage >= totalPages || refreshing} aria-label="下一页请求" onClick={() => change({ page: safePage + 1, anchor: snapshot?.pagination.anchor || 0 })}><IconChevronRight size={15} /></button></div></div>}
       </section>
-      {snapshot ? <RequestHeatmap counts={snapshot.heatmap} today={snapshot.today} filters={filters} onChange={change} />
-        : <section className="rq-card rq-heatmap"><div className="rq-section-head"><h2>请求热力图</h2><span className="rq-meta">—</span></div></section>}
+      <section className="rq-card rq-trend"><div className="rq-section-head"><h2>请求趋势</h2><span className="rq-meta">{filters.day || ({ today: "今天", "7d": "近 7 天", "30d": "近 30 天" }[filters.period])}</span></div>
+        <div className="rq-chart">
+          <div className="rq-chart-axis" aria-hidden="true"><span>{fmt(chartMax)}</span><span>{fmt(Math.floor(chartMax / 2))}</span><span>0</span></div>
+          <div className="rq-chart-plot" ref={chartRef} onPointerLeave={() => setChartHover(null)}>
+            <div className="rq-chart-lines" aria-hidden="true"><span /><span /><span /></div>
+            <div className={`rq-chart-bars${hoverRow ? " is-inspecting" : ""}`}>{chart.map((row, index) => <button type="button" className={`rq-chart-slot${chartHover?.index === index ? " is-active" : ""}`} key={row.key} aria-label={`${row.key.replace("T", " ")}，${fmt(row.count)} 次请求，${fmt(row.errors)} 次错误`} aria-describedby={chartHover?.index === index ? tooltipId : undefined} onPointerEnter={event => inspectChart(index, event.clientX)} onPointerMove={event => inspectChart(index, event.clientX)} onFocus={() => inspectChart(index)} onBlur={() => setChartHover(null)} onClick={() => inspectChart(index)}><span className={`rq-chart-bar${row.count ? "" : " is-empty"}`} style={{ height: row.count ? `${row.count / chartMax * 100}%` : undefined }}><i style={{ height: `${row.count ? row.errors / row.count * 100 : 0}%` }} /></span>{index % Math.max(1, Math.floor(chart.length / 5)) === 0 && <span className="rq-chart-label">{row.key.includes("T") ? row.key.slice(11, 16) : row.key.slice(5)}</span>}</button>)}</div>
+            {hoverRow && chartHover && <><div className="rq-chart-cursor" style={{ left: `${(chartHover.index + 0.5) / chart.length * 100}%` }} /><div id={tooltipId} role="tooltip" className="rq-chart-tooltip" style={{ left: chartHover.x }}><time>{hoverRow.key.replace("T", " ")}</time><div><span><i />请求</span><strong>{fmt(hoverRow.count)}</strong></div><div><span><i className="is-error" />错误</span><strong>{fmt(hoverRow.errors)}</strong></div></div></>}
+          </div>
+        </div>
+        <div className="rq-chart-legend"><span><i />请求</span><span><i className="is-error" />错误</span></div>
+      </section>
+      <button type="button" className="rq-calendar-toggle" aria-expanded={showCalendar} aria-controls={calendarId}
+        onClick={() => setShowCalendar(open => !open)}><IconChevronRight size={15} />年度请求热力图</button>
+      <div id={calendarId} hidden={!showCalendar}>
+        {showCalendar && visibleQuery.has("heatmap") && <span className="rq-meta" role="status">正在读取年度统计</span>}
+        {showCalendar && !visibleQuery.has("heatmap") && snapshot && <RequestHeatmap counts={snapshot.heatmap} today={snapshot.today} filters={filters} onChange={change} />}
+      </div>
     </>}
   </div>;
 }
