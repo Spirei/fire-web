@@ -275,7 +275,9 @@ async def test_factor_login_waits_for_user_before_locking_a_challenge_that_manag
                     async with asyncio.timeout(3):
                         while not await (
                             await monitor.execute(
-                                "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT * FROM users WHERE id=%%FOR UPDATE'"
+                                "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() "
+                                "AND wait_event_type='Lock' AND %s=ANY(pg_blocking_pids(pid))",
+                                (holder.info.backend_pid,),
                             )
                         ).fetchone():
                             await asyncio.sleep(0.01)
