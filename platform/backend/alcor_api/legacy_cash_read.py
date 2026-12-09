@@ -2,12 +2,15 @@
 
 import hashlib
 import json
+import logging
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
+from psycopg.errors import DeadlockDetected, LockNotAvailable, QueryCanceled, SerializationFailure
+from psycopg_pool import PoolTimeout, TooManyRequests
 
 from .broker_accounts import broker_account
 from .cash_ledger import CashLedger, add
@@ -311,7 +314,7 @@ async def history_read(db, who, account_id, query):
 def mount_legacy_cash_reads(app):
     service = CashLedger(app.state.db)
 
-    async def respond(request, version, accountId, *, history=False):
+    async def read_once(request, version, accountId, *, history=False):
         headers = {
             "Cache-Control": "no-store, private",
             "Vary": "Authorization",
@@ -391,10 +394,22 @@ def mount_legacy_cash_reads(app):
                 status_code=exc.status_code,
                 headers=headers,
             )
-        except Exception:  # noqa: BLE001 -- stable legacy boundary never exposes database/input details
+        except (DeadlockDetected, SerializationFailure, LockNotAvailable, QueryCanceled, PoolTimeout, TooManyRequests):
+            raise
+        except Exception as exc:  # Keep financial details out of both logs and response.
+            logging.getLogger(__name__).warning("cash_read_failed type=%s request_id=%s",
+                type(exc).__name__, getattr(request.state, "request_id", ""))
             return JSONResponse(
                 {"code": 50001, "message": "资金未确认，请查询原UUID回执"}, status_code=500, headers=headers
             )
+
+    async def respond(request, version, accountId, *, history=False):
+        try:
+            return await read_once(request, version, accountId, history=history)
+        except (SerializationFailure, DeadlockDetected):
+            # This GET has no side effects. Recheck the bearer and current
+            # account in a fresh transaction after a concurrent commit.
+            return await read_once(request, version, accountId, history=history)
 
     @app.get("/api/v{version}/broker-accounts/{accountId}/cash")
     async def account_cash(request: Request, version: int, accountId: str):

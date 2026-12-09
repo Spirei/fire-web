@@ -116,3 +116,15 @@ async def test_native_login_and_factor_can_complete_during_account_read(db, sett
     profile = await client.get('/api/app/auth/me', headers={'authorization': 'Bearer ' + token})
     assert profile.status_code == 200
     assert profile.json()['data']['id'] == fixture['users'][0]['id']
+
+
+async def test_app_refresh_during_unrelated_account_read(client, db, admin):
+    from test_legacy_devices import grant
+    pair = await grant(db, admin, 'portfolio.read')
+    async with db.connection() as reader, reader.transaction():
+        await reader.execute('SELECT id FROM users WHERE id=%s FOR SHARE', (admin,))
+        response = await client.post('/api/app/auth/token', json={
+            'client_id': 'fire-ios', 'grant_type': 'refresh_token', 'refresh_token': pair['refresh_token'],
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()['data']['grant_id'] == pair['grant_id']

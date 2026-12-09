@@ -119,4 +119,8 @@ class LegacyAssetAuthority(BrokerMetadata):
 
     async def snapshot(self,who,options=None):
         from .legacy_asset_snapshot import snapshot
-        return await snapshot(self,who,options or {})
+        from psycopg.errors import SerializationFailure, DeadlockDetected
+        try:
+            return await snapshot(self,who,options or {})
+        except (SerializationFailure, DeadlockDetected):
+            return await snapshot(self,who,options or {})

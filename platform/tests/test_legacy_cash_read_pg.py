@@ -123,3 +123,24 @@ async def test_legacy_cash_owner_unknown_true_zero_original_opening_kind_and_rea
     assert (
         await client.get(f"/api/v2/broker-accounts/{identifier}/cash", headers=bearer(denied))
     ).status_code == 403
+
+
+async def test_cash_reopens_transaction_once_after_serialization_change(client, admin, db, monkeypatch):
+    from alcor_api import legacy_cash_read
+    from psycopg.errors import SerializationFailure
+    identifier = await account(client)
+    pair = await grant(db, admin, "portfolio.read")
+    lock = legacy_cash_read.source_read_lock
+    calls = 0
+
+    async def changed_once(conn, who):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise SerializationFailure()
+        return await lock(conn, who)
+
+    monkeypatch.setattr(legacy_cash_read, "source_read_lock", changed_once)
+    reply = await client.get(f"/api/v2/broker-accounts/{identifier}/cash", headers=bearer(pair))
+    assert calls == 2 and reply.status_code == 200, reply.text
+    assert reply.json()["data"]["accountKind"] == "real"

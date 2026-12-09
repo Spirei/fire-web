@@ -49,8 +49,11 @@ async def security_stamp(conn,user):
 
 async def token_pair(conn,grant_id):
     access,refresh=opaque('fat_'),opaque('frt_')
-    await conn.execute("INSERT INTO identity_app_access_tokens(token_hash,grant_id,expires_at) VALUES(%s,%s,clock_timestamp()+interval '15 minutes')",(digest(access),grant_id))
-    await conn.execute('INSERT INTO identity_app_refresh_tokens(token_hash,grant_id) VALUES(%s,%s)',(digest(refresh),grant_id))
+    await conn.execute("""WITH issued AS (
+        INSERT INTO identity_app_access_tokens(token_hash,grant_id,expires_at)
+        VALUES(%s,%s,clock_timestamp()+interval '15 minutes') RETURNING grant_id
+    ) INSERT INTO identity_app_refresh_tokens(token_hash,grant_id)
+      SELECT %s,grant_id FROM issued""", (digest(access), grant_id, digest(refresh)))
     return {'access_token':access,'refresh_token':refresh,'token_type':'Bearer','expires_in':900,'grant_id':grant_id}
 
 
@@ -96,14 +99,15 @@ def grant_proof_valid(row):
     return row['security_stamp']==stamp and row['passkey_present']
 
 
-async def active_grant(conn,grant_id,*,lock=False,shared=False):
+async def active_grant(conn,grant_id,*,lock=False,shared=False,rotating=False):
     predicate,params='g.id=%s',(grant_id,)
     if lock or shared:
         # Sync and broker readers already hold the owner before their grant.
         # A joined FOR UPDATE can instead lock g first and then wait for u,
         # deadlocking those readers. Establish the same explicit row order for
         # every native proof, including token rotation and consent operations.
-        mode='SHARE' if shared else 'UPDATE'
+        # Rotation updates the grant and refresh token, never the user.
+        mode='SHARE' if shared or rotating else 'UPDATE'
         owner=await(await conn.execute(
             'SELECT id FROM users WHERE id=(SELECT user_id FROM identity_app_grants WHERE id=%s) FOR '+mode,
             (grant_id,),
@@ -113,7 +117,8 @@ async def active_grant(conn,grant_id,*,lock=False,shared=False):
         # a changed relationship instead of locking an unverified second owner.
         predicate+=' AND g.user_id=%s'
         params+=(owner['id'],)
-    row=await (await conn.execute(_GRANT_PROOF+' WHERE '+predicate+(' FOR SHARE OF g,u' if shared else ' FOR UPDATE OF g,u' if lock else ''),params)).fetchone()
+    grant_lock = ' FOR SHARE OF g' if shared else ' FOR UPDATE OF g' if lock else ''
+    row=await (await conn.execute(_GRANT_PROOF+' WHERE '+predicate+grant_lock,params)).fetchone()
     return row if grant_proof_valid(row) else None
 
 
@@ -152,7 +157,7 @@ async def rotate(conn,client_id,refresh,*,account_session=False):
     candidate=await (await conn.execute('SELECT grant_id FROM identity_app_refresh_tokens WHERE token_hash=%s',(token_hash,))).fetchone()
     # Issuing or revoking a grant locks its owner before deleting grants and their
     # dependent tokens. Use the same order, then reread the exact refresh token.
-    grant=await active_grant(conn,candidate['grant_id'],lock=True) if candidate else None
+    grant=await active_grant(conn,candidate['grant_id'],lock=True,rotating=True) if candidate else None
     if not grant:return None
     row=await (await conn.execute('SELECT used_at FROM identity_app_refresh_tokens WHERE token_hash=%s AND grant_id=%s FOR UPDATE',(token_hash,grant['id']))).fetchone()
     if not row:return None

@@ -44,7 +44,9 @@ class IdentityService:
         return {'status':'requires_2fa','challenge_token':challenge,'expires_in':300,'factors':['totp','backup_code']}
 
     async def consume(self,conn,user_id,code):
-        factor=await self.factor(conn,user_id)
+        return await self.consume_locked_factor(conn, user_id, code, await self.factor(conn, user_id))
+
+    async def consume_locked_factor(self,conn,user_id,code,factor):
         if not factor or not factor['totp_enabled']:return False
         secret=self.vault.decrypt(factor['totp_secret_ciphertext'],'totp:'+user_id,self.settings.instance_id)
         step=verify_totp(secret,code,factor['totp_last_step'])
@@ -78,13 +80,13 @@ class IdentityService:
                 factor = await self.factor(conn, user['id'])
                 valid = bool(user['active'] and factor and factor['totp_enabled']
                              and hmac.compare_digest(challenge['payload']['stamp'], self.factor_stamp(user, factor)))
-                await conn.execute('UPDATE identity_challenges SET attempts=attempts+1 WHERE id=%s', (digest(token),))
-                if valid and await self.consume(conn, user['id'], code):
+                if valid and await self.consume_locked_factor(conn, user['id'], code, factor):
                     await conn.execute('DELETE FROM identity_challenges WHERE id=%s', (digest(token),))
                     session_token, session = await create_session(conn, user, request_id)
                     await conn.execute("UPDATE sessions SET auth_method='totp' WHERE token_hash=%s", (digest(session_token),))
                     result = (user, session_token, session)
                 else:
+                    await conn.execute('UPDATE identity_challenges SET attempts=attempts+1 WHERE id=%s', (digest(token),))
                     await conn.execute("INSERT INTO audit_events(action,target_id) VALUES('identity.factor.rejected',%s)", (challenge['user_id'],))
         # Rejections commit their attempt count; they must not roll back with an exception.
         if not result:

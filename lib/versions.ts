@@ -8580,17 +8580,29 @@ const V0_1_98_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_99_ENTRY: VersionEntry = {
   ...V0_1_98_ENTRY,
   version: "v0.1.99", date: "2026-12-09", summary: "修复账户读取期间的登录竞争",
   software: V0_1_98_ENTRY.software.map(item => ({ ...item, version: "v0.1.99" })),
   changes: [{ title: "请求日志", desc: "减少后台清理请求日志时的排序和重复写入。", kind: "fix" }, { title: "账户登录", desc: "允许密码登录和二次验证与同账户的数据读取并行。", kind: "fix" }],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_99_ENTRY,
+  version: "v0.1.100", date: "2026-12-10", summary: "优化 App 令牌刷新和资产读取",
+  software: V0_1_99_ENTRY.software.map(item => ({ ...item, version: "v0.1.100" })),
+  changes: [
+    { title: "账户登录", desc: "减少二次验证的重复查询和令牌刷新期间的账户锁竞争。", kind: "fix" },
+    { title: "资产读取", desc: "按行情流核对失败及恢复记录，现金和资产查询遇到并发事务冲突时重新读取一次。", kind: "fix" },
+    { title: "行情采集", desc: "限制每批领取量，为执行中的行情任务续租。", kind: "fix" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_99_ENTRY,
   V0_1_98_ENTRY,
   V0_1_97_ENTRY,
   V0_1_96_ENTRY,
