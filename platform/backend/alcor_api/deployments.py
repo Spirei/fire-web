@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -28,9 +29,48 @@ router = APIRouter(prefix="/api/deployment", tags=["deployment"])
 GITHUB_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="deploy-github")
 
 
+async def read_provider(settings, path, body, provider):
+    call = partial(provider, settings, path) if body is None else partial(provider, settings, path, body)
+    loop = asyncio.get_running_loop()
+    cache = getattr(settings, "_deployment_panel_reads", None)
+    # Writes and schema/blob proofs always use the provider directly.
+    if cache is None or body is not None or not (
+        path in ("", "/commits/main", "/releases/latest") or path.startswith(("/actions/", "/commits?"))
+    ):
+        return await loop.run_in_executor(GITHUB_EXECUTOR, call)
+
+    key = (provider, path)
+    entry = cache.get(key)
+    now = time.monotonic()
+    if entry is not None:
+        expires, future = entry
+        if not future.done() or expires > now:
+            return await asyncio.shield(future)
+    for old_key, (expires, pending) in tuple(cache.items()):
+        if pending.done() and expires <= now:
+            cache.pop(old_key)
+    if len(cache) >= 128:
+        return await loop.run_in_executor(GITHUB_EXECUTOR, call)
+    future = loop.run_in_executor(GITHUB_EXECUTOR, call)
+    cache[key] = (now + 10, future)
+
+    def completed(result):
+        error = None if result.cancelled() else result.exception()
+        if isinstance(error, urllib.error.HTTPError) and (
+            error.code in (401, 403) or error.code == 404 and path in ("", "/commits/main")
+        ):
+            # A fresh provider refusal overrides older activity and workflow evidence.
+            object.__setattr__(settings, "_deployment_panel_denied", True)
+        if result.cancelled() or error is not None:
+            if cache.get(key, (None, None))[1] is result:
+                cache.pop(key)
+
+    future.add_done_callback(completed)
+    return await asyncio.shield(future)
+
+
 async def github_read(settings, path, body=None):
-    call = partial(github_json, settings, path) if body is None else partial(github_json, settings, path, body)
-    return await asyncio.get_running_loop().run_in_executor(GITHUB_EXECUTOR, call)
+    return await read_provider(settings, path, body, github_json)
 Admin = Annotated[Identity, Depends(administrator)]
 
 
@@ -64,9 +104,9 @@ def configured(settings):
     return bool(settings.deployment_repository and settings.deployment_image)
 
 
-def already_running(settings, release):
+def already_running(settings, release, schema=None):
     return bool(release and bridge.runtime_matches(
-        settings, release.model_dump(), version=__version__, schema=schema_hash(settings.migration_dir),
+        settings, release.model_dump(), version=__version__, schema=schema or schema_hash(settings.migration_dir),
     ))
 
 
@@ -134,7 +174,8 @@ async def status(request: Request, who: Admin):
     from .deployment_config import effective
 
     settings, db = await effective(request), request.app.state.db
-    await bridge.reconcile(db, settings, version=__version__, schema=schema_hash(settings.migration_dir))
+    schema = await asyncio.to_thread(schema_hash, settings.migration_dir)
+    await bridge.reconcile(db, settings, version=__version__, schema=schema)
     from .deployment_observations import observation, package_page
 
     release, release_error, release_published_at = None, None, None
@@ -148,7 +189,15 @@ async def status(request: Request, who: Admin):
         "build": None,
         "build_error": None,
     }
-    if configured(settings):
+    panels = getattr(request.state, "deployment_panels", None)
+    if panels is not None:
+        if panels["observation"] is not None:
+            observed = panels["observation"]
+        else:
+            observed.update(source_error=panels["error"], build_error=panels["error"])
+        release, release_published_at = panels["release"]
+        release_error = panels["release_error"]
+    elif configured(settings):
 
         async def latest():
             nonlocal release, release_error, release_published_at
@@ -165,25 +214,29 @@ async def status(request: Request, who: Admin):
 
         await asyncio.gather(latest(), observations())
     async with db.connection() as conn:
-        rows = await (
-            await conn.execute(
+        # Independent reads share one network flush on the NAS connection.
+        async with conn.pipeline():
+            receipts_cursor = await conn.execute(
                 "SELECT id,request_id,image,version,revision,schema_hash,status,created_at,claimed_at,finished_at FROM deployment_requests WHERE owner_id=%s ORDER BY created_at DESC LIMIT 20",
                 (who.id,),
             )
-        ).fetchall()
-        builds = await (
-            await conn.execute(
+            builds_cursor = await conn.execute(
                 "SELECT request_id,status,created_at FROM deployment_builds WHERE repository=%s AND owner_id=%s ORDER BY created_at DESC LIMIT 10",
                 (settings.deployment_repository, who.id),
             )
-        ).fetchall()
-        active = await (await conn.execute(
-            "SELECT 1 FROM deployment_requests WHERE status IN ('queued','running','unknown') AND owner_id<>%s LIMIT 1",
-            (who.id,),
-        )).fetchone()
-        ready = await bridge.runtime_ready(conn, version=__version__)
-        applied = await applied_migrations(conn) if release else None
-    runner = await asyncio.to_thread(bridge.probe, settings)
+            active_cursor = await conn.execute(
+                "SELECT 1 FROM deployment_requests WHERE status IN ('queued','running','unknown') AND owner_id<>%s LIMIT 1",
+                (who.id,),
+            )
+            ready = await bridge.runtime_ready(conn, version=__version__)
+        rows = await receipts_cursor.fetchall()
+        builds = await builds_cursor.fetchall()
+        active = await active_cursor.fetchone()
+        applied = await applied_migrations(conn) if release and not settings.deployment_managed_updater else None
+    runner = (
+        await request.app.state.deployment_observer.runner(settings) if panels is not None
+        else await asyncio.to_thread(bridge.probe, settings)
+    )
     if settings.deployment_managed_updater:
         owned = next((row for row in rows if row["status"] in {"queued", "running", "unknown"}), None)
         if owned:
@@ -196,7 +249,7 @@ async def status(request: Request, who: Admin):
         except HTTPException as exc:
             schema_error = exc.detail
     compatible = bool(release and schema_error is None)
-    matches = already_running(settings, release)
+    matches = already_running(settings, release, schema)
     return {
         "configured": configured(settings),
         "repository": settings.deployment_repository,
@@ -224,7 +277,7 @@ async def status(request: Request, who: Admin):
             and compatible
             and runner["configured"]
             and runner["online"]
-            and not already_running(settings, release)
+            and not matches
             and not active
         ),
     }
@@ -235,7 +288,7 @@ async def submit(data: UpdateInput, request: Request, who: Admin):
     from .deployment_config import effective, guard_generation
 
     settings, db = await effective(request), request.app.state.db
-    await bridge.reconcile(db, settings, version=__version__, schema=schema_hash(settings.migration_dir))
+    await bridge.reconcile(db, settings, version=__version__, schema=await asyncio.to_thread(schema_hash, settings.migration_dir))
     # An accepted UUID remains queryable even when GitHub is unavailable or the process restarted.
     async with db.connection() as conn:
         old = await (
@@ -334,7 +387,7 @@ async def receipt(request_id: UUID, request: Request, who: Admin):
     from .deployment_config import effective
 
     settings, db = await effective(request), request.app.state.db
-    await bridge.reconcile(db, settings, version=__version__, schema=schema_hash(settings.migration_dir))
+    await bridge.reconcile(db, settings, version=__version__, schema=await asyncio.to_thread(schema_hash, settings.migration_dir))
     async with db.connection() as conn:
         row = await (
             await conn.execute(

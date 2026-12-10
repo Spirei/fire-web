@@ -26,7 +26,7 @@ class ReadOnlyConnection:
         elif "FROM broker_accounts WHERE" in sql:
             self.row = {"id": "account", "deleted_at": None, "account_kind": "real", "holding_source": "manual", "currencies": ["USD"]}
         elif "FROM cash_ledger_accounts" in sql and self.initialized:
-            self.row = {"opening_at": "explicit-checkpoint", "opening_basis": "new_external_opening"}
+            self.rows = [{"currency": "USD", "opening_at": "explicit-checkpoint", "opening_basis": "new_external_opening"}]
         return self
 
     async def fetchone(self):

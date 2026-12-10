@@ -322,6 +322,36 @@ class ManagedFx(FxWorker):
             )
         return result
 
+    async def poll_work(self):
+        """Probe without row locks. Mutating paths recheck configuration and ownership."""
+        from datetime import UTC, datetime
+        from .fx_schedule import current_slot
+
+        async with self.db.connection() as conn:
+            state = await (await conn.execute(
+                """SELECT c.enabled,c.provider_revision,p.config->'schedule' AS schedule,
+                    EXISTS(SELECT 1 FROM fx_refresh_tasks WHERE state='queued') AS queued,
+                    EXISTS(SELECT 1 FROM fx_refresh_tasks WHERE state='running'
+                        AND started_at<statement_timestamp()-interval '2 minutes') AS interrupted
+                FROM fx_config c LEFT JOIN fx_provider_revisions p ON p.id=c.provider_revision
+                WHERE c.singleton"""
+            )).fetchone()
+            now = datetime.now(UTC)
+            slot = current_slot(state["schedule"], now) if state["enabled"] and state["schedule"] else None
+            due = False
+            if slot:
+                fired = await (await conn.execute(
+                    "SELECT 1 FROM fx_schedule_firings WHERE provider_revision=%s AND local_day=%s AND slot=%s",
+                    (state["provider_revision"], *slot),
+                )).fetchone()
+                due = fired is None
+        if state["interrupted"]:
+            await self.recover_interrupted()
+        if state["enabled"]:
+            scheduled = due and await self.schedule_tick(now) == "queued"
+            if state["queued"] or scheduled:
+                await self.once()
+
     async def schedule_tick(self, now=None):
         from datetime import UTC, datetime
         from uuid import NAMESPACE_URL, uuid5
@@ -420,9 +450,7 @@ async def run_reference_worker(db, stop, *, transport=None, readiness=None):
                     continue
                 readiness.pool = candidate_pool
                 readiness.ready.set()
-            await worker.recover_interrupted()
-            await worker.schedule_tick()
-            await worker.once()
+            await worker.poll_work()
         except (DatabaseError, TargetMismatch, ConnectionError, TimeoutError, PoolTimeout):
             readiness.ready.clear()
             logging.getLogger(__name__).warning(

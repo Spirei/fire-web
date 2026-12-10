@@ -133,10 +133,11 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-async def guard(conn, who, required_scope=None, *, allow_fire_web=False):
+async def guard(conn, who, required_scope=None, *, allow_fire_web=False, read_only=False):
     """Revalidate within the read transaction; hold the same owner before session/grant locks."""
+    lock = "pg_advisory_xact_lock_shared" if read_only else "pg_advisory_xact_lock"
     await conn.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("identity-management:" + who.id,)
+        f"SELECT {lock}(hashtextextended(%s,0))", ("identity-management:" + who.id,)
     )
     user = await (await conn.execute("SELECT * FROM users WHERE id=%s FOR SHARE", (who.id,))).fetchone()
     if not user or not user["active"]:
@@ -218,15 +219,15 @@ class AccountSignals:
     async def read(self, who, expected_context=None, *, devices=False, legacy_watermarks=False, allow_fire_web=False):
         async with self.db.connection() as conn, conn.transaction():
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            scope, context, device = await guard(conn, who, allow_fire_web=allow_fire_web)
+            scope, context, device = await guard(conn, who, allow_fire_web=allow_fire_web, read_only=True)
             if expected_context is not None and expected_context != context:
                 raise HTTPException(403, "读取身份或实例已变化，请撤下旧内容")
             metadata = await (
-                await conn.execute("SELECT epoch,installed_at FROM account_change_metadata WHERE singleton")
+                await conn.execute("SELECT epoch,installed_at,clock_timestamp() AS observed_at FROM account_change_metadata WHERE singleton")
             ).fetchone()
             if metadata is None:
                 raise HTTPException(503, "同步变更代次尚未安装，读取不会初始化")
-            observed = (await (await conn.execute("SELECT clock_timestamp() AS at")).fetchone())["at"]
+            observed = metadata["observed_at"]
             result = {
                 "version": 1,
                 "userId": who.id,

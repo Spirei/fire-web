@@ -61,6 +61,8 @@ type DeploymentSnapshot = {
   packageName?: string;
   workflowRunCount?: number | null;
   checkedAt?: string;
+  providerScope?: string;
+  providerObservedAt?: string | null;
 };
 
 const SNAPSHOT_KEY = "alcor:deployment-status:v1";
@@ -240,9 +242,11 @@ export default function DeployStatusPage() {
   const runs = display?.runs ?? [];
   const heatmap = display?.heatmap ?? {};
   const workflowRunCount = display?.workflowRunCount ?? 0;
+  const providerCheckedAt = display?.providerObservedAt ?? (display?.providerScope ? "" : checkedAt);
   const [showingSavedStatus, setShowingSavedStatus] = useState(false);
   const [managedUpdater, setManagedUpdater] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [providerPending, setProviderPending] = useState(false);
   const [refreshTurns, setRefreshTurns] = useState(0);
   const [triggering, setTriggering] = useState(false);
   const [containerUpdateState, setContainerUpdateState] = useState<ContainerUpdateState>("idle");
@@ -272,8 +276,7 @@ export default function DeployStatusPage() {
     try {
       const saved: DeploymentSnapshot | null = JSON.parse(sessionStorage.getItem(SNAPSHOT_KEY) || "null");
       if (saved?.repository && saved.checkedAt) {
-        displaySnapshot(saved);
-        setShowingSavedStatus(true);
+        snapshot.current = saved;
       }
     } catch { /* An unavailable snapshot does not prevent loading live status. */ }
   }, [displaySnapshot]);
@@ -291,14 +294,17 @@ export default function DeployStatusPage() {
       }
       const data = await readApiJson<Partial<DeploymentSnapshot> & {
         runsError?: string | null; buildError?: string | null; heatmapError?: string | null; sourceError?: string | null; releaseError?: string | null;
-        schemaError?: string | null; canUpdate?: boolean;
+        schemaError?: string | null; canUpdate?: boolean; providerPending?: boolean; providerAccessDenied?: boolean;
         error?: string; release?: Record<string,string> | null;
         updateRequests?: Array<Record<string, unknown>>;
         updater?: { available?: boolean; managed?: boolean; reason?: string; observedAt?: string | null };
       }>(response);
       if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(data.error || "读取失败");
-      const previous = data.configured !== false && data.repository === snapshot.current?.repository ? snapshot.current : null;
+      setProviderPending(data.providerPending === true);
+      const saved = snapshot.current;
+      const previous = !data.providerAccessDenied && data.configured !== false && saved && data.repository === saved.repository
+        && data.providerScope && data.providerScope === saved.providerScope ? saved : null;
       const progress = data.imageProgress;
       const previousProgress = previous?.imageProgress;
       const useSavedProgress = Boolean(data.buildError && previousProgress && (
@@ -318,6 +324,8 @@ export default function DeployStatusPage() {
         packageName: data.packageName,
         workflowRunCount: data.workflowRunCount ?? previous?.workflowRunCount,
         checkedAt: data.checkedAt,
+        providerScope: data.providerScope,
+        providerObservedAt: data.providerObservedAt ?? previous?.providerObservedAt,
       };
       displaySnapshot(current);
       storeDeploymentSnapshot(data.configured === false ? null : current);
@@ -359,7 +367,7 @@ export default function DeployStatusPage() {
   const currentMainCheck = observedCheck?.sha === sourceVersion?.sha ? observedCheck : runs.find((run) => run.workflowPath === ".github/workflows/docker-publish.yml" && run.event === "push" && run.sha === sourceVersion?.shortSha);
   // GitHub's own run/step updates lag by tens of seconds. Poll quickly only
   // while an image build is live; a source check or an idle page needs less.
-  const refreshInterval = commands.update.pending || (imageProgress && imageProgress.status !== "completed") ? 15000 : (sourceVersion && (!currentMainCheck || currentMainCheck.status !== "completed")) ? 30000 : 60000;
+  const refreshInterval = providerPending ? 2000 : commands.update.pending || (imageProgress && imageProgress.status !== "completed") ? 15000 : (sourceVersion && (!currentMainCheck || currentMainCheck.status !== "completed")) ? 30000 : 60000;
   const refreshIntervalRef = useRef(refreshInterval);
   refreshIntervalRef.current = refreshInterval;
   useEffect(() => {
@@ -550,14 +558,14 @@ export default function DeployStatusPage() {
         </section>
         {showingSavedStatus && <p role="status" className="mb-4 text-sm text-slate-500">部分状态来自上次读取，正在等候实时核对</p>}
         {buildError && <p role="alert" className="deploy-observation-error mb-4 text-sm">{buildError}{imageProgress ? " · 显示上次记录" : ""}</p>}
-        {imageProgress && showImageProgress && <DeploymentBuildProgress key={imageProgress.id} progress={imageProgress} checkedAt={buildError ? imageProgress.updatedAt : checkedAt} />}
+        {imageProgress && showImageProgress && <DeploymentBuildProgress key={imageProgress.id} progress={imageProgress} checkedAt={buildError ? imageProgress.updatedAt : providerCheckedAt} />}
         <section className="mb-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#121923] dark:shadow-none">
           <div><div className="flex items-center gap-2.5"><span className={`h-3 w-3 shrink-0 rounded-full ${latestState.className} ring-4 ${latestState.ring} ${latest && latest.status !== "completed" ? "animate-pulse" : ""}`} /><p className="text-lg font-medium">最新发布 <span className="text-slate-400">·</span> {latestState.label}</p></div><p className="mt-1.5 pl-[22px] text-xs text-slate-500">{latest ? `${latest.sha} · ${formatTime(latest.updatedAt)}` : "等待读取 GitHub Actions"}</p></div>
           {error && <p role="alert" className="mt-4 rounded-xl bg-red-400/10 px-3 py-2 text-xs text-red-600 dark:text-red-300">{error}</p>}
           {notice && <p role="status" className="mt-4 rounded-xl bg-emerald-400/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">{notice}</p>}
         </section>
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-[#121923] dark:shadow-none">
-          <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800"><div className="flex items-center gap-2"><h2 className="text-sm font-medium">最近运行</h2>{hasLoaded && workflowRunCount > 0 && <span aria-label={`共 ${workflowRunCount} 次运行`} title={`${workflowRunCount} workflow runs`} className="inline-flex h-6 min-w-6 items-center justify-center rounded-full border border-slate-200 bg-slate-100 px-1.5 text-[10px] font-semibold tabular-nums text-slate-600 ring-1 ring-inset ring-white/70 dark:border-white/10 dark:bg-white/[.06] dark:text-slate-300 dark:ring-white/[.04]">{workflowRunCount}</span>}</div><p className="mt-1 text-xs text-slate-500">{repository}{checkedAt ? ` · 检查于 ${formatTime(checkedAt)}` : ""}</p></div>
+          <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800"><div className="flex items-center gap-2"><h2 className="text-sm font-medium">最近运行</h2>{hasLoaded && workflowRunCount > 0 && <span aria-label={`共 ${workflowRunCount} 次运行`} title={`${workflowRunCount} workflow runs`} className="inline-flex h-6 min-w-6 items-center justify-center rounded-full border border-slate-200 bg-slate-100 px-1.5 text-[10px] font-semibold tabular-nums text-slate-600 ring-1 ring-inset ring-white/70 dark:border-white/10 dark:bg-white/[.06] dark:text-slate-300 dark:ring-white/[.04]">{workflowRunCount}</span>}</div><p className="mt-1 text-xs text-slate-500">{repository}{providerCheckedAt ? ` · 检查于 ${formatTime(providerCheckedAt)}` : ""}</p></div>
           {!hasLoaded ? <div className="divide-y divide-slate-200 dark:divide-slate-800" aria-label="正在读取运行记录">{[0, 1, 2].map((item) => <div key={item} className="flex items-center gap-3 px-5 py-4 motion-safe:animate-pulse"><span className="h-2.5 w-2.5 rounded-full bg-slate-200 dark:bg-slate-700" /><span className="flex-1"><span className="block h-3 w-2/5 rounded bg-slate-200 dark:bg-slate-700" /><span className="mt-2 block h-2.5 w-1/4 rounded bg-slate-100 dark:bg-slate-800" /></span></div>)}</div> : <div className="divide-y divide-slate-200 dark:divide-slate-800">{pagedRuns.map((run) => { const state = stateOf(run); return <a key={run.id} href={run.url} target="_blank" rel="noreferrer" className="flex items-center gap-3 px-5 py-4 transition hover:bg-slate-50 dark:hover:bg-white/[.03]"><span className={`h-2.5 w-2.5 shrink-0 rounded-full ${state.className}`} /><span className="min-w-0 flex-1"><span className="block truncate text-sm text-slate-800 dark:text-slate-200">{deploymentRunTitle(run)}</span><span className="mt-1 block text-xs text-slate-500">{run.sha} · {runActionLabel(run)} · {formatTime(run.updatedAt)}</span></span></a>; })}</div>}
           {runsError && <p role="alert" className="deploy-observation-error px-5 py-4 text-sm">{runsError}{runs.length ? " · 显示上次记录" : ""}</p>}
           {hasLoaded && !runs.length && !error && !runsError && <p className="px-5 py-10 text-center text-sm text-slate-500">暂无运行记录</p>}

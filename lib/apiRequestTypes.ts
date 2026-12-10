@@ -1,6 +1,6 @@
 export type RequestSource = "web" | "ios" | "app" | "other";
 export interface RequestFilters {
-  entry: "all" | "app" | "v2";
+  entry: "all" | "app" | "v2" | "historical";
   period: "today" | "7d" | "30d";
   status: "all" | "success" | "4xx" | "5xx" | "cancelled";
   source: "all" | RequestSource;
@@ -54,7 +54,7 @@ export function parseRequestFilters(params: URLSearchParams, now = Date.now()): 
   const search = (params.get("rQ") || "").trim().slice(0, 120);
   const oldEntry = !params.has("rEntry") && (search === "/api/app/" || search === "/api/v2/") ? search.slice(5, -1) : "";
   return {
-    entry: pick("rEntry", ["all", "app", "v2"], oldEntry === "app" || oldEntry === "v2" ? oldEntry : "all"),
+    entry: pick("rEntry", ["all", "app", "v2", "historical"], oldEntry === "app" || oldEntry === "v2" ? oldEntry : "all"),
     period: pick("rPeriod", ["today", "7d", "30d"], "today"),
     status: pick("rStatus", ["all", "success", "4xx", "5xx", "cancelled"], "all"),
     source: pick("rSource", ["all", "web", "ios", "app", "other"], "all"),

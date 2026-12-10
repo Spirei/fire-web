@@ -158,17 +158,42 @@ class Authority:
         )
         return identity
 
+    _CURRENT_CONFIG = """SELECT c.* FROM market_source_configs c JOIN users u ON u.id=c.owner_id
+        WHERE c.owner_id=%s AND c.origin_instance=%s AND u.active AND c.session_version=u.session_version
+        AND NOT EXISTS(SELECT 1 FROM market_source_revocations r WHERE r.owner_id=c.owner_id AND r.revision=c.revision)"""
+
     async def config(self, conn, owner, revision):
-        row = await (
-            await conn.execute(
-                """SELECT c.* FROM market_source_configs c JOIN users u ON u.id=c.owner_id
-            WHERE c.owner_id=%s AND c.revision=%s AND u.active AND c.session_version=u.session_version
-            AND c.origin_instance=%s AND NOT EXISTS(SELECT 1 FROM market_source_revocations r WHERE r.owner_id=c.owner_id AND r.revision=c.revision)""",
-                (owner, revision, self.db.settings.instance_id),
-            )
-        ).fetchone()
+        row = await (await conn.execute(
+            self._CURRENT_CONFIG + " AND c.revision=%s",
+            (owner, self.db.settings.instance_id, revision),
+        )).fetchone()
         if row is None:
             raise HTTPException(409, "当前行情来源已撤销或需重新确认")
+        return await self.checked_config(conn, owner, row)
+
+    async def approved_sources(self, conn, owner):
+        # Retain the original cap on all revisions, including revoked revisions.
+        rows = await (await conn.execute(
+            """WITH revisions AS (
+                SELECT revision FROM market_source_configs WHERE owner_id=%s ORDER BY revision LIMIT 1001
+            ), current_configs AS (""" + self._CURRENT_CONFIG + """)
+            SELECT c.* FROM revisions r LEFT JOIN current_configs c USING (revision) ORDER BY r.revision""",
+            (owner, owner, self.db.settings.instance_id),
+        )).fetchall()
+        if len(rows) > 1000:
+            raise HTTPException(503, '当前来源版本超过核对范围')
+        approved = []
+        for row in rows:
+            if row["revision"] is None:
+                continue
+            try:
+                _, policy = await self.checked_config(conn, owner, row)
+            except HTTPException:
+                continue
+            approved.append((row["revision"], policy))
+        return approved
+
+    async def checked_config(self, conn, owner, row):
         policy = self.policy(row["policy_id"], owner, row["policy_fingerprint"])
         if row["native_grant_id"]:
             grant = await active_grant(conn, row["native_grant_id"])

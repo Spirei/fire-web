@@ -1,4 +1,5 @@
 """Old read-only settings flags over already-redacted authoritative groups."""
+import asyncio
 import copy
 from .legacy_notification_settings import KEYS
 from .private_runtime_settings import is_secret
@@ -49,13 +50,24 @@ async def current_channels(conn,db,who):
     from .price_alert_runtime import targets
     from .legacy_notification_settings import CREDENTIALS
     service=Providers(Bound(conn,db.settings),targets(db.settings));result={};evidence={}
-    for channel,mapping in CREDENTIALS.items():
-        row=await service.current(conn,who.id,channel)
-        if not row:
-            latest=await service.latest(conn,who.id,channel)
-            if latest:result[channel+'Enabled']=False;evidence[channel]={'state':'revoked','providerRevision':str(latest['revision']),'deliveryHealth':'not_active'}
+    latest = await (await conn.execute(
+        """SELECT DISTINCT ON (p.channel) p.*, EXISTS (
+             SELECT 1 FROM business_notification_provider_revocations r
+             WHERE r.owner_id=p.owner_id AND r.provider_revision=p.revision
+           ) AS revoked
+           FROM business_notification_provider_revisions p
+           WHERE p.owner_id=%s AND p.channel=ANY(%s)
+           ORDER BY p.channel,p.created_at DESC,p.revision DESC""",
+        (who.id, list(CREDENTIALS)),
+    )).fetchall()
+    for row in latest:
+        channel = row["channel"]
+        mapping = CREDENTIALS[channel]
+        if row["revoked"]:
+            result[channel+'Enabled']=False
+            evidence[channel]={'state':'revoked','providerRevision':str(row['revision']),'deliveryHealth':'not_active'}
             continue
-        try:target,values=service.materialize(row)
+        try:target,values=await asyncio.to_thread(service.materialize,row)
         except Exception:
             evidence[channel]={'state':'retained_unavailable','configurationKnown':False};continue
         result[channel+'Enabled']=True

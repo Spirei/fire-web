@@ -45,14 +45,21 @@ def view(settings, row):
 
 
 async def effective(request):
-    base = request.app.state.settings
-    row = await row_for(request.app.state.db)
+    snapshot = getattr(getattr(request, "state", None), "deployment_settings", None)
+    if snapshot is not None:
+        return snapshot
+    return await effective_settings(request.app)
+
+
+async def effective_settings(app):
+    base = app.state.settings
+    row = await row_for(app.state.db)
     if not row:
         return base
     vault = Vault(base.connection_secret_dir)
     token = row["oauth_ciphertext"] or row["token_ciphertext"]
     secret = (
-        SecretStr(vault.decrypt(token, "deployment", base.instance_id))
+        SecretStr(await asyncio.to_thread(vault.decrypt, token, "deployment", base.instance_id))
         if token
         else base.deployment_github_token
     )

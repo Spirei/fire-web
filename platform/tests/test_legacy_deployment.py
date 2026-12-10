@@ -1,6 +1,7 @@
 """Legacy deployment protocols tested only against verified synthetic PG and fake providers."""
 
 import asyncio
+from time import perf_counter
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -459,7 +460,9 @@ async def test_configured_status_maps_source_jobs_and_bounded_history_without_fa
     monkeypatch.setattr(deployment_observations, "github_json", github)
     async with db.connection() as conn, conn.transaction():
         before = await business_hashes(conn)
+    started = perf_counter()
     result = await legacy.get(P)
+    cold_ms = (perf_counter() - started) * 1000
     assert result.status_code == 200, result.text
     value = result.json()
     assert value["source"]["sha"] == release.revision and value["image"]["matchesMain"] is True
@@ -468,5 +471,87 @@ async def test_configured_status_maps_source_jobs_and_bounded_history_without_fa
     assert value["imageProgress"]["jobs"][0]["steps"][0]["startedAt"] == when
     assert value["heatmap"] == {"2026-01-03": 1} and value["heatmapComplete"] is True
     assert "/actions/runs?branch=main&per_page=20&page=1" in seen
+    calls = len(seen)
+    assert seen.count("/actions/runs/42/jobs?per_page=100") == 1
+    durations = []
+    for _ in range(5):
+        started = perf_counter()
+        current = await legacy.get(P)
+        durations.append((perf_counter() - started) * 1000)
+        assert current.status_code == 200 and current.json()["source"] == value["source"]
+        assert current.json()["release"] == value["release"] and current.json()["runs"] == value["runs"]
+    assert len(seen) == calls
+    durations_config = []
+    for _ in range(5):
+        started = perf_counter()
+        response = await legacy.get(P + "/config")
+        durations_config.append((perf_counter() - started) * 1000)
+        assert response.status_code == 200 and response.json()["repository"] == value["repository"]
+    print("isolated authenticated deployment HTTP ms", cold_ms, durations, durations_config)
     async with db.connection() as conn, conn.transaction():
         assert await business_hashes(conn) == before
+
+
+async def test_status_observer_cold_pending_then_complete_and_config_invalidation(legacy, app, monkeypatch):
+    from threading import Event
+
+    from alcor_api import deployment_observations as observations
+    from alcor_api.deployment_panel_observer import DeploymentPanelObserver
+    from test_deployment_requests import configure
+
+    release, _, _ = configure(app, monkeypatch)
+    blocked = Event()
+    revoked = Event()
+    original = deployments.github_json
+
+    def provider(settings, path, body=None):
+        if revoked.is_set():
+            from urllib.error import HTTPError
+            raise HTTPError("https://github.invalid/", 401, "unauthorized", {}, None)
+        if path == "/releases/latest":
+            assert blocked.wait(timeout=5)
+        if path.startswith("/commits?"):
+            return []
+        if path == "":
+            return {"owner": {"login": "synthetic", "type": "User"}}
+        if path.startswith("/actions/"):
+            return {"workflow_runs": [], "total_count": 0}
+        return original(settings, path, body)
+
+    monkeypatch.setattr(deployments, "github_json", provider)
+    monkeypatch.setattr(observations, "github_json", provider)
+    sampler = DeploymentPanelObserver(app)
+    app.state.deployment_observer = sampler
+    try:
+        pending = await legacy.get(P)
+        assert pending.status_code == 200
+        assert pending.json()["providerPending"] and not pending.json()["canUpdate"]
+        assert pending.json()["release"] is None and pending.json()["providerObservedAt"] is None
+        blocked.set()
+        await asyncio.wait_for(asyncio.shield(sampler.task), 5)
+        elapsed = []
+        for _ in range(5):
+            started = perf_counter()
+            complete = await legacy.get(P)
+            elapsed.append(round((perf_counter() - started) * 1000, 2))
+            value = complete.json()
+            assert complete.status_code == 200 and not value["providerPending"] and value["providerObservedAt"]
+            assert value["release"] == release.model_dump() and value["source"]["sha"] == "c" * 40
+            assert value["heatmapComplete"] and value["workflowRunCount"] == 0
+        print("preobserved published status HTTP ms", elapsed)
+        revoked.set()
+        sampler.refresh_at = 0
+        sampler.schedule(app.state.settings)
+        await asyncio.wait_for(asyncio.shield(sampler.task), 5)
+        denied = (await legacy.get(P)).json()
+        assert denied["providerAccessDenied"] and not denied["canUpdate"]
+        assert all(denied[field] is None for field in ("source", "runs", "heatmap", "release"))
+        revoked.clear()
+        blocked.clear()
+        app.state.settings.deployment_github_token = SecretStr("ChangedTestOnly")
+        changed = await legacy.get(P)
+        assert changed.json()["providerPending"] and changed.json()["source"] is None
+        assert changed.json()["release"] is None
+    finally:
+        blocked.set()
+        await sampler.close()

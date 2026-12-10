@@ -44,7 +44,7 @@ async def generated_observation_id(authority, who, items, *, selected=None, sess
              JOIN market_streams s ON s.owner_id=j.owner_id AND s.id=j.stream_id
              JOIN wanted ON wanted.market=s.query->>'market' AND wanted.code=s.query->>'code'
              WHERE t.owner_id=%s AND s.owner_id=%s AND t.kind='market.latest' AND t.status='failed'
-               AND s.query->>'kind'='latest' AND t.finished_at>clock_timestamp()-interval '60 seconds') AS failed_at''',
+               AND s.query->>'kind'='latest' AND t.finished_at>statement_timestamp()-interval '60 seconds') AS failed_at''',
             ([i['market'] for i in items], [i['code'] for i in items], who.id, principal,
              who.id, principal, who.id, who.id))).fetchone()
         if len(state['expired'] or []) > 10000:

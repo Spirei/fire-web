@@ -207,7 +207,7 @@ async def test_ios_entry_paths_in_logs_rankings_and_filters(client, admin, app, 
                        "/api/app/records/{record_id}": 1, "/api/app/market/sources": 1,
                        "/api/app/[unmatched]": 1}),
         ("/api/v2/", {"/api/v2/auth/config": 1, "/api/v2/account-assets/trading-cycle": 1,
-                      "/api/v2/records/{record_id}": 1}),
+                      "/api/v2/records/{record_id}": 1, "入口未知/v2/account-assets/trading-cycle": 2}),
         ("/api/v1/", {"/api/v1/auth/config": 1}),
         ("入口未知", {"入口未知/v2/account-assets/trading-cycle": 2}),
     ):
@@ -224,6 +224,14 @@ async def test_ios_entry_paths_in_logs_rankings_and_filters(client, admin, app, 
         assert compact.json()["data"]["heatmap"] == {}
         assert compact.json()["data"]["summary"] == data["summary"]
 
+
+    historical = await client.get("/api/request-logs", params={
+        "rSource": "ios", "rEntry": "historical", "rQ": "/api/v2/account-assets/trading-cycle",
+    })
+    assert historical.status_code == 200
+    historical_data = historical.json()["data"]
+    assert historical_data["summary"]["total"] == 2
+    assert {row["path"] for row in historical_data["logs"]} == {"入口未知/v2/account-assets/trading-cycle"}
 
     for entry, count in (("app", 2), ("v2", 1)):
         filtered = await client.get("/api/request-logs", params={"rSource": "ios", "rEntry": entry, "rQ": "auth/config"})

@@ -713,7 +713,10 @@ class AssetManagement:
             listing_rows = []
             if self.legacy_directory is not None or (directory is not None and kind == "stock"):
                 # Any registered row, including a tombstone, suppresses the filename fallback.
-                known_rows = await (await conn.execute("SELECT type,market,code,name FROM asset_catalog_entries")).fetchall()
+                known_rows = await (await conn.execute(
+                    "SELECT type,market,code,name FROM asset_catalog_entries WHERE (%s::text IS NULL OR type=%s)",
+                    (kind, kind),
+                )).fetchall()
             else:
                 known_rows = []
             legacy_entries = await self.legacy_directory.entries() if self.legacy_directory is not None else []
@@ -721,7 +724,7 @@ class AssetManagement:
                 known = {public_identity(r) for r in known_rows}
                 known_brokers = {key for row in known_rows if row["type"] == "broker" and (key := broker_name_key(row["name"]))}
                 for entry in legacy_entries:
-                    if entry["type"] not in (*TYPES, "card"):
+                    if (kind is not None and entry["type"] != kind) or entry["type"] not in (*TYPES, "card"):
                         continue
                     if entry["type"] == "card" and (entry["id"] in known_card_ids or unquote(entry["legacyPath"]) in known_paths):
                         continue
@@ -879,6 +882,20 @@ class AssetManagement:
                 from .asset_source_metadata import preload as preload_metadata
                 budget["origins"] = await preload_creation_origins(conn, catalog_ids)
                 budget["metadata"] = await preload_metadata(conn, catalog_ids)
+            # Only filesystem projections run concurrently. Keep SQL and the
+            # final response in page order, and share the existing byte limit.
+            projected_files = {}
+            files = [row for row, source in selected if source == "legacy-file"]
+            for offset in range(0, len(files), 4):
+                batch = files[offset:offset + 4]
+                results = await asyncio.gather(
+                    *(self.legacy_directory.project(row, budget) for row in batch),
+                    return_exceptions=True,
+                )
+                for row, result in zip(batch, results, strict=True):
+                    if isinstance(result, BaseException):
+                        raise result
+                    projected_files[row["id"]] = result
             assets = []
             for row, card in selected:
                 if card == "placeholder":
@@ -890,7 +907,7 @@ class AssetManagement:
                 if card == "legacy-file":
                     assets.append(
                         await self.catalog.material_display(
-                            conn, await self.legacy_directory.project(row, budget), cache, budget,
+                            conn, projected_files[row["id"]], cache, budget,
                             verify_bytes=False,
                         )
                     )

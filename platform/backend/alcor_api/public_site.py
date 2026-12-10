@@ -69,10 +69,14 @@ class PublicSite:
         self.public_quotes=PublicQuotes(self.public_authority)
 
     async def artwork(self,source):
-        if not source:return bundled('public_site_default.svg')
+        if not source:return await asyncio.to_thread(bundled, 'public_site_default.svg')
         parsed=urlsplit(source);sha=parse_qs(parsed.query).get('sha256',[None])
         if parsed.scheme or parsed.netloc or len(sha)!=1 or not sha[0]:raise HTTPException(503,'公开品牌素材版本不可用')
         row,stream=await SystemAssets(self.db).public(parsed.path,sha[0])
+        return await asyncio.to_thread(self.read_artwork, row, stream)
+
+    @staticmethod
+    def read_artwork(row, stream):
         try:
             if row['served_size']>10*1024*1024:raise HTTPException(503,'品牌素材超过转换预算')
             raw=stream.read(10*1024*1024+1)

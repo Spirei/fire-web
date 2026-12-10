@@ -310,21 +310,27 @@ class CashLedger:
 
         kind = account["account_kind"]
         values = []
+        openings = await (await conn.execute(
+            "SELECT currency,opening_at,opening_basis FROM cash_ledger_accounts "
+            "WHERE owner_id=%s AND account_id=%s AND currency=ANY(%s)",
+            (who.id, account_id, account["currencies"]),
+        )).fetchall()
+        by_currency = {
+            row["currency"]: {"opening_at": row["opening_at"], "opening_basis": row["opening_basis"]}
+            for row in openings
+        }
         for currency in account["currencies"]:
-            opening = await (
-                await conn.execute(
-                    "SELECT opening_at,opening_basis FROM cash_ledger_accounts WHERE owner_id=%s AND account_id=%s AND currency=%s",
-                    (who.id, account_id, currency),
-                )
-            ).fetchone()
+            opening = by_currency.get(currency)
             key = kind, currency
             if scope_balances is None:
                 total, _attributed, balance = await self.balances(conn, who.id, currency, account_id, kind)
             else:
                 total, _, accounts = scope_balances.get(key, (Decimal(0), Decimal(0), {}))
                 balance = accounts.get(account_id, Decimal(0))
-            account_complete = await account_status(conn, who.id, account_id, currency)
-            actual_account = await self.actual_known(conn, who.id, kind, currency, account_id)
+            # Without a registered opening both the account balance and
+            # withdrawal capacity are unknown regardless of further evidence.
+            account_complete = bool(opening) and await account_status(conn, who.id, account_id, currency)
+            actual_account = account_complete and await self.actual_known(conn, who.id, kind, currency, account_id)
             if scope_proofs is not None and key in scope_proofs:
                 scope_ok, actual_owner = scope_proofs[key]
             else:

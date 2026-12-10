@@ -44,14 +44,7 @@ class Subscriptions:
                      session=(session or 'REGULAR') if item['market']=='US' and (policy is None or policy.source=='futu' or policy.source=='yahoo' and session in ('PRE','AFTER')) else 'REGULAR').validate()
 
     async def approved_sources(self,conn,who):
-        rows=await (await conn.execute("SELECT revision FROM market_source_configs WHERE owner_id=%s ORDER BY revision LIMIT 1001",(who.id,))).fetchall()
-        if len(rows)>1000:raise HTTPException(503,'当前来源版本超过核对范围')
-        approved=[]
-        for row in rows:
-            try:_,policy=await self.authority.config(conn,who.id,row['revision'])
-            except HTTPException:continue
-            approved.append((row['revision'],policy))
-        return approved
+        return await self.authority.approved_sources(conn, who.id)
 
     async def source(self,conn,who,items,selected,source_preference=None,instrument=None,session=None,*,configs=None):
         if selected is not None:
@@ -185,19 +178,24 @@ class Subscriptions:
         )).fetchall()
         if not rows:
             return None
+        # Query is immutable and includes instrument, session, and frame. Match
+        # complete queries while validating each requested security only once.
+        desired_pairs = {}
+        for item in items:
+            try:
+                desired = self.query(item, instrument, session, policy)
+            except (HTTPException, ValueError):
+                continue
+            desired_pairs[desired] = (item["market"], item["code"])
         matches = {}
         for row in rows:
             try:
                 stored = query_from(row["query"])
             except (ValueError, TypeError, KeyError):
                 continue
-            for item in items:
-                try:
-                    desired = self.query(item, instrument, session, policy)
-                except (HTTPException, ValueError):
-                    continue
-                if asdict(stored) == asdict(desired):
-                    matches.setdefault((item["market"], item["code"]), set()).add(row["id"])
+            pair = desired_pairs.get(stored)
+            if pair is not None:
+                matches.setdefault(pair, set()).add(row["id"])
         if set(matches) != set(pairs):
             return None
         streams = sorted({stream_id for ids in matches.values() for stream_id in ids}, key=str)

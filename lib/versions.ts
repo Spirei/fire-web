@@ -8587,7 +8587,7 @@ const V0_1_99_ENTRY: VersionEntry = {
   changes: [{ title: "请求日志", desc: "减少后台清理请求日志时的排序和重复写入。", kind: "fix" }, { title: "账户登录", desc: "允许密码登录和二次验证与同账户的数据读取并行。", kind: "fix" }],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_100_ENTRY: VersionEntry = {
   ...V0_1_99_ENTRY,
   version: "v0.1.100", date: "2026-12-10", summary: "优化 App 令牌刷新和资产读取",
   software: V0_1_99_ENTRY.software.map(item => ({ ...item, version: "v0.1.100" })),
@@ -8599,10 +8599,23 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_100_ENTRY,
+  version: "v0.1.101", date: "2026-12-11", summary: "优化行情、账户、素材与发布状态查询",
+  software: V0_1_100_ENTRY.software.map(item => ({ ...item, version: "v0.1.101" })),
+  changes: [
+    { title: "请求日志", desc: "请求明细和常用接口单独标注历史处理路径，支持按历史路径筛选。", kind: "fix" },
+    { title: "行情与汇率", desc: "批量核对行情来源，用覆盖索引查询恢复凭据。空闲汇率轮询先只读检查任务。", kind: "fix" },
+    { title: "账户读取", desc: "减少资金、设置与通行密钥请求的重复数据库操作，账户变更读取可并发执行。", kind: "fix" },
+    { title: "素材与发布状态", desc: "按代码索引素材目录，并发校验分页原件。发布页后台读取远端记录，显示采集状态与时间。", kind: "fix" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_100_ENTRY,
   V0_1_99_ENTRY,
   V0_1_98_ENTRY,
   V0_1_97_ENTRY,

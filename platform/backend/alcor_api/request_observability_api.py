@@ -57,7 +57,7 @@ def filters(params, now):
         day = ""
     year = positive("rYear", today.year, today.year)
     return {
-        "entry": pick("rEntry", {"all", "app", "v2"}, "all"),
+        "entry": pick("rEntry", {"all", "app", "v2", "historical"}, "all"),
         "period": pick("rPeriod", {"today", "7d", "30d"}, "today"),
         "status": pick("rStatus", {"all", "success", "4xx", "5xx", "cancelled"}, "all"),
         "source": pick("rSource", {"all", "web", "ios", "app", "other"}, "all"),
@@ -90,10 +90,15 @@ async def snapshot(conn, params, now=None, *, include_timing=False, include_impo
             args.append(f[column])
     if f["entry"] != "all":
         parts.append("starts_with(path,%s)")
-        args.append("/api/" + f["entry"] + "/")
+        args.append("入口未知/" if f["entry"] == "historical" else "/api/" + f["entry"] + "/")
     if f["q"]:
-        parts.append("strpos(lower(path),lower(%s))>0")
-        args.append(f["q"])
+        query = f["q"]
+        if f["entry"] in {"all", "historical"} and query.lower().startswith("/api/"):
+            parts.append("(strpos(lower(path),lower(%s))>0 OR strpos(lower(path),lower(%s))>0)")
+            args.extend((query, "入口未知" + query[4:]))
+        else:
+            parts.append("strpos(lower(path),lower(%s))>0")
+            args.append(query)
     clause = {
         "success": "status<400",
         "4xx": "status BETWEEN 400 AND 498",

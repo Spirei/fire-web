@@ -192,3 +192,92 @@ def test_wire_snapshot_revision_retains_existing_canonical_digest():
     ]
     for value in cases:
         assert snapshot_fingerprint(value) == fingerprint(value)
+
+
+async def test_cancelling_first_directory_reader_shares_inflight_scan(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    directory = LegacyAssetDirectory(tmp_path)
+    write(tmp_path, "asset/stock/US/DemoAAPL.svg")
+    scan = directory.scan
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def delayed():
+        calls.append(True)
+        started.set()
+        assert release.wait(3)
+        return scan()
+
+    monkeypatch.setattr(directory, "scan", delayed)
+    first = asyncio.create_task(directory.entries())
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        scan_task = directory.refresh_task
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        other = asyncio.create_task(directory.entries())
+        await asyncio.sleep(0)
+        assert directory.refresh_task is scan_task
+    finally:
+        release.set()
+    assert len(await other) == 1 and len(calls) == 1
+
+
+async def test_directory_scan_failure_backoff_and_atomic_recovery(tmp_path, monkeypatch, caplog):
+    directory = LegacyAssetDirectory(tmp_path)
+    write(tmp_path, "asset/stock/US/AAPL.svg")
+    scan = directory.scan
+    calls, fail = [], True
+
+    def unreliable():
+        calls.append(True)
+        if fail:
+            raise OSError("temporary mount failure")
+        return scan()
+
+    monkeypatch.setattr(directory, "scan", unreliable)
+    for _ in range(3):
+        with pytest.raises(HTTPException) as error:
+            await directory.entries()
+        assert error.value.status_code == 503
+    assert len(calls) == 1
+
+    fail = False
+    directory.until = 0
+    assert [r["code"] for r in await directory.matching("stock", "US", ["AAPL"])] == ["AAPL"]
+    fail = True
+    directory.until = 0
+    assert len(await directory.entries()) == 1
+    await directory.refresh_task
+    for _ in range(3):
+        assert [r["code"] for r in await directory.matching("stock", "US", ["AAPL"])] == ["AAPL"]
+    assert len(calls) == 3
+    assert sum("legacy_asset_inventory_refresh_failed" in r.getMessage() for r in caplog.records) == 2
+    fail = False
+    write(tmp_path, "asset/stock/US/MSFT.svg")
+    directory.until = 0
+    assert len(await directory.entries()) == 1
+    await directory.refresh_task
+    assert [r["code"] for r in await directory.matching("stock", "US", ["MSFT"])] == ["MSFT"]
+
+
+async def test_scan_error_inside_existing_category_is_not_an_empty_inventory(tmp_path, monkeypatch):
+    import os
+
+    write(tmp_path, "asset/stock/US/AAPL.svg")
+    directory = LegacyAssetDirectory(tmp_path)
+    real_open = os.open
+
+    def missing_during_walk(path, *args, **kwargs):
+        if path == "US":
+            raise FileNotFoundError("removed between scandir and open")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", missing_during_walk)
+    with pytest.raises(HTTPException) as error:
+        await directory.entries()
+    assert error.value.status_code == 503
+    assert directory.cached is None

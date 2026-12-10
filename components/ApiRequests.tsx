@@ -29,8 +29,11 @@ function sameLogPage(left: string, right: string) {
 
 function Method({ value }: { value: string }) { return <span className={`rq-method rq-method-${value.toLowerCase()}`}>{value}</span>; }
 function ApiPath({ path, className = "" }: { path: string; className?: string }) {
+  const historical = path.startsWith("入口未知/");
+  const displayPath = historical ? path.replace(/^入口未知/, "/api") : path;
   return <span className={`rq-api-path ${className}`}>
-    <span className="rq-api-path-text" title={path}><ApiPathText path={path} /></span>
+    {historical && <span className="rq-meta shrink-0" title="升级前仅保存了服务端处理路径">历史处理路径</span>}
+    <span className="rq-api-path-text" title={displayPath}><ApiPathText path={displayPath} /></span>
   </span>;
 }
 
@@ -270,7 +273,7 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
     {!blocked && <>
       <div className="rq-filters" data-select-scroll>
         <AppSelect ariaLabel="请求入口" value={filters.entry} options={[
-          { value: "all", label: "全部入口" }, { value: "app", label: "/api/app" }, { value: "v2", label: "/api/v2" },
+          { value: "all", label: "全部入口" }, { value: "app", label: "/api/app" }, { value: "v2", label: "/api/v2" }, { value: "historical", label: "历史处理路径" },
         ]} onChange={entry => change({ entry: entry as RequestFilters["entry"] })} className={selectClass} />
         <AppSelect ariaLabel="请求时间范围" value={filters.period} options={[{ value: "today", label: "今天" }, { value: "7d", label: "近 7 天" }, { value: "30d", label: "近 30 天" }]} onChange={period => change({ period: period as RequestFilters["period"] })} className={selectClass} />
         <AppSelect ariaLabel="请求状态" value={filters.status} options={[{ value: "all", label: "全部状态" }, { value: "success", label: "成功" }, { value: "4xx", label: "客户端错误" }, { value: "5xx", label: "服务端错误" }, { value: "cancelled", label: "连接中断" }]} onChange={status => change({ status: status as RequestFilters["status"] })} className={selectClass} />
@@ -291,7 +294,9 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
       </section>
       <div className="rq-middle">
         <section className="rq-card rq-ranking"><div className="rq-section-head is-inline"><h2>常用接口</h2><span className="rq-meta">{snapshot ? `${snapshot.endpoints.length} 个` : "—"}</span></div>
-          {snapshot?.endpoints.length ? snapshot.endpoints.map(row => <button type="button" key={`${row.method}:${row.path}`} className="rq-endpoint" onClick={() => change({ q: row.path, method: row.method })}><Method value={row.method} /><ApiPath path={row.path} className="rq-endpoint-path" /><span className="rq-endpoint-track"><i style={{ width: `${row.count / snapshot.endpoints[0].count * 100}%` }} /></span><strong>{fmt(row.count)}</strong><span className="rq-meta">{ms(row.averageMs)}</span></button>) : snapshot ? <div className="rq-empty">暂无请求</div> : Array.from({ length: Math.max(1, loadingShape.current.endpoints) }, (_, index) => <div className="rq-endpoint rq-placeholder" aria-hidden="true" key={index}><i className="rq-skeleton" /></div>)}
+          {snapshot?.endpoints.length ? snapshot.endpoints.map(row => <button type="button" key={`${row.method}:${row.path}`} className="rq-endpoint" onClick={() => change(row.path.startsWith("入口未知/")
+            ? { entry: "historical", q: row.path.replace(/^入口未知/, "/api"), method: row.method }
+            : { q: row.path, method: row.method })}><Method value={row.method} /><ApiPath path={row.path} className="rq-endpoint-path" /><span className="rq-endpoint-track"><i style={{ width: `${row.count / snapshot.endpoints[0].count * 100}%` }} /></span><strong>{fmt(row.count)}</strong><span className="rq-meta">{ms(row.averageMs)}</span></button>) : snapshot ? <div className="rq-empty">暂无请求</div> : Array.from({ length: Math.max(1, loadingShape.current.endpoints) }, (_, index) => <div className="rq-endpoint rq-placeholder" aria-hidden="true" key={index}><i className="rq-skeleton" /></div>)}
         </section>
         <section className="rq-card rq-sources"><div className="rq-section-head"><h2>请求来源</h2><IconActivity size={17} className="rq-muted" /></div><div className="rq-source-total">{summary ? fmt(summary.total) : "—"}<span>次请求</span></div><div className="rq-source-track">{Object.keys(SOURCE_NAMES).map((key, index) => <i key={key} className={`rq-source-${index}`} style={{ width: `${summary?.total ? summary.sources[key as keyof typeof SOURCE_NAMES] / summary.total * 100 : 0}%` }} />)}</div><div className="rq-source-list">{Object.entries(SOURCE_NAMES).map(([key, label], index) => <button key={key} type="button" aria-label={`筛选来源：${label}`} aria-pressed={filters.source === key}
             onClick={() => change({ source: filters.source === key ? "all" : key as RequestFilters["source"] })}><span><i className={`rq-source-${index}`} />{label}</span><strong>{summary ? fmt(summary.sources[key as keyof typeof SOURCE_NAMES]) : "—"}</strong></button>)}</div></section>

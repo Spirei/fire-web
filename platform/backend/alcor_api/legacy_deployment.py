@@ -7,7 +7,7 @@ must be adapted before it can issue deployment commands.
 import asyncio
 import re
 from functools import wraps
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -56,7 +56,7 @@ def protocol(endpoint):
     return wrapped
 
 
-async def admin(request, db):
+async def admin(request, db, *, mutation=True):
     authorization = request.headers.get("authorization")
     bearer = authorization[7:].strip() if authorization and authorization.startswith("Bearer ") else None
     # Preserve the old Web-session bearer, without treating App/new-Web tokens
@@ -70,8 +70,9 @@ async def admin(request, db):
         raise HTTPException(403, "需要管理员权限") from exc
     if who.role != "admin":
         raise HTTPException(403, "需要管理员权限")
-    async with db.connection() as conn:
-        await lock_mutation_identity(conn, who)
+    if mutation:
+        async with db.connection() as conn:
+            await lock_mutation_identity(conn, who)
     return who
 
 
@@ -91,32 +92,38 @@ def mount_legacy_deployment(app, settings, db):
     @app.get(PREFIX, dependencies=[Depends(deployment_schema_scope)])
     @protocol
     async def status(request: Request):
-        who = await admin(request, db)
-        # History and heatmap do not depend on the release/observation reads;
-        # start them together so a slow provider does not add two more waits.
-        history_task = asyncio.create_task(
-            asyncio.wait_for(
-                observations.history_page(request, who, page=1, per_page=20), timeout=5
-            )
-        )
-        activity_task = asyncio.create_task(
-            asyncio.wait_for(observations.activity(request, who), timeout=5)
-        )
-        try:
+        who = await admin(request, db, mutation=False)
+        # All three panels describe the same authorized configuration.
+        current = await configuration.effective(request)
+        scope = (db.pool, *observations._scope_key(current))
+        if getattr(app.state, "deployment_panel_scope", None) != scope:
+            app.state.deployment_panel_scope = scope
+            app.state.deployment_panel_generation = uuid4().hex
+            app.state.deployment_panel_reads = {}
+        # Never attach a display cache to shared Settings used by commands.
+        snapshot = current.model_copy()
+        object.__setattr__(snapshot, "_deployment_panel_reads", app.state.deployment_panel_reads)
+        request.state.deployment_settings = snapshot
+        sampler = getattr(app.state, "deployment_observer", None)
+        panels = await sampler.read(current) if sampler and deployments.configured(current) else None
+        if panels is not None:
+            request.state.deployment_panels = panels
+            history, activity = panels["history"], panels["activity"]
             state = await deployments.status(request, who)
-        except BaseException:
-            for task in (history_task, activity_task):
-                task.cancel()
-            await asyncio.gather(history_task, activity_task, return_exceptions=True)
-            raise
-        history, activity = await asyncio.gather(
-            history_task, activity_task, return_exceptions=True
-        )
+        else:
+            state, history, activity = await asyncio.gather(
+                deployments.status(request, who),
+                asyncio.wait_for(observations.history_page(request, who, page=1, per_page=20), timeout=5),
+                asyncio.wait_for(observations.activity(request, who), timeout=5),
+                return_exceptions=True,
+            )
+            if isinstance(state, BaseException):
+                raise state
         runs, heatmap = None, None
         run_error, heatmap_error = None, None
         if state["configured"]:
             if isinstance(history, BaseException):
-                run_error = "运行记录暂不可用"
+                run_error = (panels["error"] if panels and panels["pending"] else "运行记录暂不可用")
             else:
                 runs = [
                     {
@@ -136,12 +143,20 @@ def mount_legacy_deployment(app, settings, db):
                     for run in history["items"]
                 ]
             if isinstance(activity, BaseException):
-                heatmap_error = "提交记录暂不可用"
+                heatmap_error = (panels["error"] if panels and panels["pending"] else "提交记录暂不可用")
             else:
                 heatmap = activity
         # Provider reads can outlive a role/session revocation; do not deliver a
         # snapshot authorized only by the earlier check.
-        await admin(request, db)
+        await admin(request, db, mutation=False)
+        final_row = await configuration.row_for(db)
+        valid_config = (
+            final_row["revision"] == snapshot.deployment_config_revision
+            if final_row is not None
+            else scope == (db.pool, *observations._scope_key(app.state.settings))
+        )
+        if not valid_config or db.pool is not scope[0] or app.state.deployment_panel_scope != scope:
+            raise HTTPException(409, "发布配置已变化，请刷新")
         release, source = state["release"], state["source"]
         source_sha = source["sha"] if source else None
         release_sha = release.revision if release else None
@@ -224,6 +239,10 @@ def mount_legacy_deployment(app, settings, db):
             },
             "updateRequests": [deployments.public_receipt(row) for row in state["receipts"]],
             "checkedAt": state["checked_at"],
+            "providerScope": app.state.deployment_panel_generation,
+            "providerObservedAt": panels["observed_at"] if panels else state["checked_at"],
+            "providerAccessDenied": bool(panels and panels["access_denied"]),
+            "providerPending": bool(panels and panels["pending"]),
             "configured": state["configured"],
             "sourceError": state["source_error"],
             "releaseError": state["release_error"],
@@ -236,7 +255,7 @@ def mount_legacy_deployment(app, settings, db):
     @app.get(PREFIX + "/config", dependencies=[Depends(deployment_schema_scope)])
     @protocol
     async def config(request: Request):
-        return await configuration.read_config(request, await admin(request, db))
+        return await configuration.read_config(request, await admin(request, db, mutation=False))
 
     @app.put(PREFIX + "/config")
     @protocol

@@ -32,7 +32,7 @@ def git_blob_id(content):
 
 
 async def matches_release_schema(settings, release, applied, github_read):
-    local_files = migration_files(settings.migration_dir)
+    local_files = await asyncio.to_thread(migration_files, settings.migration_dir)
     if release.schema_hash == migration_hash(local_files):
         return applied == {name: hashlib.sha256(body).hexdigest() for name, body in local_files.items()}
     if not applied.keys() > local_files.keys():

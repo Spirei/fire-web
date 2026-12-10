@@ -150,6 +150,9 @@ async def test_aggregate_wires_only_reviewed_global_metadata_and_never_reads_pri
         async def fetchone(self):
             return self.value
 
+        async def fetchall(self):
+            return self.value
+
     class Connection:
         async def execute(self, query, params=None):
             assert query.startswith("SELECT "), "read aggregation must not execute a mutator"
@@ -161,9 +164,10 @@ async def test_aggregate_wires_only_reviewed_global_metadata_and_never_reads_pri
             if "FROM business_notification_provider_revisions" in query:
                 from alcor_api.legacy_notification_settings import CREDENTIALS
 
-                assert role == "admin" and params[0] == owner and params[1] in CREDENTIALS
-                assert "WHERE owner_id=%s AND channel=%s" in query
-                return Result(None)
+                assert role == "admin" and params[0] == owner and set(params[1]) == set(CREDENTIALS)
+                assert "WHERE p.owner_id=%s AND p.channel=ANY(%s)" in query
+                assert "r.owner_id=p.owner_id AND r.provider_revision=p.revision" in query
+                return Result([])
             assert "FROM fx_config" in query and role == "admin"
             assert "secret_cipher" not in query
             return Result(

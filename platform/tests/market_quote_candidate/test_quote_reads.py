@@ -680,3 +680,57 @@ async def test_fastest_visible_quotes_register_independent_approved_sources(mark
         assert payload["quotes"]["known"]["source"] == order[0]
     invalid = await client.post("/api/v2/quotes", json={**body(), "marketSourceOrder": ["tencent"] * 4}, headers=header)
     assert invalid.status_code == 400
+
+
+async def test_recovery_only_counts_the_last_published_page(quoted):
+    from alcor_api.market_source_failures import recent_failed_sources, recent_failed_sources_by_pair
+
+    _, app, _, _, revision, _, _ = quoted
+    revision = UUID(str(revision))
+    async with app.state.db.connection() as conn, conn.transaction():
+        job = await (await conn.execute(
+            "SELECT * FROM market_data_jobs WHERE state='observed'"
+        )).fetchone()
+        owner = job["owner_id"]
+        failed = uuid4()
+        await conn.execute(
+            """INSERT INTO tasks(id,owner_id,request_id,fingerprint,kind,status,finished_at,error_code)
+               VALUES (%s,%s,%s,'test-failed-checkpoint','market.latest','failed',
+                       clock_timestamp(),'retry_budget_exhausted')""",
+            (failed, owner, uuid4()),
+        )
+        await conn.execute(
+            """INSERT INTO market_data_jobs(task_id,owner_id,stream_id,generation,state)
+               VALUES (%s,%s,%s,%s,'failed')""",
+            (failed, owner, job["stream_id"], job["generation"] + 1),
+        )
+        async def is_cooling(expected):
+            single = await recent_failed_sources(conn, owner, [revision], 'US', 'AAPL', 'equity')
+            batch = await recent_failed_sources_by_pair(conn, owner, [revision], [('US','AAPL')], lambda _: 'equity')
+            assert single == ({revision} if expected else set())
+            assert batch == ({('US','AAPL',revision)} if expected else set())
+
+        # Provider replies can be archived before the worker publishes a new
+        # checkpoint. An uncommitted page and an earlier page with a newer
+        # timestamp must never clear a failure.
+        await conn.execute(
+            """INSERT INTO market_source_pages(owner_id,id,task_id,source_revision,page_number,
+                   representation,raw_bytes,raw_sha256,issues,observed_at)
+               SELECT owner_id,%s,task_id,source_revision,page_number+1,
+                   representation,raw_bytes,raw_sha256,issues,clock_timestamp()
+               FROM market_source_pages WHERE task_id=%s AND page_number=1""",
+            (uuid4(), job["task_id"]),
+        )
+        await is_cooling(True)
+        await conn.execute("UPDATE market_data_jobs SET page_count=2 WHERE task_id=%s", (job["task_id"],))
+        await is_cooling(False)
+        await conn.execute(
+            """INSERT INTO market_source_pages(owner_id,id,task_id,source_revision,page_number,
+                   representation,raw_bytes,raw_sha256,issues,observed_at)
+               SELECT owner_id,%s,task_id,source_revision,3,
+                   representation,raw_bytes,raw_sha256,issues,observed_at
+               FROM market_source_pages WHERE task_id=%s AND page_number=1""",
+            (uuid4(), job["task_id"]),
+        )
+        await conn.execute("UPDATE market_data_jobs SET page_count=3 WHERE task_id=%s", (job["task_id"],))
+        await is_cooling(True)

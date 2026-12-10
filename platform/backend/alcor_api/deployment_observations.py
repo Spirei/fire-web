@@ -7,21 +7,19 @@ import hashlib
 import re
 import time
 from datetime import datetime
-from functools import partial
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from .deployments import GITHUB_EXECUTOR, Admin, configured, github_json
+from .deployments import Admin, configured, github_json, read_provider
 
 router = APIRouter(prefix="/api/deployment", tags=["deployment"])
 
 
 async def github_read(settings, path, body=None):
     """Use the deploy executor, while keeping this module's provider hook patchable."""
-    call = partial(github_json, settings, path) if body is None else partial(github_json, settings, path, body)
-    return await asyncio.get_running_loop().run_in_executor(GITHUB_EXECUTOR, call)
+    return await read_provider(settings, path, body, github_json)
 
 # Commit history and repository owner metadata change rarely; live runs do not.
 _ACTIVITY_CACHE = {}
@@ -292,7 +290,10 @@ async def history_page(request, who, *, page=1, per_page=5):
         raise HTTPException(422, "运行记录分页无效")
     from .deployment_config import effective
 
-    settings = await effective(request)
+    return await read_history(await effective(request), request.app.state, page=page, per_page=per_page)
+
+
+async def read_history(settings, state, *, page, per_page):
     if not configured(settings):
         return {
             "items": [],
@@ -321,9 +322,9 @@ async def history_page(request, who, *, page=1, per_page=5):
             ))
             records = records + [run for result in pages for run in result["workflow_runs"]]
         items = list({r["id"]: run_view(settings, r) for r in records[offset:offset + per_page]}.values())
-        if not hasattr(request.app.state, "deployment_publications"):
-            request.app.state.deployment_publications = {}
-        outcomes = await publication_results(settings, items, cache=request.app.state.deployment_publications)
+        if not hasattr(state, "deployment_publications"):
+            state.deployment_publications = {}
+        outcomes = await publication_results(settings, items, cache=state.deployment_publications)
         for item in items:
             item["publication"] = outcomes[item["id"]]
         return {
@@ -341,7 +342,10 @@ async def history_page(request, who, *, page=1, per_page=5):
 async def activity(request: Request, who: Admin):
     from .deployment_config import effective
 
-    settings = await effective(request)
+    return await read_activity(await effective(request))
+
+
+async def read_activity(settings):
     year = datetime.now(ZoneInfo("Asia/Shanghai")).year
     if not configured(settings):
         return {

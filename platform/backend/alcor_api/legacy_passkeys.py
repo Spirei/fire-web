@@ -63,39 +63,50 @@ def mount_legacy_passkeys(
     async def member(request, action=None, maximum=15):
         who, _, _ = await web_identity(request)
         if action:
-            shared = await rate_limit(db, digest("identity-manage:" + who.id), 20)
-            own = await rate_limit(db, digest("legacy-passkey-" + action + ":" + who.id), maximum)
-            if not shared or not own:
+            from .main import rate_limits
+            allowed = await rate_limits(db, (
+                (digest("identity-manage:" + who.id), 20),
+                (digest("legacy-passkey-" + action + ":" + who.id), maximum),
+            ))
+            if not allowed:
                 raise HTTPException(429, "操作过于频繁，请稍后再试")
         return who
 
     async def anonymous_budget(request, response, *, options):
         address = request.client.host if request.client else "unknown"
-        if not await rate_limit(db, digest("legacy-passkey-ip:" + address), 100, window_seconds=60):
+        token = request.cookies.get(CLIENT_COOKIE, "")
+        async with db.connection() as conn, conn.transaction():
+            allowed = await rate_limit(
+                db, digest("legacy-passkey-ip:" + address), 100,
+                window_seconds=60, connection=conn,
+            )
+            if allowed and options:
+                known = None
+                if re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+                    known = await (
+                        await conn.execute(
+                            "SELECT 1 FROM identity_challenges WHERE id=%s AND purpose='legacy-passkey-browser' AND expires_at>clock_timestamp()",
+                            (digest("legacy-passkey-browser:" + token),),
+                        )
+                    ).fetchone()
+                if not known:
+                    token = secrets.token_urlsafe(32)
+                    await conn.execute(
+                        "DELETE FROM identity_challenges WHERE purpose='legacy-passkey-browser' AND expires_at<=clock_timestamp()"
+                    )
+                    await conn.execute(
+                        "INSERT INTO identity_challenges(id,purpose,binding,payload,expires_at) VALUES(%s,'legacy-passkey-browser','','{}',clock_timestamp()+interval '15 minutes')",
+                        (digest("legacy-passkey-browser:" + token),),
+                    )
+                allowed = await rate_limit(
+                    db, digest("legacy-passkey-options-browser:" + token), 30,
+                    connection=conn,
+                )
+        # Commit counted attempts before reporting rejection.
+        if not allowed:
             raise HTTPException(429, "尝试过于频繁，请稍后再试")
         if not options:
             return
-        token = request.cookies.get(CLIENT_COOKIE, "")
-        async with db.connection() as conn, conn.transaction():
-            known = None
-            if re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
-                known = await (
-                    await conn.execute(
-                        "SELECT 1 FROM identity_challenges WHERE id=%s AND purpose='legacy-passkey-browser' AND expires_at>clock_timestamp()",
-                        (digest("legacy-passkey-browser:" + token),),
-                    )
-                ).fetchone()
-            if not known:
-                token = secrets.token_urlsafe(32)
-                await conn.execute(
-                    "DELETE FROM identity_challenges WHERE purpose='legacy-passkey-browser' AND expires_at<=clock_timestamp()"
-                )
-                await conn.execute(
-                    "INSERT INTO identity_challenges(id,purpose,binding,payload,expires_at) VALUES(%s,'legacy-passkey-browser','','{}',clock_timestamp()+interval '15 minutes')",
-                    (digest("legacy-passkey-browser:" + token),),
-                )
-        if not await rate_limit(db, digest("legacy-passkey-options-browser:" + token), 30):
-            raise HTTPException(429, "尝试过于频繁，请稍后再试")
         response.set_cookie(
             CLIENT_COOKIE, token, httponly=True, secure=settings.secure_cookie,
             samesite="strict", max_age=900, path=PATH,

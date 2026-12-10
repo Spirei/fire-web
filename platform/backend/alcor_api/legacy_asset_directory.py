@@ -5,9 +5,11 @@ Registered metadata and tombstones always take precedence over filename hints.
 """
 
 import asyncio
+import errno
 import hashlib
 import io
 import json
+import logging
 from collections import OrderedDict
 from importlib.resources import files
 import os
@@ -111,10 +113,11 @@ class LegacyAssetDirectory:
         self.root = root
         self.cached = None
         self.grouped = None
+        self.by_code = {}
         self.until = 0
         self.lock = asyncio.Lock()
-        self.refreshing = False
         self.refresh_task = None
+        self.refresh_error = None
 
     def root_fd(self):
         if self.root is None:
@@ -231,24 +234,28 @@ class LegacyAssetDirectory:
 
         fd = None
         try:
-            fd = self.root_fd()
-            asset = os.open("asset", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                fd = self.root_fd()
+                asset = os.open("asset", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                # An unconfigured/empty legacy root has no public directory.
+                return []
             try:
                 for kind in sorted(FOLDERS):
                     try:
                         child = os.open(kind, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=asset)
                     except FileNotFoundError:
                         continue
-                    except OSError:
-                        continue  # Never follow a symlink or another special node.
+                    except OSError as exc:
+                        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                            continue  # Never follow a symlink or another special node.
+                        raise
                     try:
                         walk(child, ["asset", kind])
                     finally:
                         os.close(child)
             finally:
                 os.close(asset)
-        except FileNotFoundError:
-            return []
         except OSError:
             raise HTTPException(503, "公共素材目录不可读，请核对 uploads 挂载权限") from None
         finally:
@@ -257,35 +264,35 @@ class LegacyAssetDirectory:
         return sorted(records, key=lambda r: (r["type"], r["market"], r["code"], r["relativePath"]))
 
     async def inventory(self):
-        if self.cached is not None and time.monotonic() < self.until:
-            return self.cached
-        if self.cached is None:
-            async with self.lock:
-                if self.cached is None:
-                    self.cached = await asyncio.to_thread(self.scan)
-                    self.grouped = None
-                    self.until = time.monotonic() + 5
-            return self.cached
-        # Expired snapshots are served stale while one background task rebuilds
-        # the directory. A full scan must not block a page-load request.
-        if not self.refreshing:
-            self.refreshing = True
+        if time.monotonic() >= self.until and self.refresh_task is None:
             self.refresh_task = asyncio.create_task(self._refresh())
+        if self.cached is None and self.refresh_task is not None:
+            # A cancelled HTTP request must not detach the filesystem thread and
+            # start another full scan when a second caller arrives.
+            await asyncio.shield(self.refresh_task)
+        if self.cached is None:
+            raise HTTPException(503, self.refresh_error or "公共素材目录暂不可读")
         return self.cached
 
     async def _refresh(self):
         try:
-            async with self.lock:
-                self.cached = await asyncio.to_thread(self.scan)
-                self.grouped = None
-                self.until = time.monotonic() + 5
+            self.cached, self.grouped, self.by_code = await asyncio.to_thread(self.scan_grouped)
+            self.refresh_error = None
+        except Exception as exc:
+            self.refresh_error = exc.detail if isinstance(exc, HTTPException) else "公共素材目录暂不可读"
+            logging.getLogger(__name__).warning("legacy_asset_inventory_refresh_failed type=%s", type(exc).__name__)
         finally:
-            self.refreshing = False
+            # Keep the last good snapshot and use the normal refresh interval
+            # for retries, including when the first scan failed.
+            self.until = time.monotonic() + 5
+            self.refresh_task = None
 
     async def entries(self):
-        files = await self.inventory()
-        if self.grouped is not None:
-            return self.grouped
+        await self.inventory()
+        return self.grouped
+
+    def scan_grouped(self):
+        files = self.scan()
         by_stem = {
             (str(Path(r["relativePath"]).parent), Path(r["relativePath"]).stem.lower()): r for r in files
         }
@@ -316,15 +323,18 @@ class LegacyAssetDirectory:
             )
             identity = primary['id'] if kind == 'card' else 'legacy-file:' + hashlib.sha256(('logical:' + kind + '\0' + market + '\0' + code).encode()).hexdigest()[:32]
             entries.append({**primary, "id": identity, "code": code, "name": name, "fileVariants": variants})
-        self.grouped = sorted(entries, key=lambda r: (r["type"], r["market"], r["code"]))
-        return self.grouped
+        entries.sort(key=lambda r: (r["type"], r["market"], r["code"]))
+        by_code = {}
+        for index, row in enumerate(entries):
+            market = row["market"] if row["type"] == "stock" else ""
+            by_code.setdefault((row["type"], market, row["code"]), []).append((index, row))
+        return files, entries, by_code
 
     async def matching(self, kind, market, codes):
-        return [
-            row
-            for row in await self.entries()
-            if row["type"] == kind and row["code"] in codes and (kind != "stock" or row["market"] == market)
-        ]
+        await self.entries()
+        market = market if kind == "stock" else ""
+        matches = [item for code in set(codes) for item in self.by_code.get((kind, market, code), ())]
+        return [row for _, row in sorted(matches)]
 
     def stat_bytes(self, relative_path):
         parts = self.path_parts(relative_path)

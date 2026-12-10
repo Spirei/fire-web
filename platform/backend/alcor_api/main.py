@@ -192,6 +192,9 @@ def create_app(settings: Settings | None = None):
             observer = asyncio.create_task(observations.loop())
             activity_writer = asyncio.create_task(request_activity.loop())
             if runtime.environment != "test":
+                from .deployment_panel_observer import DeploymentPanelObserver
+                app.state.deployment_observer = DeploymentPanelObserver(app)
+                deployment_observer = asyncio.create_task(app.state.deployment_observer.loop())
                 try:
                     from .celeb_core import seed_bundled_samples
                     seeded = await seed_bundled_samples(db)
@@ -201,6 +204,11 @@ def create_app(settings: Settings | None = None):
                     log.warning("celeb_sample_seed_failed", exc_info=True)
             yield
         finally:
+            if "deployment_observer" in locals():
+                deployment_observer.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await deployment_observer
+                await app.state.deployment_observer.close()
             if watcher:
                 watcher.cancel()
                 try:

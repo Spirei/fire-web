@@ -1,5 +1,6 @@
 """Encrypted PG runtime overlays. Database identity and installation paths never change."""
 
+import asyncio
 import copy
 import hashlib
 import ipaddress
@@ -267,20 +268,27 @@ class PrivateRuntimeSettings:
     async def read_admin(self,who):
         async with self.db.connection() as conn,conn.transaction():
             await lock_mutation_identity(conn,who)
-            revision,rows,failures=await self.rows(conn);values=base_snapshot(self.db.settings);saved=set()
-            for row in rows:
-                saved.add(row['group_name'])
-                try:
-                    values[row['group_name']]=self.decrypt(row)
-                    from types import SimpleNamespace
-                    try:validate_group(row['group_name'],values[row['group_name']],SimpleNamespace(id=row['actor_id']),self.db.settings)
-                    except HTTPException:failures[row['group_name']]='approval_unavailable_requires_reapproval'
-                except HTTPException:values[row['group_name']]={};failures[row['group_name']]='sealed_unavailable'
-            groups={}
-            for group,data in values.items():
-                states={};visible=redact(data,states=states)
-                groups[group]={'values':visible,'secretState':states,'state':'unavailable' if group in failures else 'saved' if group in saved else 'installation','schema':[{'key':key,'type':'list' if key in SOURCE_FIELDS and key!='public_ticker' or key in ('modelServices','business_notification_targets') else 'object' if key.endswith('Approval') or key in ('public_ticker','legacyChannelSettings','peopleRefreshIntervals') else 'boolean' if key in ('smtpEnabled','smtpSecure','translationEnabled') else 'number' if key in ('smtpPort','mailTimeout','worker_poll_seconds','lease_seconds') else 'string'} for key in GROUP_FIELDS[group] if not key.startswith('_') and not is_secret(key)]}
-            return {'revision':revision,'groups':groups,'unavailable':failures,'consumerState':'configuration_only_not_delivery_health'}
+            revision,rows,failures=await self.rows(conn)
+            values=base_snapshot(self.db.settings)
+            return await asyncio.to_thread(self._admin_projection, revision, rows, failures, values)
+
+    def _admin_projection(self, revision, rows, failures, values):
+        # Decryption validates the local key file. Keep that I/O and group
+        # validation off the API event loop while the caller retains its lock.
+        saved=set()
+        for row in rows:
+            saved.add(row['group_name'])
+            try:
+                values[row['group_name']]=self.decrypt(row)
+                from types import SimpleNamespace
+                try:validate_group(row['group_name'],values[row['group_name']],SimpleNamespace(id=row['actor_id']),self.db.settings)
+                except HTTPException:failures[row['group_name']]='approval_unavailable_requires_reapproval'
+            except HTTPException:values[row['group_name']]={};failures[row['group_name']]='sealed_unavailable'
+        groups={}
+        for group,data in values.items():
+            states={};visible=redact(data,states=states)
+            groups[group]={'values':visible,'secretState':states,'state':'unavailable' if group in failures else 'saved' if group in saved else 'installation','schema':[{'key':key,'type':'list' if key in SOURCE_FIELDS and key!='public_ticker' or key in ('modelServices','business_notification_targets') else 'object' if key.endswith('Approval') or key in ('public_ticker','legacyChannelSettings','peopleRefreshIntervals') else 'boolean' if key in ('smtpEnabled','smtpSecure','translationEnabled') else 'number' if key in ('smtpPort','mailTimeout','worker_poll_seconds','lease_seconds') else 'string'} for key in GROUP_FIELDS[group] if not key.startswith('_') and not is_secret(key)]}
+        return {'revision':revision,'groups':groups,'unavailable':failures,'consumerState':'configuration_only_not_delivery_health'}
 
     async def save(self,who,raw,*,connection=None,verified_factor=None):
         if not isinstance(raw,dict) or set(raw)-{'requestId','expectedRevision','group','patch','secretActions','password','code','replaceUnavailable'}:raise HTTPException(422,'私有配置请求字段无效')

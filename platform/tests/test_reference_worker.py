@@ -74,3 +74,17 @@ async def test_main_and_readiness_share_heartbeat_and_resume_after_pool_change(d
     await db.replace(settings)
     await worker.heartbeat(db, identifier)
     assert await observed() > second
+
+
+async def test_idle_fx_poll_leaves_audit_and_budget_untouched(db):
+    from alcor_api.fx_service import ManagedFx
+
+    service = ManagedFx(db)
+    async with db.connection() as conn:
+        await conn.execute("UPDATE fx_config SET enabled=true")
+        query = """SELECT (SELECT count(*) FROM audit_events) AS events,
+                          (SELECT count(*) FROM fx_daily_usage) AS usage,
+                          (SELECT count(*) FROM fx_refresh_tasks) AS tasks"""
+        before = await (await conn.execute(query)).fetchone()
+        await service.poll_work()
+        assert await (await conn.execute(query)).fetchone() == before

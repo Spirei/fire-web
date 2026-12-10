@@ -1,5 +1,6 @@
 """Immutable owner media. PostgreSQL references decide visibility; files are private."""
 
+import asyncio
 import hashlib
 import io
 import os
@@ -114,6 +115,9 @@ class ProfileMedia:
         ).fetchone()
         if not row:
             raise HTTPException(404, "图片不存在")
+        return await asyncio.to_thread(self.read_object, row)
+
+    def read_object(self, row):
         try:
             raw = private_read(self.root() / str(row["id"]), 8388608)
         except (OSError, ValueError, BackupFailure):
