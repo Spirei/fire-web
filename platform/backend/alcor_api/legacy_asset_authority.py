@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
+from .db import locked_read_snapshot
 from .broker_accounts import broker_connection, serialize_brokers
 from .broker_metadata import BrokerMetadata, fingerprint
 from .legacy_broker_read import iso
@@ -21,15 +22,18 @@ class LegacyAssetAuthority(BrokerMetadata):
         self.market_authority = market_authority
 
     @asynccontextmanager
-    async def context(self, who, *, shared_read=False):
+    async def context(self, who, *, shared_read=False, read_snapshot=False):
+        shared_read = shared_read or read_snapshot
         if not getattr(who, 'native_client', False):
-            async with super().context(who, shared_read=shared_read) as conn:
+            async with super().context(who, shared_read=shared_read, read_snapshot=read_snapshot) as conn:
                 yield conn
             return
         # One grant proof serves the broker lock and the asset scopes; the
         # second authenticate() in the same transaction added no authority but
         # two round trips per snapshot section.
-        async with broker_connection(self.db, None) as conn, conn.transaction():
+        async with broker_connection(self.db, None) as conn, (
+            locked_read_snapshot(conn) if read_snapshot else conn.transaction()
+        ):
             await serialize_brokers(conn, who.id, shared_read=shared_read)
             # Resolved at call time so the real identity lock stays observable.
             from .native_app_auth import lock_native_identity

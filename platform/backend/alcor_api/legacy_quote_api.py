@@ -14,7 +14,7 @@ from .market_quote_reads import BatchQuotes, items_from
 from .market_sessions import requested_session
 from .market_source_speed import PROVIDERS
 from .market_subscription_writes import Subscriptions, subscription_items
-from .native_app_auth import CLIENT
+from .native_app_auth import CLIENT, identity_from_grant
 from .profile_http import bounded_body
 from .request_timing import measure
 from .security import COOKIE, digest, identity
@@ -40,12 +40,12 @@ def mount_legacy_quote_reads(app,settings,authority):
         if version==2 or header is not None and header.startswith("Bearer fat_"):
             who,grant=await native_identity(request,authority.db,"portfolio.read")
             if grant["client_id"]!=CLIENT:raise HTTPException(401,"连接已失效")
-            return who
+            return who,grant
         if header is not None and version!=1:raise HTTPException(401,"行情读取凭据无效")
-        if canonical:return await identity(request)
+        if canonical:return await identity(request),None
         if version==1 or request.cookies.get(WEB_COOKIE) or request.cookies.get(OLD_COOKIE):
-            return (await web_identity(request,authority.db,allow_v1_bearer=version==1))[0]
-        if request.cookies.get(COOKIE):return await identity(request)
+            return (await web_identity(request,authority.db,allow_v1_bearer=version==1))[0],None
+        if request.cookies.get(COOKIE):return await identity(request),None
         raise HTTPException(401,"本人行情需要登录和当前来源许可；公开来源尚未授权")
 
     async def execute(request,version=None,canonical=False):
@@ -56,11 +56,11 @@ def mount_legacy_quote_reads(app,settings,authority):
             if request.query_params:raise HTTPException(400,"不支持查询参数")
             caller=request.client.host if request.client else "unknown"
             if not await app.state.read_rate_limits(authority.db,((digest("quotes:"+caller),120),("quotes-global",600)),window_seconds=60):raise HTTPException(429,"请求过于频繁，请稍后再试",headers={"Retry-After":"60"})
-            who=None
+            who=native_grant=None
             auth_cookie=any(name in request.cookies for name in (COOKIE,WEB_COOKIE,OLD_COOKIE)) or any(
                 re.search(r'(?:^|;)[ \t]*'+re.escape(name)+r'[ \t]*(?:=|;|$)',request.headers.get('cookie',''))
                 for name in (COOKIE,WEB_COOKIE,OLD_COOKIE))
-            if canonical or version==2 or "authorization" in request.headers or auth_cookie:who=await member(request,version,canonical)
+            if canonical or version==2 or "authorization" in request.headers or auth_cookie:who,native_grant=await member(request,version,canonical)
             def reject_constant(_):raise ValueError()
             try:body=json.loads(await bounded_body(request,65536),object_pairs_hook=unique,parse_constant=reject_constant)
             except (ValueError,UnicodeError,RecursionError) as invalid:
@@ -100,15 +100,18 @@ def mount_legacy_quote_reads(app,settings,authority):
                     tracking = {"tracked":False,"automaticCollection":False,"reason":"public_read_only"}
                     headers["X-Alcor-Quote-Tracked"] = "false"
                 else:
-                    who=who or await member(request,version,canonical)
                     register_demand = not canonical
                     if register_demand:
                         tracking={"tracked":False,"reason":"write_scope_or_explicit_source_required","automaticCollection":False}
                         operation_started=False
                         try:
                             writer=who
-                            if getattr(who,"native_client",False):
-                                writer,_=await native_identity(request,authority.db,"portfolio.write")
+                            if native_grant is not None:
+                                if "portfolio.write" not in native_grant["scope"].split():
+                                    raise HTTPException(403,"连接缺少此操作的授权范围")
+                                # Mutate checks this separate scope against the current
+                                # grant in its transaction. Projection keeps the read scope.
+                                writer=identity_from_grant(native_grant,who.native_access_token,"portfolio.write")
                             identifier=request.headers.get("x-alcor-request-id")
                             generated=identifier is None
                             selected=request.headers.get("x-alcor-market-source")
@@ -172,7 +175,7 @@ def mount_legacy_quote_reads(app,settings,authority):
                    "X-Alcor-API-Version": str(version)}
         try:
             assert_native_origin(request, settings)
-            who = await member(request, version, False)
+            who, _ = await member(request, version, False)
             if not await app.state.read_rate_limit(authority.db, digest("hk-board-lot:" + who.id), 120, window_seconds=60):
                 raise HTTPException(429, "每手股数读取过于频繁")
             codes = request.query_params.getlist("code")

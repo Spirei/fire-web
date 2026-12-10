@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
+from .db import locked_read_snapshot
 from .asset_request_domains import check_domains
 from .broker_accounts import serialize_brokers
 from .broker_metadata import fingerprint
@@ -661,7 +662,7 @@ def mount_native_ledger(app):
                         raise HTTPException(429, '同步频率过高，请稍后再试',
                                             headers={'Retry-After': str(window_seconds)})
                 else:
-                    async with conn.transaction():
+                    async with locked_read_snapshot(conn):
                         # Read a committed snapshot without joining the owner write queue.
                         await conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
                         await lock_native_identity(conn, who, shared=True)

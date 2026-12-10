@@ -111,3 +111,44 @@ async def test_every_old_entry_rejects_bad_credentials_without_source_or_busines
         assert response.headers['x-alcor-retire-context'] == 'true'
     assert await counts() == before
     assert transport.calls == 4
+
+
+async def test_long_automatic_history_selects_single_fullest_observed_series(market):  # noqa: F811
+    client, app, authority, _, _ = market
+    base = replace(authority.policies[0], source='eastmoney', purposes=('bars.day',))
+    authority.policies = tuple(replace(base, id=name) for name in ('short', 'full'))
+    revisions = {}
+    query = Query('bars', 'US', 'AAPL', 'day', 'qfq', start='2026-10-20', through='2026-10-21')
+    for policy in authority.policies:
+        created = await client.post('/api/market/sources', json={'request_id': str(uuid4()), 'policy_id': policy.id})
+        assert created.status_code == 200, created.text
+        revisions[policy.id] = created.json()['revision']
+        await demand(client, revisions[policy.id], query)
+    authority.clock = lambda: datetime.fromisoformat('2026-10-21T20:30:00+00:00')
+
+    class Original:
+        fixture = True
+
+        async def read(self, policy, requested, cursor):
+            dates = ['2026-10-21'] if policy.id == 'short' else ['2026-10-20', '2026-10-21']
+            facts = [{'at': day + 'T14:00:00+00:00', 'o': '10', 'h': '12', 'l': '9', 'c': '11',
+                      'session': 'REGULAR', 'currency': 'USD'} for day in dates]
+            return canonical({'query': asdict(requested), 'licenseRevision': policy.license_revision,
+                              'facts': facts}).encode(), 'controlled_original'
+
+    assert await schedule(authority) == 2
+    for _ in range(2):
+        task = await claim(authority.db, uuid4(), kind='market.history')
+        assert await execute(authority, task, Original()) == 'complete'
+    async with app.state.db.connection() as conn:
+        user = await (await conn.execute("SELECT * FROM users WHERE username='MarketReader'")).fetchone()
+        grant = await issue_grant(conn, user, 'portfolio.read', 'Synthetic automatic history')
+    headers = {'authorization': 'Bearer ' + grant['access_token']}
+    url = '/api/app/stock-detail?market=US&code=AAPL&view=history&adjust=qfq'
+    ambiguous = await client.get(url, headers=headers)
+    assert ambiguous.status_code == 409, ambiguous.text
+    complete = await client.get(url + '&limit=3300', headers=headers)
+    assert complete.status_code == 200, complete.text
+    data = complete.json()['data']
+    assert data['sourceRevision'] == revisions['full']
+    assert [row['d'] for row in data['kline']] == ['2026-10-20', '2026-10-21']

@@ -195,7 +195,7 @@ class LegacyFunds:
                 'unboundLegacyGlobalCashIncluded': False, 'accountKindsCombined': False}
 
     async def read(self, who, query):
-        async with self.funds.context(who, shared_read=True) as conn:
+        async with self.funds.context(who, read_snapshot=True) as conn:
             if query.get('balancesOnly') == '1':
                 state = await self.state_on_connection(conn, who)
                 return {key: state[key] for key in ('balances', 'cardCash')} | {'cardCashCoverageKnown': state['cardCashCoverageKnown']}

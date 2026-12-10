@@ -280,12 +280,22 @@ class Subscriptions:
                     for item_revision in revisions:
                         _, selected_policy = await self.authority.config(conn,who.id,item_revision)
                         desired = self.query(item,instrument,session,selected_policy)
-                        rows=await (await conn.execute("SELECT * FROM market_streams WHERE owner_id=%s AND source_revision=%s AND query->>'kind'='latest' AND query->>'market'=%s AND query->>'code'=%s AND query->>'instrument'=%s AND (%s::text IS NULL OR query->>'session'=%s) FOR UPDATE",(who.id,item_revision,item["market"],item["code"],desired.instrument,desired.session if session is not None else None,desired.session))).fetchall()
+                        rows = await (await conn.execute(
+                            """SELECT s.query,d.revision AS demand_revision
+                               FROM market_streams s LEFT JOIN market_demands d
+                                 ON d.owner_id=s.owner_id AND d.stream_id=s.id AND d.principal=%s
+                               WHERE s.owner_id=%s AND s.source_revision=%s AND s.query->>'kind'='latest'
+                                 AND s.query->>'market'=%s AND s.query->>'code'=%s
+                                 AND s.query->>'instrument'=%s AND (%s::text IS NULL OR s.query->>'session'=%s)
+                               FOR UPDATE OF s""",
+                            (principal, who.id, item_revision, item["market"], item["code"], desired.instrument,
+                             desired.session if session is not None else None, desired.session),
+                        )).fetchall()
                         if len(rows)>1:raise HTTPException(409,"该证券存在多个采集口径，请先明确需求范围")
-                        query=query_from(rows[0]["query"]) if rows else desired
-                        old=await (await conn.execute("SELECT revision FROM market_demands WHERE owner_id=%s AND stream_id=%s AND principal=%s",(who.id,rows[0]["id"],principal))).fetchone() if rows else None
+                        query = query_from(rows[0]["query"]) if rows else desired
+                        expected_revision = (rows[0]["demand_revision"] or 0) if rows else 0
                         child=uuid5(request_id,"subscription:"+str(item_revision)+":"+canonical(asdict(query)))
-                        result=await bound.demand(who,child,item_revision,asdict(query),old["revision"] if old else 0,observed=observe)
+                        result=await bound.demand(who,child,item_revision,asdict(query),expected_revision,observed=observe)
                         streams.add(UUID(result["streamId"]))
                 if fastest and not streams:
                     raise HTTPException(503, "本人行情来源尚未配置或未获当前许可")

@@ -124,7 +124,7 @@ async def snapshot(service,who,options):
         raise HTTPException(400,'资产显示参数无效')
     from .request_timing import elapsed, measure, start
     with measure('assets_records'):
-        async with service.context(who,shared_read=True) as conn:
+        async with service.context(who, read_snapshot=True) as conn:
             original=await (await conn.execute('''SELECT r.id,r.market,r.code,r.revision,r.qty,r.trade_tip_id,r.position_transfer_id,r.group_name,a.holding_source AS _holding_source
                 FROM portfolio_records r LEFT JOIN broker_accounts a ON a.owner_id=r.owner_id AND a.id=r.broker_account_id AND a.deleted_at IS NULL
                 WHERE r.owner_id=%s AND r.deleted_at IS NULL ORDER BY r.id LIMIT 10001''',(who.id,))).fetchall()
@@ -149,7 +149,7 @@ async def snapshot(service,who,options):
     # position catalog again below before anything is published.
     quoted, fx = await asyncio.gather(read_quotes(), read_fx())
     main_started = start()
-    async with service.context(who,shared_read=True) as conn:
+    async with service.context(who, read_snapshot=True) as conn:
         rows=await (await conn.execute('SELECT * FROM portfolio_records WHERE owner_id=%s AND deleted_at IS NULL ORDER BY id LIMIT 10001',(who.id,))).fetchall()
         if [(row['id'],row['market'],row['code'],row['revision']) for row in rows]!=[(row['id'],row['market'],row['code'],row['revision']) for row in original]:
             raise HTTPException(409,'持仓在读取报价期间已变化，请重新读取')

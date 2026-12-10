@@ -706,9 +706,11 @@ async def test_recovery_only_counts_the_last_published_page(quoted):
         )
         async def is_cooling(expected):
             single = await recent_failed_sources(conn, owner, [revision], 'US', 'AAPL', 'equity')
-            batch = await recent_failed_sources_by_pair(conn, owner, [revision], [('US','AAPL')], lambda _: 'equity')
             assert single == ({revision} if expected else set())
-            assert batch == ({('US','AAPL',revision)} if expected else set())
+            for count in (1, 50):
+                pairs = [('US', 'AAPL')] + [('US', f'SYN{i}') for i in range(count - 1)]
+                result = await recent_failed_sources_by_pair(conn, owner, [revision], pairs, lambda _: 'equity')
+                assert result == ({('US', 'AAPL', revision)} if expected else set())
 
         # Provider replies can be archived before the worker publishes a new
         # checkpoint. An uncommitted page and an earlier page with a newer
@@ -734,3 +736,48 @@ async def test_recovery_only_counts_the_last_published_page(quoted):
         )
         await conn.execute("UPDATE market_data_jobs SET page_count=3 WHERE task_id=%s", (job["task_id"],))
         await is_cooling(True)
+
+
+@pytest.mark.parametrize("change,expected_read,expected_tracking", [
+    ("unchanged", 200, True),
+    ("read_only", 200, False),
+    ("remove_write", 200, False),
+    ("remove_read", 403, None),
+    ("revoke", 401, None),
+])
+async def test_native_quote_entry_and_transaction_scope(quoted, monkeypatch, change, expected_read, expected_tracking):
+    from alcor_api import legacy_quote_api
+
+    client, app, _, _, _, headers, _ = quoted
+    token_hash = digest(headers['authorization'][7:])
+    async with app.state.db.connection() as conn:
+        grant = (await (await conn.execute(
+            'SELECT grant_id FROM identity_app_access_tokens WHERE token_hash=%s', (token_hash,)
+        )).fetchone())['grant_id']
+        if change != 'read_only':
+            await conn.execute("UPDATE identity_app_grants SET scope='portfolio.read portfolio.write' WHERE id=%s",(grant,))
+
+    original = legacy_quote_api.native_identity
+    calls = []
+    async def check_then_change(request, db, scope):
+        who, proof = await original(request, db, scope)
+        calls.append(scope)
+        async with db.connection() as conn:
+            if change == 'remove_write':
+                await conn.execute("UPDATE identity_app_grants SET scope='portfolio.read' WHERE id=%s",(grant,))
+            if change == 'remove_read':
+                await conn.execute("UPDATE identity_app_grants SET scope='portfolio.write' WHERE id=%s",(grant,))
+            if change == 'revoke':
+                await conn.execute('UPDATE identity_app_grants SET revoked_at=clock_timestamp() WHERE id=%s',(grant,))
+        return who, proof
+    monkeypatch.setattr(legacy_quote_api, 'native_identity', check_then_change)
+    result = await client.post('/api/v2/quotes', json=body(), headers={**headers, 'x-alcor-register-demand':'true'})
+    assert calls == ['portfolio.read']
+    assert result.status_code == expected_read, result.text
+    if expected_tracking is None:
+        assert result.headers['x-alcor-retire-context'] == 'true'
+    else:
+        tracking = result.json()['data']['tracking']
+        assert tracking['tracked'] is expected_tracking, tracking
+        if not expected_tracking:
+            assert tracking['status'] == 403

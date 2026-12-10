@@ -10,6 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
+from .db import locked_read_snapshot
 from .broker_accounts import (
     BrokerCreate,
     BrokerDelete,
@@ -84,8 +85,13 @@ class BrokerMetadata:
         self.db = db
 
     @asynccontextmanager
-    async def context(self, who, *, connection=None, shared_read=False):
-        async with broker_connection(self.db, connection) as conn, conn.transaction():
+    async def context(self, who, *, connection=None, shared_read=False, read_snapshot=False):
+        # Shared identity proof alone does not establish that the caller has no writes.
+        # Only callers opting into a pure snapshot may discard row-lock WAL at exit.
+        shared_read = shared_read or read_snapshot
+        async with broker_connection(self.db, connection) as conn, (
+            locked_read_snapshot(conn) if read_snapshot else conn.transaction()
+        ):
             await serialize_brokers(conn, who.id, shared_read=shared_read)
             if shared_read:
                 from .security import lock_read_identity

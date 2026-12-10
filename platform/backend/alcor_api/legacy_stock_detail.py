@@ -15,6 +15,7 @@ from .legacy_identity import assert_native_origin
 from .market_contract import CURRENCIES
 from .market_history_reads import LicensedHistory
 from .market_quote_selection import configured_quotes
+from .request_timing import measure
 
 QUOTE_FIELDS = (
     "name",
@@ -158,9 +159,10 @@ def mount_legacy_stock_detail(app, settings, authority):
                         source_revision=request.headers.get("x-alcor-market-source"),
                         limit=limit,
                     )
-                    kline = bar_rows(
-                        rows, policy, query, authority.clock() if authority.clock else datetime.now(UTC)
-                    )
+                    with measure("history_assemble"):
+                        kline = bar_rows(
+                            rows, policy, query, authority.clock() if authority.clock else datetime.now(UTC)
+                        )
                     if explicit_adjust and (query.adjust != explicit_adjust or not kline):
                         raise HTTPException(503, "未取得可核对的指定复权历史")
                     kline_state = "observed"
@@ -213,7 +215,8 @@ def mount_legacy_stock_detail(app, settings, authority):
                         "etfShareSourceSupported": "futu_snapshot_trust_units",
                     },
                 }
-            return JSONResponse({"code": 0, "message": "ok", "data": data}, headers=headers)
+            with measure("json_encode"):
+                return JSONResponse({"code": 0, "message": "ok", "data": data}, headers=headers)
         except HTTPException as exc:
             if exc.headers:
                 headers.update(exc.headers)

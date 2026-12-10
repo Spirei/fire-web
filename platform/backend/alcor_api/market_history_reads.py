@@ -143,17 +143,25 @@ class LicensedHistory:
         return list(reversed(rows)), policy, query, str(revision)
 
     async def choices(self, conn, owner, market, symbol, *, frame, adjust, instrument, session, kind, revision=None, prefer_full=False):
-        streams = await (await conn.execute("""SELECT DISTINCT ON(source_revision,query->>'adjust') * FROM market_streams WHERE owner_id=%s
+        streams = await (await conn.execute("""WITH matching AS (
+            SELECT DISTINCT ON(source_revision,query->>'adjust') source_revision, query FROM market_streams WHERE owner_id=%s
             AND query->>'kind'=%s AND query->>'frame'=%s AND query->>'market'=%s AND query->>'code'=%s
             AND (%s::text IS NULL OR query->>'adjust'=%s) AND query->>'session'=%s AND query->>'instrument'=%s
-            AND (%s::uuid IS NULL OR source_revision=%s) ORDER BY source_revision,query->>'adjust',id LIMIT 1001""",
-            (owner, kind, frame, market, symbol, adjust, adjust, session, instrument, revision, revision))).fetchall()
+            AND (%s::uuid IS NULL OR source_revision=%s) ORDER BY source_revision,query->>'adjust',id LIMIT 1001
+            ), current_configs AS (""" + self.authority._CURRENT_CONFIG + """)
+            SELECT m.source_revision,m.query,c.* FROM matching m
+            LEFT JOIN current_configs c ON c.revision=m.source_revision
+            ORDER BY m.source_revision,m.query->>'adjust'""",
+            (owner, kind, frame, market, symbol, adjust, adjust, session, instrument, revision, revision,
+             owner, self.db.settings.instance_id))).fetchall()
         if len(streams) > 1000:
             raise HTTPException(503, "历史来源目录超过读取预算")
         choices, retained = {}, {}
         for stream in streams:
             try:
-                _, policy = await self.authority.config(conn, owner, stream['source_revision'])
+                if stream['revision'] is None:
+                    raise HTTPException(409, '当前行情来源已撤销或需重新确认')
+                _, policy = await self.authority.checked_config(conn, owner, stream)
                 query = query_from(stream['query'])
                 self.authority.validate_query(policy, query)
             except HTTPException:
@@ -173,11 +181,18 @@ class LicensedHistory:
             raw={key:value for key,value in choices.items() if value[1].adjust=='none'}
             if raw:choices=raw
         if self.automatic and revision is None and len(choices)>1 and all(p.source in ('futu','yahoo','eastmoney','tencent') for p,q in choices.values()):
-            observed={}
-            times={}
-            for key,value in choices.items():
-                latest=await (await conn.execute('SELECT max(source_time) AS at FROM market_facts WHERE owner_id=%s AND source_revision=%s AND series_fingerprint=%s',(owner,key[0],key[1]))).fetchone()
-                if latest['at'] is not None:observed[key]=value;times[key]=latest['at']
+            revisions, fingerprints = zip(*choices)
+            # One indexed endpoint lookup per series inside one PG round trip.
+            endpoints = await (await conn.execute("""
+                SELECT k.revision,k.series,latest.source_time AS at
+                FROM unnest(%s::uuid[],%s::text[]) AS k(revision,series)
+                CROSS JOIN LATERAL (
+                    SELECT source_time FROM market_facts
+                    WHERE owner_id=%s AND source_revision=k.revision AND series_fingerprint=k.series
+                    ORDER BY source_time DESC LIMIT 1
+                ) latest""", (list(revisions), list(fingerprints), owner))).fetchall()
+            times = {(row['revision'], row['series']): row['at'] for row in endpoints}
+            observed = {key: value for key, value in choices.items() if key in times}
             if observed:choices=observed
             if kind=='price_series' and times:
                 newest=max(times.values())
@@ -191,14 +206,17 @@ class LicensedHistory:
                 newest=max(days.values())
                 choices={key:value for key,value in choices.items() if days.get(key)==newest}
                 if prefer_full and len(choices) > 1:
-                    counts = {}
-                    for key in choices:
-                        observed_days = await (await conn.execute(
-                            """SELECT count(DISTINCT (source_time AT TIME ZONE %s)::date) AS count
-                               FROM market_facts WHERE owner_id=%s AND source_revision=%s AND series_fingerprint=%s""",
-                            (ZONES[market], owner, *key),
-                        )).fetchone()
-                        counts[key] = observed_days['count']
+                    revisions, fingerprints = zip(*choices)
+                    days_by_series = await (await conn.execute("""
+                        SELECT k.revision,k.series, count(DISTINCT (f.source_time AT TIME ZONE %s)::date) AS count
+                        FROM unnest(%s::uuid[],%s::text[]) AS k(revision,series)
+                        JOIN market_facts f ON f.owner_id=%s AND f.source_revision=k.revision
+                            AND f.series_fingerprint=k.series
+                        GROUP BY k.revision,k.series""",
+                        (ZONES[market], list(revisions), list(fingerprints), owner))).fetchall()
+                    counts = {(row['revision'], row['series']): row['count'] for row in days_by_series}
+                    # Missing rows can disappear between statements in the final read-committed check.
+                    counts = {key: counts.get(key, 0) for key in choices}
                     fullest = max(counts.values())
                     choices = {key: value for key, value in choices.items() if counts[key] == fullest}
             order=getattr(self.db.settings,'_legacy_quote_order',None) or ['futu','tencent','eastmoney','yahoo']

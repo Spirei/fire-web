@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
+from .db import locked_read_snapshot
 from .market_contract import CURRENCIES, ZONES, code, digest
 from .market_history_evidence import bounded_history_read, load_history_evidence, verify_history_evidence
 from .market_history_reads import LicensedHistory
@@ -14,8 +15,9 @@ from .security import lock_read_identity
 
 class HistoryService(LicensedHistory):
     async def authorize(self, conn, who):
-        await lock_read_identity(conn, who, require_admin=False)
-        actor = await (await conn.execute('SELECT role FROM users WHERE id=%s', (who.id,))).fetchone()
+        actor = await lock_read_identity(conn, who, require_admin=False)
+        if not actor or 'role' not in actor:
+            actor = await (await conn.execute('SELECT role FROM users WHERE id=%s', (who.id,))).fetchone()
         if not actor or actor['role'] != who.role:
             raise HTTPException(403, '读取身份或权限已变化')
 
@@ -44,7 +46,7 @@ class HistoryService(LicensedHistory):
         requested = {'kind':kind,'market':market,'code':symbol,'frame':frame,'adjust':adjust,'session':session,
                      'instrument':instrument,'mode':mode,'start':start,'through':through}
         requested_revision = revision
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             await conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
             await self.authorize(conn, who)
             choices, retained = await self.choices(conn, who.id, market, symbol, frame=frame, adjust=adjust,
@@ -82,7 +84,7 @@ class HistoryService(LicensedHistory):
             rows = list(reversed(rows[:limit]))
             evidence = await load_history_evidence(conn, who.id, revision, rows)
         await verify_history_evidence(who.id, revision, evidence, policy)
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             await self.authorize(conn, who)
             selected, _ = await self.choices(conn, who.id, market, symbol, frame=frame, adjust=adjust,
                 instrument=instrument, session=session, kind=kind, revision=requested_revision)
@@ -130,7 +132,7 @@ class HistoryService(LicensedHistory):
             page_id, revision = UUID(str(page_id)), UUID(str(revision))
         except (ValueError, TypeError, AttributeError):
             raise HTTPException(400, '原件或来源版本无效') from None
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             await self.authorize(conn, who)
             await self.authority.config(conn, who.id, revision)
             page = await (await conn.execute('SELECT * FROM market_source_pages WHERE owner_id=%s AND id=%s AND source_revision=%s', (who.id,page_id,revision))).fetchone()

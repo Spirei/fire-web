@@ -46,18 +46,24 @@ async def recent_failed_sources_by_pair(conn, owner, revisions, pairs, instrumen
         return set()
     # If any failure survived recovery, the most recent failure did. Check
     # recovery once per stream rather than once per failed historical job.
+    # Small batches can use individual stream indexes. For large batches,
+    # join jobs to recent failures first, avoiding scans of old jobs per stream.
+    jobs_materialization = "MATERIALIZED" if len(requested) >= 50 else "NOT MATERIALIZED"
     rows = await (await conn.execute(f"""WITH recent_tasks AS MATERIALIZED (
         SELECT id,owner_id,error_code,finished_at FROM tasks
         WHERE owner_id=%s AND kind='market.latest' AND status='failed'
           AND finished_at>statement_timestamp()-interval '24 hours'
+    ), recent_jobs AS {jobs_materialization} (
+        SELECT j.owner_id,j.stream_id,t.finished_at
+        FROM recent_tasks t JOIN market_data_jobs j ON j.task_id=t.id AND j.owner_id=t.owner_id
+        WHERE {_FAILURE_PREDICATE}
     ), failed AS (
-        SELECT s.owner_id,s.id,s.source_revision,wanted.market,wanted.code,max(t.finished_at) AS last_failure
+        SELECT s.owner_id,s.id,s.source_revision,wanted.market,wanted.code,max(j.finished_at) AS last_failure
         FROM unnest(%s::text[],%s::text[],%s::text[]) wanted(market,code,instrument)
         JOIN market_streams s ON s.query->>'market'=wanted.market AND s.query->>'code'=wanted.code
           AND s.query->>'instrument'=wanted.instrument AND s.query->>'kind'='latest'
-        JOIN market_data_jobs j ON j.owner_id=s.owner_id AND j.stream_id=s.id
-        JOIN recent_tasks t ON t.id=j.task_id AND t.owner_id=s.owner_id
-        WHERE s.owner_id=%s AND s.source_revision=ANY(%s) AND {_FAILURE_PREDICATE}
+        JOIN recent_jobs j ON j.owner_id=s.owner_id AND j.stream_id=s.id
+        WHERE s.owner_id=%s AND s.source_revision=ANY(%s)
         GROUP BY s.owner_id,s.id,s.source_revision,wanted.market,wanted.code
     )
     SELECT DISTINCT f.market,f.code,f.source_revision FROM failed f

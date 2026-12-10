@@ -204,15 +204,16 @@ class Authority:
     async def receipt(self, conn, owner, request_id, operation=None):
         row = await (
             await conn.execute(
-                "SELECT * FROM market_data_operations WHERE owner_id=%s AND request_id=%s",
-                (owner, request_id),
+                """SELECT fingerprint,result FROM (
+                       SELECT fingerprint,result,0 AS priority FROM market_data_operations
+                       WHERE owner_id=%s AND request_id=%s
+                       UNION ALL
+                       SELECT fingerprint,result,1 AS priority FROM market_diagnostic_admissions
+                       WHERE owner_id=%s AND request_id=%s
+                   ) receipts ORDER BY priority LIMIT 1""",
+                (owner, request_id, owner, request_id),
             )
         ).fetchone()
-        if row is None:
-            row = await (await conn.execute(
-                'SELECT fingerprint,result FROM market_diagnostic_admissions WHERE owner_id=%s AND request_id=%s',
-                (owner, request_id),
-            )).fetchone()
         if row and operation is not None and row["fingerprint"] != digest(operation):
             raise HTTPException(409, "原请求编号已用于不同操作")
         return row["result"] if row else None

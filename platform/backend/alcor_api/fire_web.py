@@ -94,7 +94,7 @@ async def funds(request: Request, who: Member):
     from .legacy_fund_sources import LegacyFunds
 
     service = LegacyFunds(request.app.state.db)
-    async with service.funds.context(who, shared_read=True) as conn:
+    async with service.funds.context(who, read_snapshot=True) as conn:
         return await service.state_on_connection(conn, who)
 
 
