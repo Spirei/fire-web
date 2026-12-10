@@ -2,6 +2,8 @@ import hashlib
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
+from psycopg import AsyncConnection
+from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -20,6 +22,22 @@ async def deployment_schema_scope():
         yield
     finally:
         _deployment_schema.reset(token)
+
+
+def locked_read_snapshot(conn):
+    """Finish an audited read-only snapshot while preserving nested locks.
+
+    Row-lock WAL does not require a durable commit when a top-level snapshot
+    has no intended database side effects. Nested reads release their savepoint
+    normally so the outer transaction keeps its locks and controls durability.
+    """
+    if (
+        isinstance(conn, AsyncConnection)
+        and conn.autocommit
+        and conn.info.transaction_status == TransactionStatus.IDLE
+    ):
+        return conn.transaction(force_rollback=True)
+    return conn.transaction()
 
 
 async def applied_migrations(conn):

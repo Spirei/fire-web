@@ -330,3 +330,25 @@ async def test_transient_failure_stays_json_and_keeps_version_and_request_id(cli
     assert result.status_code==503 and result.json()['code']==50001,result.text
     assert result.headers['retry-after']=='3' and 'synthetic' not in result.text
     protocol(result,2)
+
+@pytest.mark.parametrize("path", [
+    "/api/app/market/sources",
+    "/api/app/market/history?market=US&code=AAPL",
+    "/api/reference/calendar/batch?year=2026",
+])
+async def test_market_readers_share_proof_and_reject_committed_revocation(client, admin, app, path):
+    pair, headers = await connect(client)
+    if "calendar" in path:
+        from alcor_api.market_calendar import Calendars
+        await Calendars(app.state.db).ensure_builtin()
+
+    async with app.state.db.connection() as conn, conn.transaction():
+        who = identity_from_grant(await authenticate(conn, pair["access_token"]), pair["access_token"])
+        await lock_read_identity(conn, who)
+        response = await asyncio.wait_for(client.get(path, headers=headers), 3)
+        assert response.status_code == 200, response.text
+
+    async with app.state.db.connection() as conn, conn.transaction():
+        await conn.execute("UPDATE identity_app_grants SET revoked_at=clock_timestamp() WHERE id=%s", (pair["grant_id"],))
+    denied = await client.get(path, headers=headers)
+    assert denied.status_code == 401, denied.text

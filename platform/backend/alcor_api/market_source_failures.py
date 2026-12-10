@@ -8,23 +8,35 @@ _FAILURE_PREDICATE = (
 
 async def recent_failed_sources(conn, owner, revisions, market, code, instrument):
     """Write-side cooldown (60s) so demand registration switches away, then re-probes."""
-    if not revisions:
+    rows = await cooldowns_for_demands(conn, owner, revisions, [(market, code, instrument)])
+    return {revision for _, _, revision in rows}
+
+
+async def cooldowns_for_demands(conn, owner, revisions, requests):
+    """Find recent write-side cooldowns for one owner and a whole demand batch."""
+    if not revisions or not requests:
         return set()
-    rows = await (await conn.execute(f"""SELECT DISTINCT s.source_revision
-        FROM market_streams s JOIN market_data_jobs j ON j.owner_id=s.owner_id AND j.stream_id=s.id
-        JOIN tasks t ON t.id=j.task_id AND t.owner_id=s.owner_id AND t.kind='market.latest'
-        WHERE s.owner_id=%s AND s.source_revision=ANY(%s)
-        AND s.query->>'kind'='latest' AND s.query->>'market'=%s AND s.query->>'code'=%s
-        AND s.query->>'instrument'=%s AND t.status='failed'
+    markets, codes, instruments = zip(*requests)
+    rows = await (await conn.execute(f"""WITH failed_tasks AS MATERIALIZED (
+        SELECT id,owner_id,error_code,finished_at FROM tasks
+        WHERE owner_id=%s AND kind='market.latest' AND status='failed'
+          AND finished_at>statement_timestamp()-interval '60 seconds'
+    )
+    SELECT DISTINCT wanted.market,wanted.code,s.source_revision
+        FROM failed_tasks t JOIN market_data_jobs j ON j.task_id=t.id AND j.owner_id=t.owner_id
+        JOIN market_streams s ON s.owner_id=j.owner_id AND s.id=j.stream_id
+        JOIN unnest(%s::text[],%s::text[],%s::text[]) wanted(market,code,instrument)
+          ON s.query->>'market'=wanted.market AND s.query->>'code'=wanted.code
+          AND s.query->>'instrument'=wanted.instrument
+        WHERE s.source_revision=ANY(%s) AND s.query->>'kind'='latest'
         AND {_FAILURE_PREDICATE}
-        AND t.finished_at>statement_timestamp()-interval '60 seconds'
         AND NOT EXISTS(SELECT 1 FROM market_data_jobs recovered
             WHERE recovered.owner_id=s.owner_id AND recovered.stream_id=s.id
             AND recovered.state='observed' AND
             (SELECT p.observed_at FROM market_source_pages p WHERE p.task_id=recovered.task_id
                 AND p.page_number<=recovered.page_count ORDER BY p.page_number DESC LIMIT 1)>=t.finished_at)""",
-        (owner, list(revisions), market, code, instrument))).fetchall()
-    return {row['source_revision'] for row in rows}
+        (owner, list(markets), list(codes), list(instruments), list(revisions)))).fetchall()
+    return {(r['market'], r['code'], r['source_revision']) for r in rows}
 
 
 async def recent_failed_sources_by_pair(conn, owner, revisions, pairs, instrument_for):

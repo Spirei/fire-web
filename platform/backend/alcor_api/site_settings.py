@@ -198,24 +198,29 @@ async def public_projection(conn, row, mail_configured):
     # or future settings record contains additional private configuration.
     values = row["settings"] if row else {}
     stored = {key: values.get(key, default) for key, default in DEFAULTS.items()}
+    identifiers = [stored[key] for key in ASSETS if stored.get(key)]
+    result = await conn.execute(
+        """SELECT a.id,a.kind,a.public_path,a.served_sha256,
+                  EXISTS(SELECT 1 FROM restore_quarantine
+                         WHERE category='external_delivery_disabled') AS quarantined
+           FROM (VALUES (1)) AS seed(n)
+           LEFT JOIN system_asset_versions a ON a.id=ANY(%s::uuid[])""",
+        (identifiers,),
+    )
+    rows = await result.fetchall()
+    quarantined = rows[0]["quarantined"]
+    assets = {(str(item["id"]).lower(), item["kind"]): item for item in rows if item["id"]}
     for key, kind in ASSETS.items():
-        if key not in stored:continue
+        if key not in stored:
+            continue
         identifier = stored[key]
-        if identifier:
-            asset = await (
-                await conn.execute(
-                    "SELECT public_path,served_sha256 FROM system_asset_versions WHERE id=%s AND kind=%s",
-                    (identifier, kind),
-                )
-            ).fetchone()
-            if not asset:
-                raise HTTPException(503, "登记素材版本不可用")
-            stored[key] = asset["public_path"] + "?sha256=" + asset["served_sha256"]
-        else:
+        if not identifier:
             stored[key] = ""
-    quarantined = await (
-        await conn.execute("SELECT 1 FROM restore_quarantine WHERE category='external_delivery_disabled'")
-    ).fetchone()
+            continue
+        asset = assets.get((str(UUID(str(identifier))), kind))
+        if not asset:
+            raise HTTPException(503, "登记素材版本不可用")
+        stored[key] = asset["public_path"] + "?sha256=" + asset["served_sha256"]
     return {
         # The standalone PWA icon uses its versioned image route; old public JSON stays exact.
         **{key:value for key,value in stored.items() if key != "pwaIcon"},

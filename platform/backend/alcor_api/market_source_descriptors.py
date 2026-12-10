@@ -94,9 +94,9 @@ def public_policy(policy):
 async def describe_sources(authority, who):
     async with authority.db.connection() as conn, conn.transaction():
         await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        from .security import lock_mutation_identity
+        from .security import lock_read_identity
 
-        await lock_mutation_identity(conn, who, require_admin=False)
+        await lock_read_identity(conn, who, require_admin=False)
         current = await (await conn.execute("SELECT role FROM users WHERE id=%s", (who.id,))).fetchone()
         if not current or current["role"] != who.role:
             raise HTTPException(403, "账号权限已变化", headers={"X-Alcor-Retire-Context": "true"})

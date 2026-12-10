@@ -1,5 +1,5 @@
 """Request-local, metadata-only time-to-first-byte diagnostics; never store SQL or IDs."""
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from time import perf_counter
 
@@ -13,6 +13,7 @@ PHASES = {'pool_wait', 'db_guard', 'sql_execute', 'catalogue', 'json_encode',
           'assets_averages', 'assets_cash', 'assets_profile', 'assets_assemble', 'assets_main',
           'ledger_auth', 'ledger_admission', 'ledger_body', 'ledger_tx_open', 'ledger_owner_lock',
           'ledger_grant_lock', 'ledger_validate', 'ledger_receipt_probe',
+          'transaction_end', 'quote_intent_id', 'quote_registration', 'quote_projection',
           'ledger_prepare', 'ledger_write', 'ledger_write_flush', 'ledger_commit'}
 
 
@@ -72,6 +73,21 @@ def measure(phase, *, statement=False):
 
 
 class TimedConnection(AsyncConnection):
+    @asynccontextmanager
+    async def transaction(self, savepoint_name=None, force_rollback=False):
+        closing = None
+        try:
+            async with super().transaction(savepoint_name, force_rollback) as transaction:
+                try:
+                    yield transaction
+                finally:
+                    # A savepoint is nested. Only time the outer transaction's
+                    # exit, including the server acknowledgement of commit/abort.
+                    if not transaction.savepoint_name:
+                        closing = start()
+        finally:
+            elapsed('transaction_end', closing)
+
     async def execute(self, query, params=None, *, prepare=None, binary=False):
         started = start()
         if started is None:

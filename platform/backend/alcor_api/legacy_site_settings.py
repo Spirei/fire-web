@@ -11,6 +11,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from .db import locked_read_snapshot
 from .connection_models import PostgresConfig
 from .connections import config_model
 from .legacy_admin_route import protocol_body
@@ -48,7 +49,7 @@ async def member(request, db):
 
 async def aggregate(request, who, service):
     db = request.app.state.db
-    async with db.connection() as conn, conn.transaction():
+    async with db.connection() as conn, locked_read_snapshot(conn):
         await lock_mutation_identity(conn, who, require_admin=who.role == "admin")
         ready = await installed(conn)
         row = (

@@ -194,6 +194,7 @@ def create_app(settings: Settings | None = None):
             if runtime.environment != "test":
                 from .deployment_panel_observer import DeploymentPanelObserver
                 app.state.deployment_observer = DeploymentPanelObserver(app)
+                preview_warmup = asyncio.create_task(app.state.asset_catalog_management.warm_default_previews())
                 deployment_observer = asyncio.create_task(app.state.deployment_observer.loop())
                 try:
                     from .celeb_core import seed_bundled_samples
@@ -204,6 +205,10 @@ def create_app(settings: Settings | None = None):
                     log.warning("celeb_sample_seed_failed", exc_info=True)
             yield
         finally:
+            if "preview_warmup" in locals():
+                preview_warmup.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await preview_warmup
             if "deployment_observer" in locals():
                 deployment_observer.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

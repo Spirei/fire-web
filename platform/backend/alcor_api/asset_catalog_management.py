@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import re
 from functools import cache
@@ -646,7 +647,13 @@ class AssetManagement:
             rows = await (await conn.execute("SELECT e.* FROM asset_catalog_entries e WHERE type='stock' AND NOT EXISTS(SELECT 1 FROM asset_catalog_tombstones t WHERE t.asset_id=e.id AND t.restored_at IS NULL) ORDER BY market,code LIMIT 5001")).fetchall()
             if len(rows) > 5000:
                 raise HTTPException(503, "股票素材超过核对预算")
-            known = {public_identity(row) for row in await (await conn.execute("SELECT type,market,code FROM asset_catalog_entries WHERE type='stock'")).fetchall()}
+            known = {public_identity(row) for row in rows}
+            if removed:
+                tombstoned = await (await conn.execute(
+                    "SELECT type,market,code FROM asset_catalog_entries WHERE type='stock' AND id=ANY(%s)",
+                    (list(removed),),
+                )).fetchall()
+                known.update(public_identity(row) for row in tombstoned)
             legacy = [row for row in await self.legacy_directory.entries() if row['type'] == 'stock' and row['id'] not in removed and public_identity(row) not in known] if self.legacy_directory else []
             available = set(); budget = {'bytes': 0, 'verified': set()}; cache = {}
             for row, readonly in [*[(r, False) for r in rows], *[(r, True) for r in legacy]]:
@@ -657,6 +664,22 @@ class AssetManagement:
                 if projected.get('imageUrl'):
                     available.add(market)
             return sorted(available)
+
+    async def warm_default_previews(self):
+        """Preverify the original 500-row page without holding a database connection during I/O."""
+        try:
+            selected = await self.listing(page_size=500, preview_files_only=True)
+            budget = {"bytes": 0}
+            for directory, row in selected:
+                for variant in row.get("fileVariants", [row]):
+                    # One allowlisted original at a time. A card face can be up to
+                    # 20 MiB. Yield between chunks before the 64 MiB budget.
+                    if budget["bytes"] >= 32 * 1024 * 1024:
+                        await asyncio.sleep(0.25)
+                        budget = {"bytes": 0}
+                    await directory.project(variant, budget)
+        except Exception:
+            logging.getLogger(__name__).warning("default_asset_preview_warmup_failed", exc_info=True)
 
     async def listing(
         self,
@@ -673,6 +696,7 @@ class AssetManagement:
         connection=None,
         directory=None,
         icons_only=False,
+        preview_files_only=False,
     ):
         from .card_catalog import published_card_assets
 
@@ -854,6 +878,9 @@ class AssetManagement:
             if clamp:
                 page = min(page, max(1, math.ceil(total / page_size)))
             selected = records[(page - 1) * page_size : page * page_size]
+            if preview_files_only:
+                directories = {"legacy-file": self.legacy_directory, "legacy-card": self.legacy_card_directory}
+                return [(directories[source], row) for row, source in selected if source in directories]
             cache = {}
             budget = {"bytes": 0, "verified": set(), "skip_file_check": True}
             # Load every light/dark version for this page in one statement.

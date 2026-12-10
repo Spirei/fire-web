@@ -246,6 +246,10 @@ def image_bytes(raw, extension):
         if actual != expected:
             raise HTTPException(400, "文件内容与图片格式不匹配或包含不安全内容")
         return raw, MIME[actual]
+    if expected != "svg":
+        # A file without a recognized raster signature cannot satisfy a raster
+        # request. Parsing megabytes of invalid bytes as SVG only delays rejection.
+        raise HTTPException(400, "文件内容与图片格式不匹配或包含不安全内容")
     text = raw.decode("utf8", "replace")
     root = svg_root(text)
     if not actual and root and re.match(r"<svg(?:\s|>)", root, re.IGNORECASE):

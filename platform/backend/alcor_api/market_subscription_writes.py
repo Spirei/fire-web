@@ -5,6 +5,7 @@ from dataclasses import asdict
 from uuid import UUID, uuid5
 
 from fastapi import HTTPException
+from psycopg import Rollback
 
 from .card_preferences import JS_WHITESPACE
 from .market_authority import Authority, active_demands, query_from
@@ -46,7 +47,7 @@ class Subscriptions:
     async def approved_sources(self,conn,who):
         return await self.authority.approved_sources(conn, who.id)
 
-    async def source(self,conn,who,items,selected,source_preference=None,instrument=None,session=None,*,configs=None):
+    async def source(self,conn,who,items,selected,source_preference=None,instrument=None,session=None,*,configs=None,batch_cooldowns=None):
         if selected is not None:
             _,policy=await self.authority.config(conn,who.id,selected)
             if not {item["market"] for item in items}<=set(policy.markets) or "latest" not in policy.purposes:raise HTTPException(403,"当前来源许可未覆盖此市场")
@@ -69,8 +70,11 @@ class Subscriptions:
             cooling = set()
             if len(items) == 1:
                 item = items[0]
-                from .market_source_failures import recent_failed_sources
-                cooling = await recent_failed_sources(conn, who.id, approved, item['market'], item['code'], self.query(item,instrument,session).instrument)
+                if batch_cooldowns is None:
+                    from .market_source_failures import recent_failed_sources
+                    cooling = await recent_failed_sources(conn, who.id, approved, item['market'], item['code'], self.query(item,instrument,session).instrument)
+                else:
+                    cooling = batch_cooldowns.get((item['market'], item['code']), set())
             usable = [revision for revision in approved if revision not in cooling] or approved
             for provider in order:
                 prioritized = [r for r in usable if families[r] == provider]
@@ -216,7 +220,7 @@ class Subscriptions:
         operation={"action":"subscriptions.remove" if remove else "subscriptions.observe" if observe else "subscriptions.register","items":items,"sourceRevision":str(selected) if selected else None}
         if instrument is not None:operation['instrument']=instrument
         if session is not None:operation['session']=session
-        async with self.db.connection() as conn,conn.transaction():
+        async with self.db.connection() as conn,conn.transaction() as transaction:
             if observe and legacy_generated and not remove:
                 # An immutable accepted receipt needs current credential proof,
                 # not the Worker's exclusive source/intent mutation lock.
@@ -224,7 +228,12 @@ class Subscriptions:
                 identity=await lock_read_identity(conn,who,require_admin=False)
                 if await self.current_role(conn,who,identity)!=who.role:raise HTTPException(403,'账号权限已变化')
                 previous=await self.authority.receipt(conn,who.id,request_id,operation)
-                if previous:return previous,True
+                if previous:
+                    if transaction.savepoint_name:
+                        return previous,True
+                    # Only identity locks were acquired. Release them without
+                    # a durable commit. Psycopg consumes this at context exit.
+                    raise Rollback(transaction)
             identity=await self.authority.owner_lock(
                 conn, who, shared_identity=observe and not remove,
                 opportunistic=observe and legacy_generated and not remove,
@@ -256,9 +265,17 @@ class Subscriptions:
                 rows=await (await conn.execute("SELECT DISTINCT s.query->>'market' AS market,s.query->>'code' AS code FROM market_demands d JOIN market_streams s ON s.owner_id=d.owner_id AND s.id=d.stream_id WHERE d.owner_id=%s AND d.origin='client' AND d.revoked_at IS NULL AND d.expires_at>clock_timestamp() AND s.query->>'kind'='latest'",(who.id,))).fetchall()
                 if len({(row["market"],row["code"]) for row in rows}|{(row["market"],row["code"]) for row in items})>256:raise HTTPException(409,"最多保留 256 个行情订阅")
                 principal=str(getattr(who,"grant_id",None) or "web:"+who.token_hash)
+                batch_cooldowns = None
+                if revision is None and source_preference == "auto" and len(items) > 1:
+                    from .market_source_failures import cooldowns_for_demands
+                    wanted = [(item["market"], item["code"], self.query(item, instrument, session).instrument) for item in items]
+                    failed = await cooldowns_for_demands(conn, who.id, [key for key, _ in configs], wanted)
+                    batch_cooldowns = {}
+                    for market, code, failed_revision in failed:
+                        batch_cooldowns.setdefault((market, code), set()).add(failed_revision)
                 for item in items:
                     revisions = plan[item["market"], item["code"]] if fastest else [
-                        revision or await self.source(conn, who, [item], None, source_preference, instrument, session, configs=configs)
+                        revision or await self.source(conn, who, [item], None, source_preference, instrument, session, configs=configs, batch_cooldowns=batch_cooldowns)
                     ]
                     for item_revision in revisions:
                         _, selected_policy = await self.authority.config(conn,who.id,item_revision)
@@ -299,3 +316,4 @@ class Subscriptions:
                     # completed owner cancellation. Retain the exact accepted receipt.
                     result["projectionError"]={"status":exc.status_code,"message":str(exc.detail)}
             return await self.authority.save_receipt(conn,who.id,request_id,operation,result),False
+        return previous,True

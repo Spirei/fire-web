@@ -16,6 +16,7 @@ from .market_source_speed import PROVIDERS
 from .market_subscription_writes import Subscriptions, subscription_items
 from .native_app_auth import CLIENT
 from .profile_http import bounded_body
+from .request_timing import measure
 from .security import COOKIE, digest, identity
 
 
@@ -115,13 +116,15 @@ def mount_legacy_quote_reads(app,settings,authority):
                             normalized=subscription_items({"items":[{"market":item["market"],"code":item["code"]} for item in items]})
                             if generated:
                                 from .market_observation_receipts import generated_observation_id
-                                identifier=await generated_observation_id(authority,writer,normalized,selected=selected,
-                                    session=selected_session,source_preference=collection_preference)
+                                with measure('quote_intent_id'):
+                                    identifier=await generated_observation_id(authority,writer,normalized,selected=selected,
+                                        session=selected_session,source_preference=collection_preference)
                             else:
                                 identifier=UUID(identifier)
                             headers["X-Alcor-Request-Id"]=str(identifier)
                             operation_started=True
-                            tracked,_=await Subscriptions(authority).mutate(writer,identifier,normalized,selected=selected,observe=True,legacy_generated=generated,source_preference=collection_preference,session=selected_session)
+                            with measure('quote_registration'):
+                                tracked,_=await Subscriptions(authority).mutate(writer,identifier,normalized,selected=selected,observe=True,legacy_generated=generated,source_preference=collection_preference,session=selected_session)
                             tracking={"tracked":True,"requestId":str(identifier),"receiptId":str(identifier),"legacyClientIdempotency":tracked.get("legacyClientIdempotency",not generated),
                                       "collection":tracked['collection'],"automaticCollection":False,"scope":"explicit_post_quote_request"}
                             headers["X-Alcor-Request-Id"]=str(identifier)
@@ -139,7 +142,8 @@ def mount_legacy_quote_reads(app,settings,authority):
                             else:
                                 tracking={"tracked":False,"reason":"demand_precondition_unavailable","automaticCollection":False}
                         headers["X-Alcor-Quote-Tracked"]="unknown" if tracking["tracked"] is None else "true" if tracking["tracked"] else "false"
-                    result=await service.read(who,items,request.headers.get("x-alcor-market-source"),session=selected_session if canonical else None,preferred_session=None if canonical else selected_session,instrument=selected_instrument,legacy_instruments=not canonical,include_historical_extended=not canonical and isinstance(body,dict) and body.get("includeHistoricalExtended") is True,include_market_cap=not isinstance(body,dict) or body.get("includeMarketCap") is not False,strict_sources=not canonical,source_preference=None if canonical else "auto" if provider_order else preference,provider_order=provider_order)
+                    with measure('quote_projection'):
+                        result=await service.read(who,items,request.headers.get("x-alcor-market-source"),session=selected_session if canonical else None,preferred_session=None if canonical else selected_session,instrument=selected_instrument,legacy_instruments=not canonical,include_historical_extended=not canonical and isinstance(body,dict) and body.get("includeHistoricalExtended") is True,include_market_cap=not isinstance(body,dict) or body.get("includeMarketCap") is not False,strict_sources=not canonical,source_preference=None if canonical else "auto" if provider_order else preference,provider_order=provider_order)
             data=result if canonical else {"quotes":result["quotes"]}
             if provider_order is not None:
                 data["marketSourceOrder"] = list(provider_order)

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from .card_preferences import JS_WHITESPACE
+from .db import locked_read_snapshot
 from .market_authority import query_from
 from .market_contract import CURRENCIES, code, number
 from .market_snapshot_metrics import SnapshotMetricMismatch, prefetch_snapshot_pages, with_snapshot_metrics
@@ -353,7 +354,9 @@ class BatchQuotes:
                 raise HTTPException(400, "行情来源版本无效") from None
         quotes, states = {}, {}
         fastest = source_revision is None and source_preference == "fastest"
-        async with self.db.connection() as conn, conn.transaction():
+        # Identity proof uses row locks but the projection has no writes to publish.
+        # Preserve locks until the enclosing transaction ends when a caller owns it.
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             identity = await lock_read_identity(conn, who, require_admin=False)
             if getattr(who, "native_client", False) and identity.get("client_id") != CLIENT:

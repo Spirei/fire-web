@@ -130,6 +130,10 @@ def mount_asset_management(app, db, catalog, canonical_admin, v2_access):
                 else page_number(first(request, "pageSize"), 10, 100)
             )
             paged = not web or (bool(first(request, "type")) and first(request, "paged") == "1")
+            # Only explicit paging opts in. Old clients receive their original 500-row page.
+            overview = web and not first(request, "type") and (
+                first(request, "page") is not None or first(request, "pageSize") is not None
+            )
             if web and paged and kind is None:
                 kind = first(request, "type")
             value = await service.listing(
@@ -138,8 +142,8 @@ def mount_asset_management(app, db, catalog, canonical_admin, v2_access):
                 market=first(request, "market", "").upper()
                 if web and paged and first(request, "market") not in (None, "", "ALL")
                 else None,
-                page=page if paged else 1,
-                page_size=size if paged else 500,
+                page=page if paged or overview else 1,
+                page_size=size if paged or overview else 500,
                 clamp=web,
                 sort=first(request, "sort", "rank") if web and paged else None,
                 direction="asc" if first(request, "dir") == "asc" else "desc",
@@ -154,7 +158,10 @@ def mount_asset_management(app, db, catalog, canonical_admin, v2_access):
                 return result(
                     value["assets"], version, {key: value[key] for key in ("page", "pageSize", "total")}
                 )
-            return result({**value, "partial": not paged and value["total"] > 500})
+            return result({
+                **value,
+                "partial": not paged and value["total"] > value["pageSize"],
+            })
         except HTTPException as exc:
             return error(exc, version)
 

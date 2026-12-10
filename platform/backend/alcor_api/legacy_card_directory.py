@@ -34,6 +34,7 @@ class LegacyCardDirectory(LegacyAssetDirectory):
         manifest = self.manifest()
         if manifest is None:
             self.cached = []
+            self.manifest_paths = (self.cached, frozenset())
             self.until = time.monotonic() + 5
             return []
         rows = []; seen = set()
@@ -50,6 +51,7 @@ class LegacyCardDirectory(LegacyAssetDirectory):
                     seen.add(path)
                     url = '/uploads/' + quote(path, safe='/')
                     rows.append({'id': 'card:' + file, 'type': 'card', 'market': (region.get('label', '') or 'OTHER').upper(), 'code': card.get('name', '').upper(), 'name': card.get('name', '') or Path(path).stem, 'bank': bank.get('name', ''), 'region': region.get('label', ''), 'relativePath': path, 'legacyPath': url, 'originalImageUrl': url, 'coverage': 'runtime-card-manifest', 'readOnly': True, 'customized': False})
+        self.manifest_paths = (rows, frozenset(seen))
         self.cached = rows; self.until = time.monotonic() + 5
         return rows
 
@@ -60,7 +62,10 @@ class LegacyCardDirectory(LegacyAssetDirectory):
                 and Path(parts[-1]).suffix.lower()[1:] in EXTENSIONS)
 
     def path_parts(self, path):
-        if not any(row['relativePath'] == path for row in self.load()):
+        rows = self.load()
+        indexed_rows, paths = self.manifest_paths
+        # A worker thread may publish a newer manifest between these reads.
+        if not (path in paths if indexed_rows is rows else any(row['relativePath'] == path for row in rows)):
             raise HTTPException(404, '卡面未在公开清单中登记')
         return path.split('/')
 

@@ -5,6 +5,7 @@ import json
 
 from fastapi import HTTPException
 
+from .db import locked_read_snapshot
 from .identity_devices import milliseconds, web_device_id
 from .native_app_auth import CLIENT, authenticate
 
@@ -217,7 +218,7 @@ class AccountSignals:
         self.db = db
 
     async def read(self, who, expected_context=None, *, devices=False, legacy_watermarks=False, allow_fire_web=False):
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             scope, context, device = await guard(conn, who, allow_fire_web=allow_fire_web, read_only=True)
             if expected_context is not None and expected_context != context:

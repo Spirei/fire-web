@@ -3,6 +3,7 @@
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
+from .db import locked_read_snapshot
 from .account_signals import guard
 from .native_app_auth import CLIENT
 from .watch_state_contract import canonical, mutation, request_id, validate_fields
@@ -27,7 +28,7 @@ class WatchState:
         self.db = db
 
     async def read(self, who):
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             await authorized(conn, who)
             return await snapshot(conn, who.id)

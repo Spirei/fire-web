@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
+from .db import locked_read_snapshot
 from .legacy_identity import (
     LegacyError,
     assert_native_origin,
@@ -89,7 +90,7 @@ def mount_legacy_portfolio(app, settings, db):
 
     async def snapshot(who, expected=None):
         owner=who.id
-        async with db.connection() as conn, conn.transaction():
+        async with db.connection() as conn, locked_read_snapshot(conn):
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             from .legacy_record_writes import ReadOnlyRecords
             revision = await ReadOnlyRecords(db,who).lock(conn,owner)
@@ -104,7 +105,7 @@ def mount_legacy_portfolio(app, settings, db):
     async def paged_snapshot(who, expected, *, market, group, page, size):
         """One bounded page plus its filtered total inside the same snapshot."""
         owner = who.id
-        async with db.connection() as conn, conn.transaction():
+        async with db.connection() as conn, locked_read_snapshot(conn):
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             from .legacy_record_writes import ReadOnlyRecords
             revision = await ReadOnlyRecords(db, who).lock(conn, owner)

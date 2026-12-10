@@ -46,3 +46,27 @@ async def test_nineteen_securities_use_one_stream_and_fact_read_without_crossing
     assert 'ambiguous' not in values and states['ambiguous']['state']=='ambiguous_request_id'
     assert len(statements)==2 and sum('JOIN unnest' in q for q in statements)==1
     assert await hashes(app)==before and transport.calls==calls
+
+
+async def test_quote_read_aborts_lock_only_transaction_after_validating_identity(quoted, monkeypatch):
+    from alcor_api import market_quote_reads
+
+    client, app, _, _, _, headers, original = quoted
+    lock_identity = market_quote_reads.lock_read_identity
+    transactions = []
+
+    async def record_identity_lock(conn, who, **options):
+        proof = await lock_identity(conn, who, **options)
+        row = await (await conn.execute("SELECT pg_current_xact_id()::text AS id")).fetchone()
+        transactions.append(row["id"])
+        return proof
+
+    monkeypatch.setattr(market_quote_reads, "lock_read_identity", record_identity_lock)
+    response = await client.post("/api/market/quotes/read", json=body(), headers=headers)
+    assert response.status_code == 200
+    quote = response.json()["quotes"]["known"]
+    assert quote["price"] == 120 and quote["time"] == original["at"]
+    assert len(transactions) == 1
+    async with app.state.db.connection() as conn:
+        status = await (await conn.execute("SELECT pg_xact_status(%s::xid8) AS status", transactions)).fetchone()
+    assert status["status"] == "aborted"

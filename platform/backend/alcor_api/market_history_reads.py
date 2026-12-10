@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
+from .db import locked_read_snapshot
 from .market_authority import query_from
 from .market_contract import ZONES, code, series_fingerprint
 from .market_history_evidence import bounded_history_read
@@ -90,7 +91,7 @@ class LicensedHistory:
                 return await candidates("price_series")
             return choices, retained
 
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             with measure("history_authorize"):
                 await self.authorize_history_read(conn, who)
@@ -129,7 +130,7 @@ class LicensedHistory:
         await verify_history_evidence(who.id, revision, evidence, policy)
         # An old repeatable-read snapshot cannot authorize a reply after the
         # CPU await: recheck the current identity, license and source selection.
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             with measure("history_authorize"):
                 await self.authorize_history_read(conn, who)
             with measure("history_select"):

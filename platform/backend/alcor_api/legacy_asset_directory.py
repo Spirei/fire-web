@@ -21,16 +21,14 @@ from urllib.parse import quote
 
 from fastapi import HTTPException
 
-# Content checks are immutable while a file's size and mtime stay unchanged.
-# Cache the verified digest so repeated page loads do not re-read every icon;
-# any replacement changes the stat key and forces a fresh full verification.
+# Bind verification to the inode and change time as well as size and mtime.
 _VERIFIED_CACHE = OrderedDict()
 _VERIFIED_CACHE_MAX = 8192
 
 
-def _cache_verified(key, mtime_ns, size, info):
+def _cache_verified(key, fingerprint, info):
     _VERIFIED_CACHE.pop(key, None)
-    _VERIFIED_CACHE[key] = (mtime_ns, size, info)
+    _VERIFIED_CACHE[key] = (fingerprint, info)
     if len(_VERIFIED_CACHE) > _VERIFIED_CACHE_MAX:
         _VERIFIED_CACHE.popitem(last=False)
 
@@ -293,17 +291,16 @@ class LegacyAssetDirectory:
 
     def scan_grouped(self):
         files = self.scan()
-        by_stem = {
-            (str(Path(r["relativePath"]).parent), Path(r["relativePath"]).stem.lower()): r for r in files
-        }
+        by_stem = {}
+        for row in files:
+            parent, _, filename = row["relativePath"].rpartition("/")
+            stem = os.path.splitext(filename)[0].lower()
+            by_stem[parent, stem] = row
         groups = {}
         for row in files:
-            stem = Path(row["relativePath"]).stem
-            peer = (
-                by_stem.get((str(Path(row["relativePath"]).parent), stem[:-5].lower()))
-                if stem.lower().endswith("-dark")
-                else None
-            )
+            parent, _, filename = row["relativePath"].rpartition("/")
+            stem = os.path.splitext(filename)[0].lower()
+            peer = by_stem.get((parent, stem[:-5])) if stem.endswith("-dark") else None
             key_row = peer or row
             key = (key_row["type"], key_row["market"], key_row["code"])
             groups.setdefault(key, []).append({**row, "darkVariant": peer is not None})
@@ -312,7 +309,7 @@ class LegacyAssetDirectory:
             variants.sort(
                 key=lambda r: (
                     r["darkVariant"],
-                    Path(r["relativePath"]).stem.upper() != code,
+                    os.path.splitext(os.path.basename(r["relativePath"]))[0].upper() != code,
                     r["relativePath"],
                 )
             )
@@ -350,7 +347,7 @@ class LegacyAssetDirectory:
                 info = os.fstat(child)
                 if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
                     raise ValueError()
-                return info.st_size, info.st_mtime_ns
+                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
             finally:
                 os.close(child)
         finally:
@@ -364,15 +361,15 @@ class LegacyAssetDirectory:
             item = {"path": variant["legacyPath"], "dark": variant.get("darkVariant", False)}
             key = (str(self.root), variant["relativePath"])
             try:
-                size, mtime_ns = await asyncio.to_thread(self.stat_bytes, variant["relativePath"])
+                fingerprint = await asyncio.to_thread(self.stat_bytes, variant["relativePath"])
             except (OSError, ValueError):
-                size = mtime_ns = None
+                fingerprint = None
             cached = _VERIFIED_CACHE.get(key)
-            if cached is not None and cached[0] == mtime_ns and cached[1] == size:
-                info = cached[2]
+            if cached is not None and cached[0] == fingerprint:
+                info = cached[1]
             else:
                 info = None
-                if size is not None:
+                if fingerprint is not None:
                     try:
                         image, stream = await asyncio.to_thread(self.open_bytes, variant["relativePath"])
                         stream.close()
@@ -385,7 +382,7 @@ class LegacyAssetDirectory:
                             raise
                     except (OSError, ValueError):
                         info = None
-                _cache_verified(key, mtime_ns, size, info)
+                _cache_verified(key, fingerprint, info)
             if info is not None:
                 item.update(
                     imageUrl=variant["legacyPath"] + "?sha256=" + info["served_sha256"],

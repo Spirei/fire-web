@@ -9,12 +9,12 @@ from fastapi import HTTPException
 from .market_contract import CURRENCIES, ZONES, code, digest
 from .market_history_evidence import bounded_history_read, load_history_evidence, verify_history_evidence
 from .market_history_reads import LicensedHistory
-from .security import lock_mutation_identity
+from .security import lock_read_identity
 
 
 class HistoryService(LicensedHistory):
     async def authorize(self, conn, who):
-        await lock_mutation_identity(conn, who, require_admin=False)
+        await lock_read_identity(conn, who, require_admin=False)
         actor = await (await conn.execute('SELECT role FROM users WHERE id=%s', (who.id,))).fetchone()
         if not actor or actor['role'] != who.role:
             raise HTTPException(403, '读取身份或权限已变化')

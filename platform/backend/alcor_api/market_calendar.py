@@ -197,8 +197,8 @@ class Calendars:
         async with self.db.connection() as conn, conn.transaction():
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             if who is not None:
-                from .security import lock_mutation_identity
-                await lock_mutation_identity(conn, who, require_admin=False)
+                from .security import lock_read_identity
+                await lock_read_identity(conn, who, require_admin=False)
             release = await (
                 await conn.execute("SELECT r.* FROM market_calendar_active a JOIN market_calendar_releases r ON r.revision=a.revision WHERE a.singleton=true")
             ).fetchone()

@@ -88,7 +88,7 @@ async def indices_demand(request: Request, who: Member):
 async def workspace_ticker(request: Request, who: Member):
     """The private workspace is not an anonymous public redistribution client."""
     from .market_quote_reads import BatchQuotes
-    await budget(request, who, "workspace-ticker", 60)
+    await budget(request, who, "workspace-ticker", 60, read_only=True)
     db = request.app.state.db
     config = getattr(db.settings, "public_ticker", {})
     presentation = config.get("legacyPresentation", {})
@@ -120,8 +120,9 @@ def revision(value):
     return value
 
 
-async def budget(request, who, purpose, amount=120):
-    if not await request.app.state.rate_limit(request.app.state.db, digest(purpose + ":" + who.id), amount, window_seconds=60):
+async def budget(request, who, purpose, amount=120, *, read_only=False):
+    admit = request.app.state.read_rate_limit if read_only else request.app.state.rate_limit
+    if not await admit(request.app.state.db, digest(purpose + ":" + who.id), amount, window_seconds=60):
         raise HTTPException(429, "操作过于频繁，请稍后再试")
 
 
