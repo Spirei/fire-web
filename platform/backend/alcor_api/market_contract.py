@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 from zoneinfo import ZoneInfo
 
 MARKETS = ("US", "HK", "CN", "JP", "KR", "SG", "ASSET")
+FUTU_LIVE_MARKETS = ("US", "HK", "CN")
 ZONES = {
     "US": "America/New_York",
     "HK": "Asia/Hong_Kong",

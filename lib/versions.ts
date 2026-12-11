@@ -8629,7 +8629,8 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   version: "v0.1.102", date: "2026-12-12", summary: "修复富途报价选源并支持网页实时逐笔",
   software: V0_1_101_ENTRY.software.map(item => ({ ...item, version: "v0.1.102" })),
   changes: [
-    { title: "网页实时逐笔", desc: "登录后可读取富途美股新成交，保留成交时间和序号。", kind: "feature" },
+    { title: "网页实时逐笔", desc: "登录后可读取富途美股、港股和 A 股新成交，保留成交时间和序号。", kind: "feature" },
+    { title: "App 富途实时逐笔", desc: "App 沿用原有授权，由 API 核对市场权限，优先读取富途逐笔，并按服务端排序切换备用源。", kind: "feature" },
     { title: "美股行情来源", desc: "按交易时段判定采集冷却，保留仍新鲜的来源报价，批量检查使用索引。", kind: "fix" },
   ],
 };

@@ -76,6 +76,13 @@ def test_timestamp_zone_descriptor_preserves_only_explicit_tencent_configuration
     assert "private-target" not in json.dumps(public_policy(installed))
 
 
+def test_eastmoney_quote_capabilities_skip_unsupported_us_equities():
+    from dataclasses import replace
+
+    installed = replace(policy(), source="eastmoney", source_version="eastmoney-quotes-v1", markets=("US", "HK", "CN"))
+    assert public_policy(installed)["latestMarkets"] == ["HK", "CN"]
+
+
 async def test_descriptor_rechecks_owner_and_returns_no_peer_or_target_configuration(monkeypatch):
     from alcor_api import security
 

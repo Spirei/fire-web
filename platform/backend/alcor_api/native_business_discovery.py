@@ -4,6 +4,9 @@ Protocol availability does not grant scopes or promise an observed quote/history
 """
 
 
+from .market_contract import FUTU_LIVE_MARKETS
+
+
 def discovery(version, *, native_ledger_enabled=False):
     base = f'/api/v{version}'
     assets = base + '/account-assets'
@@ -93,6 +96,11 @@ def discovery(version, *, native_ledger_enabled=False):
             'collection_revision_field': 'collectionRevision',
             'idempotency': 'reject-duplicate-query-original', 'automatic_mutation_replay': False,
         },
+        **({'live_quote': {
+            'version': 1, 'path': base + '/quotes', 'method': 'GET',
+            'markets': list(FUTU_LIVE_MARKETS), 'live': '1', 'read_scope': 'portfolio.read',
+            'source_selection': 'server', 'snapshot_fallback': True,
+        }} if version == 2 else {}),
         'hk_board_lot': {'version': 1, 'path': base + '/hk-board-lot', 'read_scope': 'portfolio.read'},
         'market_amount_ranking': {
             'version': 1, 'path': base + '/market-ranking', 'markets': ['US', 'HK', 'CN'], 'metric': 'amount',

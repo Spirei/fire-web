@@ -15,7 +15,9 @@ GET 的成功信封为 `{"code":0,"message":"ok","data":{"canProbe":true,"result
 
 `POST /api/v2/quotes` 支持 `preferFastSources: true`。`data.quotes[证券ID].source` 标明该条报价的实际来源。长桥直连由 App 处理。
 
-**网页登录实时逐笔**：登录并具备富途美股行情许可后，可打开 `GET /api/quotes?market=US&code=NVDA&live=1`。只接受本次读取开始后收到的富途 `REALTIME` 成交，返回成交时间、`delivery` 和字符串 `sequence`。连接未就绪或等待窗口内无新成交时，`state=unavailable` 且 `quote=null`。
+**网页登录实时逐笔**：登录并具备对应市场的富途行情许可后，可使用 `GET /api/quotes`。市场和代码示例为 `?market=US&code=NVDA&live=1`、`?market=HK&code=02314&live=1`、`?market=CN&code=600519&live=1`。响应币种分别为 `USD`、`HKD`、`CNY`。新成交返回 `state=observed`、`quote.delivery=REALTIME` 及字符串 `sequence`。获准使用的实时源没有新成交时，API 直接请求对应市场其余获准来源的普通报价。此时 `state=fallback`、`quote.delivery=SNAPSHOT`，`freshness`、`quote.time`、`quote.cached` 和 `quote.displayStale` 保留实际状态。没有可返回的数据时 `state=unavailable` 且 `quote=null`。
+
+**App 实时逐笔**：`GET /api/v2/quotes?market=US&code=NVDA&live=1` 使用现有 App Bearer 的 `portfolio.read`。能力发现通过 `live_quote` 给出路径、方法与 `markets: ["US", "HK", "CN"]`，响应与网页登录实时逐笔同形。API 核对每个来源的当前授权和市场覆盖，优先尝试获准的富途实时逐笔，其余已授权来源按服务端手动顺序，未设置时自动排序。App 消费服务端选中的来源及状态。仅存在于设备上的行情凭据无法供服务端使用。`reason` 表示未取得实时成交的原因，如 `source_not_approved` 或 `no_fresh_trade`。短时并发请求可能返回 429，客户端按 `Retry-After` 控制重试。
 
 **网页登录报价**：登录 Alcor 网页后，浏览器可直接打开 `GET /api/quotes?market=US&code=NVDA`。响应 `data` 包含 `market`、`code`、`currency`、`state` 和 `quote`。报价保留实际 `source`、`time`、`session`、`priceExact` 和 `displayStale`。缺失报价时 `quote` 为 null，过期报价标为 `stale`。读取使用当前登录用户获准的行情来源，服务端读取最新已观测事实，响应不缓存。App 使用原有 Bearer Token 和报价接口。
 

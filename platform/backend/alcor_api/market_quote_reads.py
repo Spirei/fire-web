@@ -122,6 +122,14 @@ def signed(value):
     return numeric
 
 
+def usable_recent_us_fact(market, fact, now, quote=None):
+    # A later collection timeout cannot age a recent price.
+    details = fact["contents"] if quote is None else quote
+    return (market == "US" and isinstance(details, dict)
+            and now - fact["source_time"] <= timedelta(seconds=90)
+            and details.get("cached") is not True)
+
+
 def project(row, policy, market, now, *, include_market_cap=True):
     value = row["contents"]
     if not isinstance(value, dict):
@@ -475,26 +483,27 @@ class BatchQuotes:
             phase_started = start()
             latest_facts = await latest_facts_for(conn, who.id, readable_streams, self.authority.quote_facts)
             elapsed("quote_facts", phase_started)
-            from .market_source_speed import choose_manual_quote, choose_quote, read_samples
+            from .market_source_speed import choose_manual_quote, choose_quote, fresh_futu_quotes, read_samples
             samples = await read_samples(conn, who.id) if fastest and readable_streams else {}
-            failures_by_security = defaultdict(set)
-            if readable_streams and source_revision is None and source_preference in ("auto", "fastest"):
-                from .market_source_failures import recent_failed_sources_by_pair
+            cooling_streams = set()
+            if latest_facts and source_revision is None and source_preference in ("auto", "fastest"):
+                from .market_source_failures import recent_failed_quote_streams
 
-                def instrument_for(market):
-                    value = instrument
-                    if legacy_instruments and value is None:
-                        value = 'asset' if market == 'ASSET' else 'equity'
-                    return value or 'equity'
+                streams_by_security = defaultdict(list)
+                for stream_id, fact in latest_facts.items():
+                    query, _ = authorized_streams[stream_id]
+                    if query.market != "ASSET":
+                        streams_by_security[query.market, query.code].append(fact)
 
+                checks = []
+                for (market, _), facts in streams_by_security.items():
+                    if len({fact["source_revision"] for fact in facts}) < 2:
+                        continue
+                    checks.extend(fact["stream_id"] for fact in facts
+                                  if not usable_recent_us_fact(market, fact, now))
                 phase_started = start()
-                recent_failures = await recent_failed_sources_by_pair(
-                    conn, who.id, {stream['source_revision'] for stream in readable_streams},
-                    sorted({(s['query']['market'], s['query']['code']) for s in readable_streams}), instrument_for,
-                )
+                cooling_streams = await recent_failed_quote_streams(conn, who.id, checks)
                 elapsed("quote_cooldown", phase_started)
-                for market, symbol, revision, failed_session in recent_failures:
-                    failures_by_security[market, symbol].add((revision, failed_session))
             phase_started = start()
             snapshot_pages = await prefetch_snapshot_pages(conn, who, (
                 (*authorized_streams[stream_id], fact)
@@ -517,7 +526,6 @@ class BatchQuotes:
                     if legacy_instruments and query_instrument is None:query_instrument='asset' if market=='ASSET' else 'equity'
                     streams = grouped_streams.get(cache_key, [])
                     candidates = []
-                    cooling_sources = set(failures_by_security.get(cache_key, ()))
                     integrity_failure = False
                     sources = set()
                     instruments = set()
@@ -536,7 +544,7 @@ class BatchQuotes:
                             continue
                         query, approved = authorization
                         if stream.get('task_status')=='failed' and stream.get('task_finished_at'):
-                            cooling_sources.add((stream['source_revision'], query.session))
+                            cooling_streams.add(stream["id"])
                         sources.add(stream["source_revision"])
                         source_families[stream["source_revision"]] = approved.source
                         source_instruments.setdefault(stream["source_revision"], set()).add(query.instrument)
@@ -604,20 +612,16 @@ class BatchQuotes:
                         instruments = set().union(*(source_instruments[r] for r in sources)) if sources else set()
                     def source_is_cooling(candidate):
                         fact = candidate[0]
-                        requested = fact["contents"].get("requestedSession", "REGULAR")
-                        # A later collection timeout cannot age a recent price.
-                        # Keep its source/cache/session metadata intact.
-                        recent = (now - fact["source_time"]).total_seconds() <= 90
-                        if market == "US" and recent and candidate[2].get("cached") is not True:
-                            return False
-                        return (fact["source_revision"], requested) in cooling_sources
+                        return (fact["stream_id"] in cooling_streams
+                                and not usable_recent_us_fact(market, fact, now, candidate[2]))
 
                     if fastest and market != "ASSET":
                         usable = [item for item in candidates if not source_is_cooling(item)]
                         route_key = who.id, market, symbol, preferred_session
                         held = self.fast_winners.get(route_key)
                         existing = held[0] if held and held[1] > now else None
-                        chosen = choose_quote(usable or candidates, samples, market, now, existing)
+                        ranked = fresh_futu_quotes(usable, now) or usable or candidates
+                        chosen = choose_quote(ranked, samples, market, now, existing)
                         if chosen is not None:
                             if chosen != existing:
                                 if len(self.fast_winners) >= 2048:
@@ -630,7 +634,8 @@ class BatchQuotes:
                     if provider_order and market != "ASSET":
                         verified = [item for item in candidates if item[0]["source_revision"] not in unverified_sources]
                         reachable = [item for item in verified if not source_is_cooling(item)]
-                        chosen = choose_manual_quote(reachable or verified, provider_order, now)
+                        ranked = fresh_futu_quotes(reachable, now) or reachable or verified
+                        chosen = choose_manual_quote(ranked, provider_order, now)
                         candidates = [item for item in verified if item[0]["source_revision"] == chosen]
                         if chosen is not None:
                             sources = {chosen}
@@ -651,6 +656,8 @@ class BatchQuotes:
                                     usable = non_stale
                             candidates = usable
                         order = getattr(self.db.settings, "_legacy_quote_order", None) or ["futu", "tencent", "eastmoney", "yahoo"]
+                        if fresh_futu_quotes(candidates, now):
+                            order = ("futu", *(provider for provider in order if provider != "futu"))
                         for provider in order:
                             prioritized = [c for c in candidates if c[1].source == provider]
                             if prioritized:

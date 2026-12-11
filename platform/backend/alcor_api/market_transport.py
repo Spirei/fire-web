@@ -65,7 +65,7 @@ class Transport:
     async def web_live_trade(self, policy, query):
         if (
             policy.fixture or policy.source != "futu" or policy.source_version != "futu-sdk-records-v1"
-            or query.market != "US" or not installed_latest_semantics(query)
+            or not installed_latest_semantics(query)
             or query.market not in policy.markets or "latest" not in policy.purposes
         ):
             raise ValueError("live_ticker_not_licensed")

@@ -42,6 +42,12 @@ def score(samples, revision, market, session):
     return 1 - len(successful) / len(values), median(successful)
 
 
+def fresh_futu_quotes(candidates, now):
+    return [item for item in candidates if item[1].source == "futu"
+            and -timedelta(seconds=5) <= now - item[0]["source_time"] <= MAX_QUOTE_AGE
+            and item[2].get("cached") is not True]
+
+
 def choose_manual_quote(candidates, order, now):
     rank = {provider: index for index, provider in enumerate(order)}
     eligible = [item for item in candidates if item[1].source in rank]

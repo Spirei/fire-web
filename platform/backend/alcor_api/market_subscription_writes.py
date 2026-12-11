@@ -81,7 +81,7 @@ class Subscriptions:
                 else:
                     cooling = batch_cooldowns.get((item['market'], item['code']), set())
             usable = [revision for revision in approved if (revision, sessions.get(revision)) not in cooling] or approved
-            for provider in order:
+            for provider in ("futu", *(provider for provider in order if provider != "futu")):
                 prioritized = [r for r in usable if families[r] == provider]
                 if prioritized:
                     approved = prioritized

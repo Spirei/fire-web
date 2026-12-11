@@ -193,8 +193,11 @@ def live_trade(factory, ret_ok, payload, enums):
     from futu import TickerHandlerBase
 
     symbol = payload.get("symbol")
-    if not isinstance(symbol, str) or not re.fullmatch(r"US\.[A-Z0-9._-]{1,40}", symbol):
+    symbol_pattern = r"(US)\.[A-Z0-9._-]{1,40}|(HK)\.[0-9]{5}|(SH|SZ|BJ)\.[0-9]{6}"
+    if not isinstance(symbol, str) or not re.fullmatch(symbol_pattern, symbol):
         raise ValueError("sdk_live_symbol_invalid")
+    prefix = symbol.split(".", 1)[0]
+    market = {"SH": "CN", "SZ": "CN", "BJ": "CN"}.get(prefix, prefix)
     trades = Queue(maxsize=64)
 
     class FreshTradeHandler(TickerHandlerBase):
@@ -211,8 +214,10 @@ def live_trade(factory, ret_ok, payload, enums):
     subtype = enums["SubType"].TICKER
     try:
         context.set_handler(FreshTradeHandler())
-        status, _ = context.subscribe([symbol], [subtype], subscribe_push=True, is_first_push=False,
-                                      session=enums["Session"].ALL)
+        session = enums["Session"].ALL if market == "US" else enums["Session"].NONE
+        status, _ = context.subscribe(
+            [symbol], [subtype], subscribe_push=True, is_first_push=False, session=session,
+        )
         if status != ret_ok:
             raise ValueError("sdk_live_subscription_rejected")
         acknowledged = datetime.now(UTC)
@@ -225,7 +230,7 @@ def live_trade(factory, ret_ok, payload, enums):
             if row.get("type") not in {"AUTO_MATCH", "ODD_LOT"} or type(row.get("sequence")) is not int:
                 continue
             try:
-                at = source_time(row.get("time"), ZONES["US"])
+                at = source_time(row.get("time"), ZONES[market])
                 price = number(row.get("price"), positive=True)
             except (TypeError, ValueError):
                 continue

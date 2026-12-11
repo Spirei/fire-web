@@ -10,6 +10,7 @@ def public_policy(policy):
     yahoo = policy.source == 'yahoo' and policy.source_version == 'yahoo-chart-history-v1'
     controlled = policy.fixture and policy.source not in ('futu', 'yahoo')
     tencent=policy.source=='tencent'and policy.source_version=='tencent-quotes-v1'
+    eastmoney = (policy.source, policy.source_version) == ('eastmoney', 'eastmoney-quotes-v1')
     crypto = policy.source=='coingecko' and policy.source_version=='coingecko-latest-v1'
     minute_prices = (policy.source,policy.source_version) in (('tencent','tencent-minute-v1'),('eastmoney','eastmoney-us-minute-v1'))
     purposes = set(policy.purposes)
@@ -57,7 +58,10 @@ def public_policy(policy):
     if rt_sessions:
         history_markets = list(dict.fromkeys(history_markets + markets))
     adjustments = [value for value in ('none','qfq','hfq') if any(value in item['adjustments'] for item in capabilities)]
-    latest_markets = ['ASSET'] if crypto and 'ASSET' in policy.markets else equity_markets if yahoo or tencent else markets if futu or controlled else []
+    if eastmoney:
+        latest_markets = [market for market in policy.markets if market in ('HK', 'CN')]
+    else:
+        latest_markets = ['ASSET'] if crypto and 'ASSET' in policy.markets else equity_markets if yahoo or tencent else markets if futu or controlled else []
     latest = 'latest' in purposes and bool(latest_markets)
     latest_capabilities = [
         {'market':market,'sessions':['REGULAR','PRE','AFTER','OVERNIGHT'] if futu and market=='US' else ['REGULAR','PRE','AFTER'] if yahoo and market=='US' else ['REGULAR'],

@@ -41,6 +41,56 @@ ENUMS = {
 }
 
 
+@pytest.mark.parametrize("symbol, timezone, session", [
+    ("US.NVDA", "America/New_York", "all"), ("HK.02314", "Asia/Hong_Kong", "none"),
+    ("SH.600519", "Asia/Shanghai", "none"), ("SZ.000858", "Asia/Shanghai", "none"),
+])
+def test_live_ticker_keeps_market_timezone_and_subscription_session(monkeypatch, symbol, timezone, session):
+    import sys
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    at = datetime(2026, 12, 11, 15, 1, 2, 123000, tzinfo=UTC)
+    stamps = iter((at - timedelta(milliseconds=1), at + timedelta(milliseconds=1)))
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return next(stamps).astimezone(tz)
+
+    class Handler:
+        def on_recv_rsp(self, response):
+            return 0, response
+
+    class TickContext(Context):
+        def set_handler(self, handler):
+            self.handler = handler
+
+        def subscribe(self, symbols, subtypes, **kwargs):
+            assert symbols == [symbol] and subtypes == ["ticker"]
+            assert kwargs == {"subscribe_push": True, "is_first_push": False, "session": session}
+            local = at.astimezone(ZoneInfo(timezone)).replace(tzinfo=None).isoformat(sep=" ")
+            row = {"code": symbol, "type": "AUTO_MATCH", "sequence": 42, "time": local, "price": "8.88"}
+            frame = SimpleNamespace(to_dict=lambda _: [
+                {**row, "sequence": 40, "push_data_type": "CACHE"},
+                {**row, "sequence": 41, "code": "US.OTHER", "push_data_type": "REALTIME"},
+                {**row, "push_data_type": "REALTIME"},
+            ])
+            self.handler.on_recv_rsp(frame)
+            return 0, None
+
+    monkeypatch.setitem(sys.modules, "futu", SimpleNamespace(TickerHandlerBase=Handler))
+    monkeypatch.setattr("datetime.datetime", Clock)
+    context = TickContext()
+    result = collect(lambda **_: context, 0,
+                     {"action": "futu.live_trade", "host": "controlled", "port": 1234, "symbol": symbol},
+                     {"Session": SimpleNamespace(ALL="all", NONE="none"), "SubType": SimpleNamespace(TICKER="ticker")})
+    assert result == {"symbol": symbol, "delivery": "REALTIME", "sequence": 42,
+                      "priceExact": "8.88", "sourceTime": at.isoformat()}
+    assert context.closed
+
+
 def test_one_shared_snapshot_batch_and_close_unknown_metric_not_zero():
     context = Context()
     result = collect(

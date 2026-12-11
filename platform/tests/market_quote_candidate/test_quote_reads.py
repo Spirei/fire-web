@@ -150,22 +150,33 @@ async def test_logged_in_browser_can_open_one_quote_as_json(quoted):
     assert await hashes(app) == before and transport.calls == 1
 
 
-async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick(quoted, monkeypatch):
+@pytest.mark.parametrize("market_code,symbol,currency", [("US", "AAPL", "USD"), ("HK", "02314", "HKD"), ("CN", "600519", "CNY")])
+async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick(quoted, monkeypatch, market_code, symbol, currency):
     from alcor_api.market_transport import Transport
 
     client, app, authority, existing, revision, app_headers, _source = quoted
-    path = "/api/quotes?market=US&code=AAPL&live=1"
+    path = f"/api/quotes?market={market_code}&code={symbol}&live=1"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as anonymous:
         assert (await anonymous.get(path)).status_code == 401
     assert (await client.get(path, headers=app_headers)).status_code == 403
     await old_login(client)
-    assert (await client.get(path)).status_code == 403
+    limited = (await client.get(path)).json()["data"]
+    assert limited["reason"] == "source_not_approved" and limited["currency"] == currency
+    native_path = path.replace("/api/quotes", "/api/v2/quotes")
+    assert (await client.get(native_path)).status_code == 401
+    no_license = await client.get(native_path, headers=app_headers)
+    assert no_license.status_code == 200
+    assert no_license.json()["data"]["reason"] == "source_not_approved"
+    assert no_license.json()["data"]["state"] == "unavailable"
     assert (await client.get(path + "&live=1")).status_code == 400
-    assert (await client.get(path.replace("market=US", "market=HK"))).status_code == 400
+    assert (await client.get(path.replace(f"market={market_code}", "market=JP"))).status_code == 400
+    assert (await client.get("/api/quotes?market=US&code=02314&live=1")).status_code == 400
+    config = (await client.get("/api/v2/auth/config")).json()["data"]["live_quote"]
+    assert config["markets"] == ["US", "HK", "CN"] and config["source_selection"] == "server"
 
     original_config = authority.config
     stored_policy = authority.policies[0]
-    policy = replace(stored_policy, source="futu", source_version="futu-sdk-records-v1", fixture=False)
+    policy = replace(stored_policy, source="futu", source_version="futu-sdk-records-v1", fixture=False, markets=(market_code,))
     revoked, mode = False, "REALTIME"
 
     async def current_config(conn, owner, selected):
@@ -182,7 +193,7 @@ async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick
 
     async def live_trade(self, approved, query):
         nonlocal revoked
-        assert approved == policy and query.code == "AAPL"
+        assert approved == policy and (query.market, query.code) == (market_code, symbol)
         if mode == "revoked":
             revoked = True
         at = AT if mode == "old" else datetime.now(UTC)
@@ -197,9 +208,18 @@ async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick
     assert response.status_code == 200, response.text
     assert "no-store" in response.headers["cache-control"]
     data = response.json()["data"]
-    assert data["state"] == "observed"
+    assert data["state"] == "observed" and data["market"] == market_code
+    assert data["currency"] == currency and data["code"] == symbol
     assert data["quote"]["priceExact"] == "120.0100" and data["quote"]["source"] == "futu"
     assert data["quote"]["sequence"] == "123456789012345678" and data["quote"]["cached"] is False
+    native = await client.get(native_path, headers=app_headers)
+    assert native.status_code == 200, native.text
+    assert native.headers["x-alcor-api-version"] == "2"
+    assert "Authorization" in native.headers["vary"] and "no-store" in native.headers["cache-control"]
+    native_data = native.json()["data"]
+    assert native_data["state"] == "observed" and native_data["quote"]["delivery"] == "REALTIME"
+    assert native_data["quote"]["priceExact"] == data["quote"]["priceExact"]
+    assert (await client.get(native_path, headers={**app_headers, "x-alcor-expected-account": "different"})).status_code == 403
     for delivery in ("old", "CACHE", "unavailable"):
         mode = delivery
         data = (await client.get(path)).json()["data"]
@@ -207,6 +227,69 @@ async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick
     mode = "revoked"
     assert (await client.get(path)).status_code == 409
     assert await hashes(app) == before and existing.calls == 1
+
+
+async def test_live_api_selects_authorized_provider_and_switches_per_market(quoted, monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    from alcor_api.market_transport import Transport
+
+    client, app, authority, _transport, revision, headers, _source = quoted
+    original = authority.policies[0]
+    alternatives = [
+        (revision, replace(original, source="futu", source_version="futu-sdk-records-v1", fixture=False)),
+        (uuid4(), replace(original, id="eastmoney", source="eastmoney", source_version="eastmoney-quotes-v1",
+                          markets=("US", "HK", "CN"), fixture=False)),
+        (uuid4(), replace(original, id="tencent", source="tencent", source_version="tencent-quotes-v1",
+                          markets=("HK",), timestamp_zones=(("HK", "Asia/Hong_Kong"),), fixture=False)),
+    ]
+    calls = []
+
+    async def current_sources(conn, owner):
+        return alternatives
+
+    async def current_config(conn, owner, selected):
+        return None, dict(alternatives)[selected]
+
+    async def live(self, policy, query):
+        calls.append((query.market, policy.source))
+        return {"delivery": "REALTIME", "sequence": 42, "priceExact": "10.75",
+                "sourceTime": datetime.now(UTC).isoformat()}
+
+    async def direct(self, policy, query, cursor):
+        calls.append((query.market, policy.source))
+        at = datetime.now(UTC)
+        if policy.source == "eastmoney":
+            if query.market == "HK":
+                raise OSError("controlled provider outage")
+            return canonical({"data": {"diff": [{"f13": 1, "f12": "600519", "f2": "20.125",
+                                                   "f124": int(at.timestamp())}]}}).encode(), "http_response_body"
+        fields = [""] * 68
+        fields[1], fields[3], fields[4] = "Synthetic HK", "5.25", "5.20"
+        fields[30] = at.astimezone(ZoneInfo("Asia/Hong_Kong")).strftime("%Y%m%d%H%M%S")
+        return ('v_hk02314="' + "~".join(fields) + '";').encode("gbk"), "http_response_body_gbk"
+
+    monkeypatch.setattr(authority, "approved_sources", current_sources)
+    monkeypatch.setattr(authority, "config", current_config)
+    monkeypatch.setattr(Transport, "web_live_trade", live)
+    monkeypatch.setattr(Transport, "read", direct)
+    app.state.db.settings._legacy_quote_order = ["eastmoney", "tencent", "yahoo", "futu"]
+
+    path = "/api/v2/quotes?market={}&code={}&live=1"
+    for market, code, provider, currency, delivery in (
+        ("US", "AAPL", "futu", "USD", "REALTIME"),
+        ("HK", "02314", "tencent", "HKD", "SNAPSHOT"),
+        ("CN", "600519", "eastmoney", "CNY", "SNAPSHOT"),
+    ):
+        response = await client.get(path.format(market, code), headers=headers)
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert (data["market"], data["code"], data["currency"]) == (market, code, currency)
+        assert (data["quote"]["source"], data["quote"]["delivery"]) == (provider, delivery)
+        if delivery == "SNAPSHOT":
+            assert data["state"] == "fallback" and data["reason"] == "source_not_approved"
+            assert data["freshness"] in ("observed", "stale") and "sequence" not in data["quote"]
+    assert calls == [("US", "futu"), ("HK", "eastmoney"), ("HK", "tencent"), ("CN", "eastmoney")]
 
 
 async def test_stale_and_future_source_times_are_not_replaced_by_request_time(quoted):
@@ -543,11 +626,16 @@ async def test_auto_source_priority_precedes_ambiguity_and_preserves_explicit_re
     monkeypatch.setattr('alcor_api.legacy_quote_api.requested_session', lambda: 'REGULAR')
     items = body({'id': 'hk', 'market': 'HK', 'code': '00700'},
                  {'id': 'us', 'market': 'US', 'code': 'AAPL'})
-    async def recent_failures(*_args):
-        return {('HK', '00700', UUID(revisions['hk-tencent']), 'REGULAR')}
+    async def recent_failures(conn, owner, stream_ids):
+        found = (await (await conn.execute(
+            "SELECT id FROM market_streams WHERE owner_id=%s AND source_revision=%s",
+            (owner, revisions['hk-tencent']),
+        )).fetchone())["id"]
+        assert found in stream_ids
+        return {found}
 
     with monkeypatch.context() as scoped:
-        scoped.setattr('alcor_api.market_source_failures.recent_failed_sources_by_pair', recent_failures)
+        scoped.setattr('alcor_api.market_source_failures.recent_failed_quote_streams', recent_failures)
         response = await client.post('/api/v2/quotes', json=items, headers=headers)
         assert response.status_code == 200, response.text
         quotes = response.json()['data']['quotes']
@@ -793,7 +881,7 @@ async def test_fastest_visible_quotes_register_independent_approved_sources(mark
 
 
 async def test_recovery_only_counts_the_last_published_page(quoted):
-    from alcor_api.market_source_failures import recent_failed_sources, recent_failed_sources_by_pair
+    from alcor_api.market_source_failures import recent_failed_sources, recent_failed_quote_streams
 
     _, app, _, _, revision, _, _ = quoted
     revision = UUID(str(revision))
@@ -817,10 +905,10 @@ async def test_recovery_only_counts_the_last_published_page(quoted):
         async def is_cooling(expected):
             single = await recent_failed_sources(conn, owner, [revision], 'US', 'AAPL', 'equity')
             assert single == ({(revision, 'REGULAR')} if expected else set())
-            for count in (1, 11, 12, 50):
-                pairs = [('US', 'AAPL')] + [('US', f'SYN{i}') for i in range(count - 1)]
-                result = await recent_failed_sources_by_pair(conn, owner, [revision], pairs, lambda _: 'equity')
-                assert result == ({('US', 'AAPL', revision, 'REGULAR')} if expected else set())
+            for count in (1, 12, 50):
+                stream_ids = [job["stream_id"]] + [uuid4() for _ in range(count - 1)]
+                result = await recent_failed_quote_streams(conn, owner, stream_ids)
+                assert result == ({job["stream_id"]} if expected else set())
 
         # Provider replies can be archived before the worker publishes a new
         # checkpoint. An uncommitted page and an earlier page with a newer

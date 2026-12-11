@@ -4,18 +4,17 @@ import asyncio
 import gzip
 import json
 import re
-from datetime import UTC, datetime
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from .db import locked_read_snapshot
 from .fire_web import bound_member
 from .fx_provider_parser import unique
 from .legacy_identity import OLD_COOKIE, WEB_COOKIE, assert_native_origin, native_identity, web_identity
-from .market_contract import CURRENCIES, Query, code as normalize_market_code, number
+from .market_contract import CURRENCIES, FUTU_LIVE_MARKETS, code as normalize_market_code
+from .market_live_quotes import live_quote_code, routed_live_quote
 from .market_quote_reads import BatchQuotes, items_from
 from .market_sessions import requested_session
 from .market_source_speed import PROVIDERS
@@ -23,7 +22,7 @@ from .market_subscription_writes import Subscriptions, subscription_items
 from .native_app_auth import CLIENT, identity_from_grant
 from .profile_http import bounded_body
 from .request_timing import measure
-from .security import COOKIE, digest, identity, lock_read_identity
+from .security import COOKIE, digest, identity
 
 
 def gzip_allowed(header):
@@ -37,62 +36,25 @@ def gzip_allowed(header):
     return False
 
 
-async def web_live_quote(authority, transport, who, symbol, selected):
-    query = Query("latest", "US", symbol)
-    try:
-        selected = UUID(selected) if selected is not None else None
-    except ValueError:
-        raise HTTPException(400, "行情来源版本无效") from None
-
-    async with authority.db.connection() as conn, locked_read_snapshot(conn):
-        await lock_read_identity(conn, who)
-        if selected is not None:
-            _, policy = await authority.config(conn, who.id, selected)
-            approvals = [(selected, policy)]
-        else:
-            approvals = await authority.approved_sources(conn, who.id)
-        available = {
-            policy.fingerprint: (revision, policy) for revision, policy in approvals
-            if policy.source == "futu" and policy.source_version == "futu-sdk-records-v1"
-            and not policy.fixture and "US" in policy.markets and "latest" in policy.purposes
-        }
-        if len(available) > 1:
-            raise HTTPException(409, "存在多个富途行情来源，请指定已授权来源")
-        if not available:
-            raise HTTPException(403, "当前账号没有获准读取富途美股行情")
-        revision, policy = next(iter(available.values()))
-        authority.validate_query(policy, query)
-
-    data = {"market": "US", "code": symbol, "currency": "USD", "state": "unavailable", "quote": None}
-    started = datetime.now(UTC)
-    try:
-        async with asyncio.timeout(0.78):
-            tick = await transport.web_live_trade(policy, query)
-        if tick.get("delivery") != "REALTIME" or type(tick.get("sequence")) is not int:
-            return data
-        stamp = datetime.fromisoformat(tick["sourceTime"])
-        price = number(tick["priceExact"], positive=True)
-        if stamp.tzinfo is None or not started <= stamp <= datetime.now(UTC):
-            return data
-    except (TimeoutError, OSError, ValueError, TypeError, KeyError):
-        return data
-
-    async with authority.db.connection() as conn, locked_read_snapshot(conn):
-        await lock_read_identity(conn, who)
-        _, current = await authority.config(conn, who.id, revision)
-        if current.fingerprint != policy.fingerprint:
-            raise HTTPException(403, "行情来源许可已变化")
-    return {**data, "state": "observed", "quote": {
-        "price": float(price), "priceExact": format(price, "f"), "source": "futu",
-        "time": stamp.astimezone(UTC).isoformat(), "session": "UNKNOWN",
-        "displayStale": False, "cached": False, "sourceTimestampAuthority": "provider_clock_market_timezone",
-        "delivery": "REALTIME", "sequence": str(tick["sequence"]),
-    }}
-
-
 def mount_legacy_quote_reads(app,settings,authority,transport):
     service=BatchQuotes(authority)
     app.state.batch_quote_reads=service
+
+    async def observed_quote(who, market, symbol, selected):
+        now = authority.clock() if authority.clock else None
+        item = {"id": symbol, "market": market, "code": symbol}
+        result = await service.read(
+            who, [item], selected, preferred_session=requested_session(now),
+            source_preference=getattr(settings, "_legacy_quote_source", None) or "auto",
+            include_market_cap=False, strict_sources=True, legacy_instruments=True,
+        )
+        quote = result["quotes"].get(symbol)
+        state = result["quoteStates"][symbol]
+        fields = ("price", "source", "time", "session", "displayStale", "cached", "sourceTimestampAuthority")
+        return {
+            "market": market, "code": symbol, "currency": CURRENCIES[market], "state": state["state"],
+            "quote": {**{field: quote.get(field) for field in fields}, "priceExact": state["priceExact"]} if quote else None,
+        }
 
     async def member(request,version,canonical):
         header=request.headers.get("authorization")
@@ -131,7 +93,7 @@ def mount_legacy_quote_reads(app,settings,authority,transport):
             if selected_instrument not in (None,'equity','index','asset'):raise HTTPException(400,'证券类型无效')
             if selected_session not in (None,"REGULAR","PRE","AFTER","OVERNIGHT"):raise HTTPException(400,"最新报价时段无效")
             if selected_session is None and not canonical:selected_session=requested_session()
-            preference = getattr(settings, "_legacy_quote_source", None)
+            preference = getattr(settings, "_legacy_quote_source", None) or "auto"
             provider_order = None
             if not canonical and isinstance(body, dict) and "marketSourceOrder" in body:
                 order = body["marketSourceOrder"]
@@ -284,40 +246,60 @@ def mount_legacy_quote_reads(app,settings,authority,transport):
         if set(request.query_params) != expected or len(request.query_params.multi_items()) != len(expected):
             raise HTTPException(400, "请提供一个市场和一个股票代码")
         market = market.strip().upper()
+        if live is not None and (live != "1" or market not in FUTU_LIVE_MARKETS):
+            raise HTTPException(400, "实时逐笔请使用 US、HK 或 CN，以及 live=1")
         try:
-            symbol = normalize_market_code(market, code)
+            symbol = live_quote_code(market, code) if live == "1" else normalize_market_code(market, code)
         except ValueError:
-            raise HTTPException(400, "市场或股票代码无效") from None
-        if live is not None and (live != "1" or market != "US"):
-            raise HTTPException(400, "实时逐笔读取仅支持美股和 live=1")
+            raise HTTPException(400, "股票代码与市场不匹配") from None
         limits = ((digest("web-quote:" + who.id), 60), ("web-quote-global", 300))
         if live == "1":
-            limits += ((digest("web-live-quote:" + who.id), 8), ("web-live-quote-global", 16))
+            limits += ((digest("web-live-quote:" + who.id), 8), ("web-live-quote-global", 16), ("live-quote-global", 60))
         if not await app.state.read_rate_limits(authority.db, limits, window_seconds=60):
             raise HTTPException(429, "请求过于频繁，请稍后再试", headers={"Retry-After": "60"})
+        selected = request.headers.get("x-alcor-market-source")
         if live == "1":
-            data = await web_live_quote(authority, transport, who, symbol, request.headers.get("x-alcor-market-source"))
-            return JSONResponse({"code": 0, "message": "ok", "data": data}, headers={
-                "Cache-Control": "private, no-store", "Vary": "Cookie", "X-Content-Type-Options": "nosniff",
-            })
-        now = authority.clock() if authority.clock else None
-        item = {"id": symbol, "market": market, "code": symbol}
-        result = await service.read(
-            who, [item], request.headers.get("x-alcor-market-source"),
-            preferred_session=requested_session(now),
-            source_preference=getattr(settings, "_legacy_quote_source", None) or "auto",
-            include_market_cap=False, strict_sources=True, legacy_instruments=True,
-        )
-        quote = result["quotes"].get(symbol)
-        state = result["quoteStates"][symbol]
-        fields = ("price", "source", "time", "session", "displayStale", "cached", "sourceTimestampAuthority")
-        data = {
-            "market": market, "code": symbol, "currency": CURRENCIES[market], "state": state["state"],
-            "quote": {**{field: quote.get(field) for field in fields}, "priceExact": state["priceExact"]} if quote else None,
-        }
+            data = await routed_live_quote(authority, settings, transport, who, market, symbol, selected)
+        else:
+            data = await observed_quote(who, market, symbol, selected)
         return JSONResponse({"code": 0, "message": "ok", "data": data}, headers={
             "Cache-Control": "private, no-store", "Vary": "Cookie", "X-Content-Type-Options": "nosniff",
         })
+
+    @app.get("/api/v2/quotes", operation_id="native_live_quote", tags=["market"],
+             summary="Read one live trade with the current Alcor App connection")
+    async def native_live_quote(request: Request, market: str, code: str, live: str):
+        headers = {
+            "Cache-Control": "private, no-store", "Vary": "Authorization",
+            "X-Alcor-API-Version": "2", "X-Content-Type-Options": "nosniff",
+        }
+        try:
+            assert_native_origin(request, settings)
+            who, _ = await member(request, 2, False)
+            market = market.strip().upper()
+            if (live != "1" or market not in FUTU_LIVE_MARKETS
+                    or set(request.query_params) != {"market", "code", "live"}
+                    or len(request.query_params.multi_items()) != 3):
+                raise HTTPException(400, "请提供一个 US、HK 或 CN 股票代码及 live=1")
+            try:
+                symbol = live_quote_code(market, code)
+            except ValueError:
+                raise HTTPException(400, "股票代码与市场不匹配") from None
+            if not await app.state.read_rate_limits(authority.db, (
+                (digest("app-live-quote:" + who.id), 30), ("live-quote-global", 60),
+            ), window_seconds=60):
+                raise HTTPException(429, "请求过于频繁，请稍后再试", headers={"Retry-After": "60"})
+            data = await routed_live_quote(
+                authority, settings, transport, who, market, symbol, request.headers.get("x-alcor-market-source"),
+            )
+            return JSONResponse({"code": 0, "message": "ok", "data": data}, headers=headers)
+        except HTTPException as exc:
+            if exc.headers:
+                headers.update(exc.headers)
+            if exc.status_code in (401, 403):
+                headers["X-Alcor-Retire-Context"] = "true"
+            code = 50001 if exc.status_code >= 500 else exc.status_code * 100 + 1
+            return JSONResponse({"code": code, "message": str(exc.detail)}, status_code=exc.status_code, headers=headers)
 
     @app.post("/api/quotes")
     async def web_quotes(request:Request):return await execute(request)
