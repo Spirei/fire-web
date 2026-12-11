@@ -232,6 +232,33 @@ async def test_native_prepare_requires_write_scope_and_keeps_versioned_envelope(
     assert empty.status_code==200 and empty.json()['code']==0 and empty.json()['data']['state']=='empty',empty.text
 
 
+async def test_prepare_rechecks_grant_after_single_admission(legacy, app, monkeypatch):
+    from alcor_api import legacy_history_bars
+    from alcor_api.native_app_auth import issue_grant
+
+    async with app.state.db.connection() as conn:
+        user = await (await conn.execute("SELECT * FROM users WHERE username='AdminOne'")).fetchone()
+        writer = await issue_grant(conn, user, 'portfolio.read portfolio.write', 'Synthetic revoked test')
+    original = legacy_history_bars.native_identity
+    calls = []
+    async def withdraw_write(request, db, scope):
+        who, grant = await original(request, db, scope)
+        calls.append(scope)
+        async with db.connection() as conn:
+            await conn.execute("UPDATE identity_app_grants SET scope='portfolio.read' WHERE id=%s", (grant['id'],))
+        return who, grant
+    monkeypatch.setattr(legacy_history_bars, 'native_identity', withdraw_write)
+    request = {'requestId': str(uuid4()), 'items': [{'market': 'US', 'code': 'AAPL'}], 'days': 5}
+    response = await legacy.post('/api/v2/kline/prepare', json=request,
+                                 headers={'authorization': 'Bearer '+writer['access_token']})
+    assert calls == ['portfolio.read']
+    assert response.status_code == 403, response.text
+    async with app.state.db.connection() as conn:
+        saved = await (await conn.execute('SELECT 1 FROM market_data_operations WHERE request_id=%s',
+                                           (request['requestId'],))).fetchone()
+        assert saved is None
+
+
 async def test_web_app_and_ticker_share_typed_index_facts_and_reads_never_collect(legacy,app,monkeypatch):
     import time
     from alcor_api.market_indices import INDEXES,provider_index

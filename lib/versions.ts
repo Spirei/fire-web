@@ -8604,7 +8604,7 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   version: "v0.1.101", date: "2026-12-11", summary: "优化行情、账户、素材与发布状态查询",
   software: V0_1_100_ENTRY.software.map(item => ({ ...item, version: "v0.1.101" })),
   changes: [
-    { title: "App 账户与行情", desc: "资产、资金、账本改用只读快照。批量报价减少回执与订阅查询，个股详情合并历史来源覆盖查询。", kind: "fix" },
+    { title: "App 账户与行情", desc: "资产、资金、账本改用只读快照。批量报价减少回执与订阅查询，个股详情合并历史来源覆盖查询。批量报价在读取行情流时一并核对来源许可，K 线采集登记减少重复的权限查询。", kind: "fix" },
     { title: "业务接口耗时", desc: "设置、持仓和行情读取减少只读事务的磁盘等待，指数登记批量检查来源。素材目录提前校验默认页原件。", kind: "fix" },
     { title: "请求日志", desc: "请求明细和常用接口单独标注历史处理路径，支持按历史路径筛选。", kind: "fix" },
     { title: "行情与汇率", desc: "批量核对行情来源，用覆盖索引查询恢复凭据。空闲汇率轮询先只读检查任务。", kind: "fix" },

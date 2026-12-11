@@ -89,6 +89,13 @@ done
 
 # 公开数据接口：交易广场 / 行情 / 分时 / 汇率（交易广场页面曾整页 500，接口也要有兜底检查）
 echo "== 公开数据接口 =="
+FIVE_DAY="$BASE/api/kline/five-day?code=AAPL&market=US"
+STOCK_DETAIL="$BASE/api/v1/stock-detail?market=US&code=AAPL"
+check "美股五日分时拒绝匿名读取" 401 "$(code "$FIVE_DAY")"
+check "个股详情拒绝匿名读取" 401 "$(code "$STOCK_DETAIL")"
+# These parameters are checked after the current owner is authenticated, before provider I/O.
+check "五日分时已登录校验交易日参数" 400 "$(code -b "$JAR_ACCOUNT" "$FIVE_DAY&tradingDay=invalid")"
+check "个股详情已登录校验历史条数" 400 "$(code -b "$JAR_ACCOUNT" "$STOCK_DETAIL&view=history&limit=0")"
 if [ "${SMOKE_PROVIDERS:-1}" = 1 ]; then
 for API in /api/trading-square/feed /api/trading-square/duan /api/trading-square/trump; do
   check "GET ${API}" 200 "$(code "$BASE$API")"
@@ -100,8 +107,8 @@ check "日韩行情接口 HTTP" 200 "$(code --max-time 40 -X POST "$BASE/api/quo
 JP_KR_JSON=$(curl -s --max-time 40 -X POST "$BASE/api/quotes" -H 'Content-Type: application/json' -d "$JP_KR_BODY")
 check "日股 7203 有现价" 1 "$(echo "$JP_KR_JSON" | python3 -c 'import json,sys; q=(json.load(sys.stdin).get("quotes") or {}).get("JP:7203") or {}; print(1 if isinstance(q.get("price"), (int,float)) and q["price"] > 0 else 0)')"
 check "韩股 005930 有现价" 1 "$(echo "$JP_KR_JSON" | python3 -c 'import json,sys; q=(json.load(sys.stdin).get("quotes") or {}).get("KR:005930") or {}; print(1 if isinstance(q.get("price"), (int,float)) and q["price"] > 0 else 0)')"
-check "美股五日分时接口" 200 "$(code --max-time 40 "$BASE/api/kline/five-day?code=AAPL&market=US")"
-check "个股详情接口" 200 "$(code --max-time 40 "$BASE/api/v1/stock-detail?market=US&code=AAPL")"
+check "本人来源读取美股五日分时" 200 "$(code -b "$JAR_ACCOUNT" --max-time 40 "$FIVE_DAY")"
+check "本人来源读取个股详情" 200 "$(code -b "$JAR_ACCOUNT" --max-time 40 "$STOCK_DETAIL")"
 check "汇率接口（登录后）" 200 "$(code -b "$JAR_ACCOUNT" "$BASE/api/rates")"
 check "汇率以美元为基准" 1 "$(curl -s -b "$JAR_ACCOUNT" "$BASE/api/rates" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("rates") or {}; print(1 if r.get("USD")==1 else 0)')"
 

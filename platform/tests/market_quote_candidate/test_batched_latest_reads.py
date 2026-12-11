@@ -25,8 +25,10 @@ async def test_nineteen_securities_use_one_stream_and_fact_read_without_crossing
     tasks=await claim_batch(app.state.db,uuid4(),maximum=20)
     assert len(tasks)==18
     for task in tasks:assert await execute(authority,task,transport)=='observed'
-    statements=[];original_execute=TimedConnection.execute
+    statements=[]; config_reads=[]; original_execute=TimedConnection.execute
     async def recorded(conn,query,params=None,**options):
+        if isinstance(query, str) and query.lstrip().startswith('SELECT c.* FROM market_source_configs'):
+            config_reads.append(query)
         if isinstance(query,str) and ('JOIN unnest' in query and 'market_streams' in query or 'CROSS JOIN LATERAL' in query and 'market_facts' in query):
             statements.append(query)
         return await original_execute(conn,query,params,**options)
@@ -45,6 +47,7 @@ async def test_nineteen_securities_use_one_stream_and_fact_read_without_crossing
     assert {n:values[str(n)]['price'] for n in range(1,19)}=={n:1000+n for n in range(1,19)}
     assert 'ambiguous' not in values and states['ambiguous']['state']=='ambiguous_request_id'
     assert len(statements)==2 and sum('JOIN unnest' in q for q in statements)==1
+    assert not config_reads, 'Current source proof should arrive with the stream lookup'
     assert await hashes(app)==before and transport.calls==calls
 
 

@@ -298,7 +298,7 @@ class CashLedger:
 
     async def snapshot_on_connection(
         self, conn, who, account_id, revision, *, account=None, evidence=None,
-        scope_balances=None, scope_proofs=None,
+        scope_balances=None, scope_proofs=None, openings=None,
     ):
         """Caller holds the owner/session and broker locks in one read transaction.
 
@@ -310,11 +310,12 @@ class CashLedger:
 
         kind = account["account_kind"]
         values = []
-        openings = await (await conn.execute(
-            "SELECT currency,opening_at,opening_basis FROM cash_ledger_accounts "
-            "WHERE owner_id=%s AND account_id=%s AND currency=ANY(%s)",
-            (who.id, account_id, account["currencies"]),
-        )).fetchall()
+        if openings is None:
+            openings = await (await conn.execute(
+                "SELECT currency,opening_at,opening_basis FROM cash_ledger_accounts "
+                "WHERE owner_id=%s AND account_id=%s AND currency=ANY(%s)",
+                (who.id, account_id, account["currencies"]),
+            )).fetchall()
         by_currency = {
             row["currency"]: {"opening_at": row["opening_at"], "opening_basis": row["opening_basis"]}
             for row in openings

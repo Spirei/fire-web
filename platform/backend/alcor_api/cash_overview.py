@@ -49,12 +49,22 @@ class CashOverview(BrokerMetadata):
         snapshots = []
         scope_proofs = {}
         scope_reservations = {}
+        account_ids = [account['id'] for account in accounts if account['account_kind'] in currencies]
+        openings_by_account = defaultdict(list)
+        if account_ids:
+            rows = await (await conn.execute(
+                "SELECT account_id,currency,opening_at,opening_basis FROM cash_ledger_accounts "
+                "WHERE owner_id=%s AND account_id=ANY(%s)",
+                (who.id, account_ids),
+            )).fetchall()
+            for row in rows:
+                openings_by_account[row['account_id']].append(row)
         for account in accounts:
             evidence = {}
             if account['account_kind'] in currencies:
                 snapshot = await self.cash.snapshot_on_connection(
                     conn, who, account['id'], revision, account=account, evidence=evidence,
-                    scope_balances=balances, scope_proofs=scope_proofs,
+                    scope_balances=balances, scope_proofs=scope_proofs, openings=openings_by_account[account['id']],
                 )
             else:
                 snapshot = {'accountId': account['id'], 'revision': revision,

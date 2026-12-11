@@ -102,7 +102,7 @@ def aggregate_observed_days(items, frame):
             for rows in groups.values()]
 
 
-async def history_member(request, db, version=None):
+async def history_member(request, db, version=None, *, prepare=False):
     from .legacy_optional_credentials import market_platform_session_selected
 
     if version is None and market_platform_session_selected(request):
@@ -112,6 +112,11 @@ async def history_member(request, db, version=None):
         who, grant = await native_identity(request, db, "portfolio.read")
         if grant["client_id"] != CLIENT:
             raise HTTPException(401, "客户端连接已变化")
+        if prepare:
+            if "portfolio.write" not in grant["scope"].split():
+                raise HTTPException(403, "连接缺少此操作的授权范围")
+            # Explicit preparation rechecks the exact token and write scope in its transaction.
+            who.required_scope = "portfolio.write"
         return who
     if version == 1 or request.cookies.get(OLD_COOKIE) or request.cookies.get(WEB_COOKIE):
         return (await web_identity(request, db, allow_v1_bearer=version == 1))[0]
@@ -134,8 +139,7 @@ def mount_legacy_history_bars(app, settings, authority):
         from uuid import UUID
         assert_native_origin(request,settings)
         version=2 if request.url.path.startswith('/api/v2/') else 1 if request.url.path.startswith('/api/v1/') else None
-        who=await history_member(request,authority.db,version)
-        if getattr(who,'native_client',False):who,_=await native_identity(request,authority.db,'portfolio.write')
+        who=await history_member(request,authority.db,version,prepare=True)
         raw=await body(request,('requestId','items','days','index','adjust','minute'))
         if set(raw)-{'requestId','items','days','index','adjust','minute'}:raise HTTPException(400,'历史需求字段无效')
         if type(raw.get('minute',False)) is not bool:raise HTTPException(400,'历史时间粒度无效')

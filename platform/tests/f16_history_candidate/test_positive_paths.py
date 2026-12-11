@@ -78,6 +78,31 @@ async def test_security_detail_positive_quote_history_and_unknown_metrics(market
         assert [row['c'] for row in data['kline']] == [10,11]
         assert data['migration']['klineState'] == 'observed'
         assert data['migration']['quoteState']['priceExact'] == '123.4500'
+    # A parallel authenticated market reader holds both the account and grant
+    # for its lifetime. These three App reads must still return proved prices.
+    import asyncio
+    from alcor_api.native_app_auth import authenticate, identity_from_grant
+    from alcor_api.security import lock_read_identity
+
+    token = headers['authorization'].removeprefix('Bearer ')
+    async with authority.db.connection() as conn, conn.transaction():
+        grant = await authenticate(conn, token)
+        await lock_read_identity(conn, identity_from_grant(grant, token, 'portfolio.read'))
+        async with asyncio.timeout(1):
+            chart, detail, quotes = await asyncio.gather(
+                client.get('/api/app/market/history?market=US&code=AAPL&frame=day&adjust=qfq&source_revision='
+                           + revision, headers=headers),
+                client.get('/api/app/stock-detail?market=US&code=AAPL&view=history&adjust=qfq', headers=headers),
+                client.post('/api/app/quotes', headers=headers,
+                            json={'items': [{'id': 'security', 'market': 'US', 'code': 'AAPL'}]}),
+            )
+        assert [response.status_code for response in (chart, detail, quotes)] == [200, 200, 200]
+        assert [row['c'] for row in chart.json()['facts']] == ['10', '11']
+        assert [row['c'] for row in detail.json()['data']['kline']] == [10, 11]
+        assert quotes.json()['data']['quotes']['security']['price'] == 123.45
+
+    absent = await client.get('/api/app/stock-detail?market=US&code=AAPL&view=history&adjust=none', headers=headers)
+    assert absent.status_code == 503 and 'kline' not in absent.json()
     assert transport.calls == 1 and old_transport.calls == 4
 
 

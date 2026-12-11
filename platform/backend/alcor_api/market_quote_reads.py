@@ -372,12 +372,18 @@ class BatchQuotes:
             unavailable_policies = set()
             configured_policies = None
 
-            async def policy(revision):
+            async def policy(revision, stream=None):
                 if revision in unavailable_policies:
                     raise HTTPException(403, "行情来源的当前许可已变化，请撤下旧报价")
                 if revision not in policies:
                     try:
-                        _, policies[revision] = await self.authority.config(conn, who.id, revision)
+                        if stream is None:
+                            _, approved = await self.authority.config(conn, who.id, revision)
+                        elif stream['current_revision'] is not None:
+                            _, approved = await self.authority.checked_config(conn, who.id, stream)
+                        else:
+                            raise HTTPException(403, "行情来源的当前许可已变化，请撤下旧报价")
+                        policies[revision] = approved
                     except HTTPException:
                         unavailable_policies.add(revision)
                         raise HTTPException(403, "行情来源的当前许可已变化，请撤下旧报价") from None
@@ -423,8 +429,14 @@ class BatchQuotes:
             latest_facts = {}
             all_streams = []
             if pairs:
-                all_streams = await (await conn.execute("""SELECT s.*,c.policy_id,t.status AS task_status,t.finished_at AS task_finished_at
+                # Include current source authorization in the existing stream
+                # lookup. Retained revisions still carry their original policy_id.
+                all_streams = await (await conn.execute("""SELECT s.*,c.policy_id,
+                    approved.revision AS current_revision,approved.policy_fingerprint,approved.native_grant_id,
+                    t.status AS task_status,t.finished_at AS task_finished_at
                     FROM market_streams s JOIN market_source_configs c ON c.owner_id=s.owner_id AND c.revision=s.source_revision
+                    LEFT JOIN (""" + self.authority._CURRENT_CONFIG + """) approved
+                      ON approved.owner_id=s.owner_id AND approved.revision=s.source_revision
                     JOIN unnest(%s::text[],%s::text[]) requested(market,code)
                       ON s.query->>'market'=requested.market AND s.query->>'code'=requested.code
                     LEFT JOIN tasks t ON t.id=s.current_task_id
@@ -434,7 +446,7 @@ class BatchQuotes:
                       AND (%s::text IS NULL OR s.query->>'instrument'=%s)
                       AND (NOT %s OR s.query->>'instrument'=CASE WHEN requested.market='ASSET' THEN 'asset' ELSE 'equity' END)
                     ORDER BY s.source_revision,s.id LIMIT 10001""",
-                    ([p[0] for p in pairs],[p[1] for p in pairs],who.id,source_revision,source_revision,
+                    (who.id,self.db.settings.instance_id,[p[0] for p in pairs],[p[1] for p in pairs],who.id,source_revision,source_revision,
                      session,session,instrument,instrument,legacy_instruments and instrument is None))).fetchall()
                 if len(all_streams)>10000:
                     raise HTTPException(503, "行情来源目录超过完整读取预算")
@@ -487,7 +499,7 @@ class BatchQuotes:
             authorized_streams = {}
             for stream in all_streams:
                 try:
-                    approved = await policy(stream["source_revision"])
+                    approved = await policy(stream["source_revision"], stream)
                 except HTTPException:
                     if source_revision is not None:
                         raise
