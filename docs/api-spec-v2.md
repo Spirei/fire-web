@@ -17,7 +17,7 @@ GET 的成功信封为 `{"code":0,"message":"ok","data":{"canProbe":true,"result
 
 **网页登录实时逐笔**：登录并具备对应市场的富途行情许可后，可使用 `GET /api/quotes`。市场和代码示例为 `?market=US&code=NVDA&live=1`、`?market=HK&code=02314&live=1`、`?market=CN&code=600519&live=1`。响应币种分别为 `USD`、`HKD`、`CNY`。新成交返回 `state=observed`、`quote.delivery=REALTIME` 及字符串 `sequence`。休市或暂时没有新成交时，API 先读取获准富途来源最后一笔有效的成交或报价，再尝试对应市场其余获准来源。确认休市时 `reason=market_closed`。美股逐笔中的 `session` 是 `PRE`、`REGULAR`、`AFTER` 或 `OVERNIGHT`，`sessionWindowAuthority` 表示采用供应商市场状态或成交时间口径。此时 `state=fallback`、`quote.delivery=SNAPSHOT`，`freshness`、`quote.time`、`quote.cached` 和 `quote.displayStale` 保留实际状态。没有可返回的数据时 `state=unavailable` 且 `quote=null`。
 
-**App 实时逐笔**：`GET /api/v2/quotes?market=US&code=NVDA&live=1` 使用现有 App Bearer 的 `portfolio.read`。能力发现通过 `live_quote` 给出路径、方法与 `markets: ["US", "HK", "CN"]`，响应与网页登录实时逐笔同形。API 核对每个来源的当前授权和市场覆盖，优先尝试获准的富途实时逐笔，其余已授权来源按服务端手动顺序，未设置时自动排序。App 消费服务端选中的来源及状态。仅存在于设备上的行情凭据无法供服务端使用。`reason` 表示未取得实时成交的原因，如 `source_not_approved` 或 `no_fresh_trade`。短时并发请求可能返回 429，客户端按 `Retry-After` 控制重试。
+**App 实时逐笔**：`GET /api/v2/quotes?market=US&code=NVDA&live=1` 使用现有 App Bearer 的 `portfolio.read`。能力发现通过 `live_quote` 给出路径、方法与 `markets: ["US", "HK", "CN"]`，响应与网页登录实时逐笔同形。API 核对每个来源的当前授权和市场覆盖，使用已配置的来源顺序；指定来源版本时只读取该授权。按市场及证券核对许可，主源连接失败后才尝试下一已授权来源。逐笔和快照保留各自实际来源和观测时间。App 消费服务端选中的来源及状态。仅存在于设备上的行情凭据无法供服务端使用。`reason` 表示未取得实时成交的原因，如 `source_not_approved` 或 `no_fresh_trade`。短时并发请求可能返回 429，客户端按 `Retry-After` 控制重试。
 
 网页和 App 的实时逐笔均在 `data.code` 前返回 `data.name`。名称优先使用已登记的中文名，只找到其他语言名称时保留该名称，目录无记录时返回 `null`。实时报价和休市报价都使用同一字段。
 

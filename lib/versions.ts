@@ -8633,6 +8633,7 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
     { title: "实时逐笔证券名称", desc: "网页和 App 的实时逐笔在代码上方返回证券名称，优先使用目录中的中文名称。", kind: "feature" },
     { title: "组合历史读取", desc: "批量读取已核对的日线和行情来源，复用订单投影并减少采集登记锁等待。", kind: "fix" },
     { title: "休市报价和美股交易时段", desc: "休市时显示最后一笔有来源的成交或报价，逐笔标明盘前、常规盘、盘后和夜盘。", kind: "fix" },
+    { title: "已授权行情优先", desc: "单股和批量行情按配置读取，支持非富途主源。", kind: "fix" },
     { title: "App 富途实时逐笔", desc: "App 沿用原有授权，由 API 核对市场权限，优先读取富途逐笔，并按服务端排序切换备用源。", kind: "feature" },
     { title: "美股行情来源", desc: "按交易时段判定采集冷却，保留仍新鲜的来源报价，批量检查使用索引。", kind: "fix" },
   ],

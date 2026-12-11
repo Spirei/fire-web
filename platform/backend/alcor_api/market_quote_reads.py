@@ -483,7 +483,7 @@ class BatchQuotes:
             phase_started = start()
             latest_facts = await latest_facts_for(conn, who.id, readable_streams, self.authority.quote_facts)
             elapsed("quote_facts", phase_started)
-            from .market_source_speed import choose_manual_quote, choose_quote, fresh_futu_quotes, read_samples
+            from .market_source_speed import choose_manual_quote, choose_quote, read_samples
             samples = await read_samples(conn, who.id) if fastest and readable_streams else {}
             cooling_streams = set()
             if latest_facts and source_revision is None and source_preference in ("auto", "fastest"):
@@ -620,7 +620,7 @@ class BatchQuotes:
                         route_key = who.id, market, symbol, preferred_session
                         held = self.fast_winners.get(route_key)
                         existing = held[0] if held and held[1] > now else None
-                        ranked = fresh_futu_quotes(usable, now) or usable or candidates
+                        ranked = usable or candidates
                         chosen = choose_quote(ranked, samples, market, now, existing)
                         if chosen is not None:
                             if chosen != existing:
@@ -634,8 +634,8 @@ class BatchQuotes:
                     if provider_order and market != "ASSET":
                         verified = [item for item in candidates if item[0]["source_revision"] not in unverified_sources]
                         reachable = [item for item in verified if not source_is_cooling(item)]
-                        ranked = fresh_futu_quotes(reachable, now) or reachable or verified
-                        chosen = choose_manual_quote(ranked, provider_order, now)
+                        ranked = reachable or verified
+                        chosen = choose_manual_quote(ranked, provider_order)
                         candidates = [item for item in verified if item[0]["source_revision"] == chosen]
                         if chosen is not None:
                             sources = {chosen}
@@ -645,7 +645,7 @@ class BatchQuotes:
                         usable = [item for item in candidates if not source_is_cooling(item)]
                         if usable:
                             fresh = [c for c in usable if (now - c[0]['source_time']).total_seconds() <= 90]
-                            if fresh:
+                            if fresh and not getattr(self.db.settings, "_legacy_quote_order", None):
                                 latest_fresh = max(c[0]['source_time'] for c in fresh)
                                 non_stale = [
                                     c for c in usable
@@ -656,8 +656,6 @@ class BatchQuotes:
                                     usable = non_stale
                             candidates = usable
                         order = getattr(self.db.settings, "_legacy_quote_order", None) or ["futu", "tencent", "eastmoney", "yahoo"]
-                        if fresh_futu_quotes(candidates, now):
-                            order = ("futu", *(provider for provider in order if provider != "futu"))
                         for provider in order:
                             prioritized = [c for c in candidates if c[1].source == provider]
                             if prioritized:

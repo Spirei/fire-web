@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import ssl
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -13,7 +14,7 @@ from .db import locked_read_snapshot
 from .market_contract import CURRENCIES, Query, code, number
 from .market_quote_reads import project
 from .market_sessions import us_trade_session
-from .market_source_speed import MAX_QUOTE_AGE, PROVIDERS, read_samples, score
+from .market_source_speed import PROVIDERS
 from .market_worker import decode
 from .security import lock_read_identity
 
@@ -51,35 +52,22 @@ async def approved_routes(authority, settings, who, query, selected):
                 continue
             eligible.setdefault(policy.source, {})[policy.fingerprint] = revision, policy
 
-        futu = eligible.pop("futu", {})
-        if len(futu) > 1:
-            raise HTTPException(409, "存在多个富途行情来源，请指定已授权来源")
-        primary = next(iter(futu.values()), None)
-        if selected is not None and primary is None:
-            raise HTTPException(403, "指定的来源未获准读取该市场的富途逐笔")
         name = await stock_display_name(conn, query.market, query.code)
-        if selected is not None:
-            return primary, [], name
-
-        alternatives = [next(iter(variants.values())) for variants in eligible.values() if len(variants) == 1]
-        order = getattr(settings, "_legacy_quote_order", None)
-        if order:
-            ranks = {source: index for index, source in enumerate(order)}
-            alternatives.sort(key=lambda item: ranks.get(item[1].source, len(ranks)))
-        elif len(alternatives) > 1:
-            samples = await read_samples(conn, who.id)
-
-            def rank(item):
-                recent = score(samples, item[0], query.market, query.session)
-                return recent is None, recent or (0, 0), PROVIDERS.index(item[1].source)
-
-            alternatives.sort(key=rank)
-        return primary, alternatives, name
+        if selected is not None and not eligible:
+            raise HTTPException(403, "指定来源未获准读取该市场报价")
+        order = getattr(settings, "_legacy_quote_order", None) or PROVIDERS
+        fixed = getattr(settings, "_legacy_quote_source", None)
+        if selected is None and fixed in PROVIDERS:
+            order = (fixed,)
+        routes = []
+        for provider in (eligible if selected is not None else order):
+            variants = eligible.get(provider, {})
+            if variants:
+                routes.append(tuple(variants.values()))
+        return routes, name
 
 
 async def live_trade(transport, query, route):
-    if route is None:
-        return None
     revision, policy = route
     started = datetime.now(UTC)
     try:
@@ -95,13 +83,13 @@ async def live_trade(transport, query, route):
         realtime = delivery == "REALTIME"
         if realtime and (stamp < started or type(tick.get("sequence")) is not int or tick["sequence"] < 0):
             return None
-    except (TimeoutError, OSError, ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError):
         return None
     session, authority = ("UNKNOWN", None)
     if query.market == "US" and delivery != "LAST_SNAPSHOT":
         session, authority = us_trade_session(stamp, tick.get("marketState") if realtime else None)
     quote = {
-        "price": float(price), "priceExact": format(price, "f"), "source": "futu",
+        "price": float(price), "priceExact": format(price, "f"), "source": policy.source,
         "time": stamp.astimezone(UTC).isoformat(), "session": session, "displayStale": not realtime,
         "cached": False if realtime else None, "sessionWindowAuthority": authority,
         "sourceTimestampAuthority": "snapshot_update_time_not_individual_trade_time"
@@ -125,55 +113,52 @@ def attach_detail_metrics(quote, market):
     }
 
 
-async def direct_snapshot(transport, query, routes, *, wait_for_primary):
-    if wait_for_primary:
-        # Allow the usual fast push to win without contacting a second provider.
-        await asyncio.sleep(0.12)
-    newest = None
-    for revision, policy in routes:
-        try:
-            async with asyncio.timeout(0.20):
-                raw, _ = await transport.read(policy, query, None)
-            now = datetime.now(UTC)
-            facts, _, cursor = decode(policy, query, raw, observed_at=now)
-            if cursor or len(facts) != 1:
-                continue
-            fact, = facts
-            at = datetime.fromisoformat(fact["at"])
-            quote, freshness = project({"contents": fact, "source_time": at}, policy, query.market, now,
-                                       include_market_cap=False)
-            if quote is None:
-                continue
-        except (TimeoutError, OSError, ValueError, KeyError, TypeError,
-                httpcore.NetworkError, httpcore.TimeoutException, httpcore.ProtocolError):
-            continue
-        fields = ("price", "change", "changePct", "open", "high", "low", "prevClose", "turnover", "pe", "peTtm", "marketCap", "amount", "source", "time", "session", "displayStale", "cached", "sourceTimestampAuthority")
-        result = (revision, policy, {"state": "fallback", "freshness": freshness, "quote": {
-            **{field: quote.get(field) for field in fields}, "priceExact": str(number(fact["price"], positive=True)),
-            "delivery": "SNAPSHOT",
-        }})
-        attach_detail_metrics(result[2]["quote"], query.market)
-        if now - at <= MAX_QUOTE_AGE and quote["cached"] is not True:
-            return result
-        if newest is None or at > newest[0]:
-            newest = at, result
-    return newest[1] if newest else None
+async def direct_snapshot(transport, query, route):
+    revision, policy = route
+    try:
+        async with asyncio.timeout(0.20):
+            raw, _ = await transport.read(policy, query, None)
+        now = datetime.now(UTC)
+        facts, _, cursor = decode(policy, query, raw, observed_at=now)
+        if cursor or len(facts) != 1:
+            return None
+        fact, = facts
+        at = datetime.fromisoformat(fact["at"])
+        quote, freshness = project({"contents": fact, "source_time": at}, policy, query.market, now,
+                                   include_market_cap=False)
+        if quote is None:
+            return None
+    except (ValueError, KeyError, TypeError):
+        return None
+    fields = ("price", "change", "changePct", "open", "high", "low", "prevClose", "turnover", "pe", "peTtm", "marketCap", "amount", "source", "time", "session", "displayStale", "cached", "sourceTimestampAuthority")
+    result = (revision, policy, {"state": "fallback", "freshness": freshness, "quote": {
+        **{field: quote.get(field) for field in fields}, "priceExact": str(number(fact["price"], positive=True)),
+        "delivery": "SNAPSHOT",
+    }})
+    attach_detail_metrics(result[2]["quote"], query.market)
+    return result
 
 
 async def routed_live_quote(authority, settings, transport, who, market, symbol, selected):
     query = Query("latest", market, symbol)
-    primary, routes, name = await approved_routes(authority, settings, who, query, selected)
-    reason = "no_fresh_trade" if primary else "source_not_approved"
+    routes, name = await approved_routes(authority, settings, who, query, selected)
     data = {"market": market, "name": name, "code": symbol, "currency": CURRENCIES[market]}
-    alternative = asyncio.create_task(direct_snapshot(transport, query, routes, wait_for_primary=bool(primary))) if routes else None
-    try:
-        result = await live_trade(transport, query, primary)
-        if result is None and alternative is not None:
-            result = await alternative
-    finally:
-        if alternative is not None:
-            alternative.cancel()
-            await asyncio.gather(alternative, return_exceptions=True)
+    reason = "no_fresh_trade" if routes else "source_not_approved"
+    result = None
+    for variants in routes:
+        if len(variants) != 1:
+            raise HTTPException(409, "存在多个同类行情来源，请指定已授权来源")
+        route = variants[0]
+        try:
+            if route[1].source_version == "futu-sdk-records-v1" and route[1].source == "futu":
+                result = await live_trade(transport, query, route)
+            else:
+                result = await direct_snapshot(transport, query, route)
+        except (PermissionError, ssl.SSLCertVerificationError):
+            raise
+        except (TimeoutError, ConnectionError, OSError, httpcore.NetworkError, httpcore.TimeoutException):
+            continue
+        break
     if result is None:
         return {**data, "state": "unavailable", "reason": reason, "quote": None}
     revision, policy, observed = result
