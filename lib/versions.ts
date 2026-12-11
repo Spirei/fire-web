@@ -8599,7 +8599,7 @@ const V0_1_100_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_101_ENTRY: VersionEntry = {
   ...V0_1_100_ENTRY,
   version: "v0.1.101", date: "2026-12-11", summary: "优化行情、账户、素材与发布状态查询",
   software: V0_1_100_ENTRY.software.map(item => ({ ...item, version: "v0.1.101" })),
@@ -8607,7 +8607,6 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
     { title: "卡面库读取", desc: "减少重复授权和查询，加载时不显示零卡面，临时失败后可重新读取。", kind: "fix" },
     { title: "日志读取恢复", desc: "减少汇总查询；数据库繁忙后自动恢复日志读取并保留上次结果。", kind: "fix" },
     { title: "自选股指数布局", desc: "自选股首页展示美股、港股和 A 股指数，宽屏三列，卡片高度随内容。", kind: "fix" },
-    { title: "网页实时逐笔", desc: "登录后按需读取富途美股新成交，保留成交时间和序号。批量行情更早使用索引检查来源冷却状态。", kind: "fix" },
     { title: "网页报价 JSON", desc: "登录网页后可直接查询单只证券的报价，显示真实来源、源时间和新鲜度。", kind: "feature" },
     { title: "日终分析读取", desc: "一次核对整个查询区间的资金流水变更，保留逐日快照的原有失效判定。", kind: "fix" },
     { title: "App 直连行情估值", desc: "账户资产按需提供持仓、成本和原币余额，让 App 用直连行情完成估值。", kind: "fix" },
@@ -8625,10 +8624,21 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_101_ENTRY,
+  version: "v0.1.102", date: "2026-12-12", summary: "修复富途报价选源并支持网页实时逐笔",
+  software: V0_1_101_ENTRY.software.map(item => ({ ...item, version: "v0.1.102" })),
+  changes: [
+    { title: "网页实时逐笔", desc: "登录后可读取富途美股新成交，保留成交时间和序号。", kind: "feature" },
+    { title: "美股行情来源", desc: "按交易时段判定采集冷却，保留仍新鲜的来源报价，批量检查使用索引。", kind: "fix" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_101_ENTRY,
   V0_1_100_ENTRY,
   V0_1_99_ENTRY,
   V0_1_98_ENTRY,

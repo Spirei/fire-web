@@ -14,7 +14,7 @@ def service(monkeypatch):
     monkeypatch.setattr(api, "assert_native_origin", lambda *_: None)
     monkeypatch.setattr(api, "native_identity", AsyncMock(return_value=(SimpleNamespace(id="owner"), {"client_id": api.CLIENT})))
     app.state.read_rate_limit = AsyncMock(return_value=True)
-    api.mount_legacy_quote_reads(app, None, SimpleNamespace(db=None))
+    api.mount_legacy_quote_reads(app, None, SimpleNamespace(db=None), transport=AsyncMock())
     observed = {"lotSize": 400, "source": "futu", "time": "2026-11-20T03:00:00+00:00", "displayStale": False}
     reader = AsyncMock(return_value={"quotes": {"00005": observed}})
     monkeypatch.setattr(app.state.batch_quote_reads, "read", reader)

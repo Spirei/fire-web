@@ -54,14 +54,19 @@ class Subscriptions:
             for item in items:
                 self.authority.validate_query(policy,self.query(item,instrument,session,policy))
             return selected
-        approved=[];families={}
+        approved, families, sessions = [], {}, {}
         for revision,policy in configs if configs is not None else await self.approved_sources(conn,who):
             if {item["market"] for item in items}<=set(policy.markets) and "latest" in policy.purposes:
                 try:
-                    for item in items:self.authority.validate_query(policy,self.query(item,instrument,session,policy))
+                    for item in items:
+                        query = self.query(item, instrument, session, policy)
+                        self.authority.validate_query(policy, query)
                 except (HTTPException,ValueError):continue
                 if source_preference in ("futu","tencent")and any(item["market"]!="ASSET"for item in items)and policy.source!=source_preference:continue
-                approved.append(revision);families[revision]=policy.source
+                approved.append(revision)
+                families[revision] = policy.source
+                if len(items) == 1:
+                    sessions[revision] = query.session
         if source_preference=="auto"and approved:
             order = getattr(self.db.settings, "_legacy_quote_order", None) or ["futu", "tencent", "eastmoney", "yahoo"]
             # A refused or failed security must not permanently pin an entire
@@ -75,7 +80,7 @@ class Subscriptions:
                     cooling = await recent_failed_sources(conn, who.id, approved, item['market'], item['code'], self.query(item,instrument,session).instrument)
                 else:
                     cooling = batch_cooldowns.get((item['market'], item['code']), set())
-            usable = [revision for revision in approved if revision not in cooling] or approved
+            usable = [revision for revision in approved if (revision, sessions.get(revision)) not in cooling] or approved
             for provider in order:
                 prioritized = [r for r in usable if families[r] == provider]
                 if prioritized:
@@ -271,8 +276,8 @@ class Subscriptions:
                     wanted = [(item["market"], item["code"], self.query(item, instrument, session).instrument) for item in items]
                     failed = await cooldowns_for_demands(conn, who.id, [key for key, _ in configs], wanted)
                     batch_cooldowns = {}
-                    for market, code, failed_revision in failed:
-                        batch_cooldowns.setdefault((market, code), set()).add(failed_revision)
+                    for market, code, failed_revision, failed_session in failed:
+                        batch_cooldowns.setdefault((market, code), set()).add((failed_revision, failed_session))
                 targets = []
                 for item in items:
                     revisions = plan[item["market"], item["code"]] if fastest else [

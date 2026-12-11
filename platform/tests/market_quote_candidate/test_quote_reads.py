@@ -544,7 +544,7 @@ async def test_auto_source_priority_precedes_ambiguity_and_preserves_explicit_re
     items = body({'id': 'hk', 'market': 'HK', 'code': '00700'},
                  {'id': 'us', 'market': 'US', 'code': 'AAPL'})
     async def recent_failures(*_args):
-        return {('HK', '00700', UUID(revisions['hk-tencent']))}
+        return {('HK', '00700', UUID(revisions['hk-tencent']), 'REGULAR')}
 
     with monkeypatch.context() as scoped:
         scoped.setattr('alcor_api.market_source_failures.recent_failed_sources_by_pair', recent_failures)
@@ -675,6 +675,23 @@ async def test_auto_read_stays_on_fresh_backup_past_60s_until_primary_actually_r
     assert res3.json()['data']['quotes']['known']['price'] == 142
     assert res3.json()['data']['quotes']['known']['source'] == original.source
 
+    # A failure from the same provider in another session must not hide a
+    # current regular trade, or send the next regular intent to the backup.
+    await demand(client, revision, Query('latest', 'US', 'AAPL', session='PRE'))
+    assert await schedule(authority) == 1
+    transport.read = broken
+    extended_task = await claim(app.state.db, uuid4(), kind='market.latest')
+    assert extended_task and await execute(authority, extended_task, transport) == 'source_outcome_unknown'
+    regular = await client.post('/api/v2/quotes', json=body(), headers=headers)
+    assert regular.status_code == 200, regular.text
+    assert regular.json()['data']['quotes']['known']['price'] == 142
+    async with app.state.db.connection() as conn:
+        owner = (await (await conn.execute("SELECT id FROM users WHERE username='MarketReader'")).fetchone())['id']
+        selected = await Subscriptions(authority).source(
+            conn, SimpleNamespace(id=owner), [{'market': 'US', 'code': 'AAPL'}], None, 'auto', session='REGULAR',
+        )
+        assert str(selected) == revision
+
     # 4. retry_budget_exhausted must also trigger write-side 60s cooldown to backup.
     async with app.state.db.connection() as conn:
         owner = (await (await conn.execute("SELECT id FROM users WHERE username='MarketReader'")).fetchone())['id']
@@ -685,6 +702,10 @@ async def test_auto_read_stays_on_fresh_backup_past_60s_until_primary_actually_r
         await conn.execute("UPDATE market_data_jobs SET state='running', last_source_error=NULL WHERE task_id=%s", (probe_task['id'],))
         selected = await Subscriptions(authority).source(conn, SimpleNamespace(id=owner), [{'market': 'US', 'code': 'AAPL'}], None, 'auto')
         assert str(selected) == backup_revision
+    # The next collection may use a backup while the primary price is fresh.
+    still_fresh = await client.post('/api/v2/quotes', json=body(), headers=headers)
+    assert still_fresh.status_code == 200, still_fresh.text
+    assert still_fresh.json()['data']['quotes']['known']['price'] == 142
 
 
 async def test_fastest_visible_quotes_register_independent_approved_sources(market, monkeypatch):
@@ -795,11 +816,11 @@ async def test_recovery_only_counts_the_last_published_page(quoted):
         )
         async def is_cooling(expected):
             single = await recent_failed_sources(conn, owner, [revision], 'US', 'AAPL', 'equity')
-            assert single == ({revision} if expected else set())
+            assert single == ({(revision, 'REGULAR')} if expected else set())
             for count in (1, 11, 12, 50):
                 pairs = [('US', 'AAPL')] + [('US', f'SYN{i}') for i in range(count - 1)]
                 result = await recent_failed_sources_by_pair(conn, owner, [revision], pairs, lambda _: 'equity')
-                assert result == ({('US', 'AAPL', revision)} if expected else set())
+                assert result == ({('US', 'AAPL', revision, 'REGULAR')} if expected else set())
 
         # Provider replies can be archived before the worker publishes a new
         # checkpoint. An uncommitted page and an earlier page with a newer

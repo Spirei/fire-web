@@ -493,8 +493,8 @@ class BatchQuotes:
                     sorted({(s['query']['market'], s['query']['code']) for s in readable_streams}), instrument_for,
                 )
                 elapsed("quote_cooldown", phase_started)
-                for market, symbol, revision in recent_failures:
-                    failures_by_security[market, symbol].add(revision)
+                for market, symbol, revision, failed_session in recent_failures:
+                    failures_by_security[market, symbol].add((revision, failed_session))
             phase_started = start()
             snapshot_pages = await prefetch_snapshot_pages(conn, who, (
                 (*authorized_streams[stream_id], fact)
@@ -517,7 +517,7 @@ class BatchQuotes:
                     if legacy_instruments and query_instrument is None:query_instrument='asset' if market=='ASSET' else 'equity'
                     streams = grouped_streams.get(cache_key, [])
                     candidates = []
-                    cooling_sources=set()
+                    cooling_sources = set(failures_by_security.get(cache_key, ()))
                     integrity_failure = False
                     sources = set()
                     instruments = set()
@@ -536,7 +536,7 @@ class BatchQuotes:
                             continue
                         query, approved = authorization
                         if stream.get('task_status')=='failed' and stream.get('task_finished_at'):
-                            cooling_sources.add(stream['source_revision'])
+                            cooling_sources.add((stream['source_revision'], query.session))
                         sources.add(stream["source_revision"])
                         source_families[stream["source_revision"]] = approved.source
                         source_instruments.setdefault(stream["source_revision"], set()).add(query.instrument)
@@ -602,9 +602,18 @@ class BatchQuotes:
                         chosen = {c[0]['source_revision'] for c in candidates}
                         sources &= chosen
                         instruments = set().union(*(source_instruments[r] for r in sources)) if sources else set()
+                    def source_is_cooling(candidate):
+                        fact = candidate[0]
+                        requested = fact["contents"].get("requestedSession", "REGULAR")
+                        # A later collection timeout cannot age a recent price.
+                        # Keep its source/cache/session metadata intact.
+                        recent = (now - fact["source_time"]).total_seconds() <= 90
+                        if market == "US" and recent and candidate[2].get("cached") is not True:
+                            return False
+                        return (fact["source_revision"], requested) in cooling_sources
+
                     if fastest and market != "ASSET":
-                        cooling_sources.update(failures_by_security.get(cache_key, ()))
-                        usable = [item for item in candidates if item[0]["source_revision"] not in cooling_sources]
+                        usable = [item for item in candidates if not source_is_cooling(item)]
                         route_key = who.id, market, symbol, preferred_session
                         held = self.fast_winners.get(route_key)
                         existing = held[0] if held and held[1] > now else None
@@ -619,9 +628,8 @@ class BatchQuotes:
                             instruments = source_instruments[chosen]
                             integrity_failure = chosen in unverified_sources
                     if provider_order and market != "ASSET":
-                        cooling_sources.update(failures_by_security.get(cache_key, ()))
                         verified = [item for item in candidates if item[0]["source_revision"] not in unverified_sources]
-                        reachable = [item for item in verified if item[0]["source_revision"] not in cooling_sources]
+                        reachable = [item for item in verified if not source_is_cooling(item)]
                         chosen = choose_manual_quote(reachable or verified, provider_order, now)
                         candidates = [item for item in verified if item[0]["source_revision"] == chosen]
                         if chosen is not None:
@@ -629,8 +637,7 @@ class BatchQuotes:
                             instruments = source_instruments[chosen]
                             integrity_failure = False
                     elif source_revision is None and source_preference == "auto" and market != "ASSET":
-                        cooling_sources.update(failures_by_security.get(cache_key, ()))
-                        usable=[c for c in candidates if c[0]['source_revision'] not in cooling_sources]
+                        usable = [item for item in candidates if not source_is_cooling(item)]
                         if usable:
                             fresh = [c for c in usable if (now - c[0]['source_time']).total_seconds() <= 90]
                             if fresh:
