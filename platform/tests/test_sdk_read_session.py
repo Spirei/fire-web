@@ -55,6 +55,19 @@ async def test_import_timeout_and_invalid_ready_protocol_retire_the_owned_proces
         finally:await session.close()
 
 
+async def test_prepared_sdk_import_waits_for_first_authorized_target(child):
+    session = LatestSDKSession(child)
+    try:
+        await session.prepare()
+        process = session.process
+        assert process is not None and session.target is None and session.reads == 0
+        await session.prepare()
+        row = json.loads(await session.read(request('US.AAPL')))
+        assert row['pid'] == process.pid and session.target == ('127.0.0.1', 11111)
+    finally:
+        await session.close()
+
+
 async def test_reads_reuse_import_but_keep_securities_and_refusal_independent(child):
     session = LatestSDKSession(child)
     try:

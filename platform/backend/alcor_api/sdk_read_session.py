@@ -13,7 +13,7 @@ from time import monotonic
 class LatestSDKSession:
     argument = '--latest-stream'
     protocol = b'{"ready":true,"protocol":"futu-read-v1"}\n'
-    actions = frozenset({'latest', 'futu.test', 'futu.quota'})
+    actions = frozenset({'latest', 'futu.test', 'futu.quota', 'futu.live_trade'})
     # Coalesced latest batches carry up to 20 securities (plus optional
     # extended rt_data tails). Single-security provenance stays capped at 128KB
     # after LatestBatch splits each security back out.
@@ -67,6 +67,25 @@ class LatestSDKSession:
             if self.process is not None and monotonic()-self.last_used >= 90:
                 await self.stop()
 
+    async def start(self):
+        self.process = await asyncio.create_subprocess_exec(
+            sys.executable, '-I', str(self.script), self.argument,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, limit=self.response_limit + 1,
+            env={'PATH':'/usr/bin:/bin','PYTHONIOENCODING':'utf-8',
+                 'HOME':pwd.getpwuid(os.getuid()).pw_dir},
+        )
+        self.last_used = monotonic()
+        self.starting = asyncio.create_task(self.ready(self.process))
+        self.starting.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+
+    async def prepare(self):
+        # Warm the import only. The child opens a provider connection after a licensed read.
+        async with self.lock:
+            if self.process is None or self.process.returncode is not None:
+                await self.stop()
+                await self.start()
+
     async def read(self, payload, *, startup_wait=False):
         if payload.get('action') not in self.actions:
             raise ValueError('sdk_stream_action_invalid')
@@ -78,19 +97,10 @@ class LatestSDKSession:
                 sent=False
                 try:
                     if (self.process is None or self.process.returncode is not None
-                            or self.target != target or self.reads >= self.maximum):
+                            or self.target not in (None, target) or self.reads >= self.maximum):
                         await self.stop()
-                        self.process = await asyncio.create_subprocess_exec(
-                            sys.executable, '-I', str(self.script), self.argument,
-                            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                            stderr=asyncio.subprocess.DEVNULL, limit=self.response_limit + 1,
-                            env={'PATH':'/usr/bin:/bin','PYTHONIOENCODING':'utf-8',
-                                 'HOME':pwd.getpwuid(os.getuid()).pw_dir},
-                        )
-                        self.target = target
-                        self.last_used=monotonic()
-                        self.starting=asyncio.create_task(self.ready(self.process))
-                        self.starting.add_done_callback(lambda task:None if task.cancelled() else task.exception())
+                        await self.start()
+                    self.target = target
                     # Before readiness no quote request has been sent. A short
                     # observer timeout may leave the one bounded import warming;
                     # late quote stdout still always retires the process below.

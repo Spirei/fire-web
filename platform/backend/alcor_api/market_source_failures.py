@@ -48,7 +48,7 @@ async def recent_failed_sources_by_pair(conn, owner, revisions, pairs, instrumen
     # recovery once per stream rather than once per failed historical job.
     # Small batches can use individual stream indexes. For large batches,
     # join jobs to recent failures first, avoiding scans of old jobs per stream.
-    jobs_materialization = "MATERIALIZED" if len(requested) >= 50 else "NOT MATERIALIZED"
+    jobs_materialization = "MATERIALIZED" if len(requested) >= 12 else "NOT MATERIALIZED"
     rows = await (await conn.execute(f"""WITH recent_tasks AS MATERIALIZED (
         SELECT id,owner_id,error_code,finished_at FROM tasks
         WHERE owner_id=%s AND kind='market.latest' AND status='failed'

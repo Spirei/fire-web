@@ -15,6 +15,8 @@ GET 的成功信封为 `{"code":0,"message":"ok","data":{"canProbe":true,"result
 
 `POST /api/v2/quotes` 支持 `preferFastSources: true`。`data.quotes[证券ID].source` 标明该条报价的实际来源。长桥直连由 App 处理。
 
+**网页登录实时逐笔**：登录并具备富途美股行情许可后，可打开 `GET /api/quotes?market=US&code=NVDA&live=1`。只接受本次读取开始后收到的富途 `REALTIME` 成交，返回成交时间、`delivery` 和字符串 `sequence`。连接未就绪或等待窗口内无新成交时，`state=unavailable` 且 `quote=null`。
+
 **网页登录报价**：登录 Alcor 网页后，浏览器可直接打开 `GET /api/quotes?market=US&code=NVDA`。响应 `data` 包含 `market`、`code`、`currency`、`state` 和 `quote`。报价保留实际 `source`、`time`、`session`、`priceExact` 和 `displayStale`。缺失报价时 `quote` 为 null，过期报价标为 `stale`。读取使用当前登录用户获准的行情来源，服务端读取最新已观测事实，响应不缓存。App 使用原有 Bearer Token 和报价接口。
 
 ## App 资产快照与证券资料声明

@@ -150,6 +150,65 @@ async def test_logged_in_browser_can_open_one_quote_as_json(quoted):
     assert await hashes(app) == before and transport.calls == 1
 
 
+async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick(quoted, monkeypatch):
+    from alcor_api.market_transport import Transport
+
+    client, app, authority, existing, revision, app_headers, _source = quoted
+    path = "/api/quotes?market=US&code=AAPL&live=1"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as anonymous:
+        assert (await anonymous.get(path)).status_code == 401
+    assert (await client.get(path, headers=app_headers)).status_code == 403
+    await old_login(client)
+    assert (await client.get(path)).status_code == 403
+    assert (await client.get(path + "&live=1")).status_code == 400
+    assert (await client.get(path.replace("market=US", "market=HK"))).status_code == 400
+
+    original_config = authority.config
+    stored_policy = authority.policies[0]
+    policy = replace(stored_policy, source="futu", source_version="futu-sdk-records-v1", fixture=False)
+    revoked, mode = False, "REALTIME"
+
+    async def current_config(conn, owner, selected):
+        from fastapi import HTTPException
+        assert selected == revision
+        row, _ = await original_config(conn, owner, selected)
+        if revoked:
+            raise HTTPException(409, "来源已撤销")
+        return row, policy
+
+    async def current_sources(conn, owner):
+        await current_config(conn, owner, revision)
+        return [(revision, policy)]
+
+    async def live_trade(self, approved, query):
+        nonlocal revoked
+        assert approved == policy and query.code == "AAPL"
+        if mode == "revoked":
+            revoked = True
+        at = AT if mode == "old" else datetime.now(UTC)
+        return {"delivery": mode if mode not in {"old", "revoked"} else "REALTIME",
+                "sourceTime": at.isoformat(), "sequence": 123456789012345678, "priceExact": "120.0100"}
+
+    monkeypatch.setattr(authority, "config", current_config)
+    monkeypatch.setattr(authority, "approved_sources", current_sources)
+    monkeypatch.setattr(Transport, "web_live_trade", live_trade)
+    before = await hashes(app)
+    response = await client.get(path)
+    assert response.status_code == 200, response.text
+    assert "no-store" in response.headers["cache-control"]
+    data = response.json()["data"]
+    assert data["state"] == "observed"
+    assert data["quote"]["priceExact"] == "120.0100" and data["quote"]["source"] == "futu"
+    assert data["quote"]["sequence"] == "123456789012345678" and data["quote"]["cached"] is False
+    for delivery in ("old", "CACHE", "unavailable"):
+        mode = delivery
+        data = (await client.get(path)).json()["data"]
+        assert data["state"] == "unavailable" and data["quote"] is None
+    mode = "revoked"
+    assert (await client.get(path)).status_code == 409
+    assert await hashes(app) == before and existing.calls == 1
+
+
 async def test_stale_and_future_source_times_are_not_replaced_by_request_time(quoted):
     client,app,authority,transport,_revision,headers,_source=quoted
     authority.clock=lambda:AT+timedelta(seconds=120)
@@ -737,7 +796,7 @@ async def test_recovery_only_counts_the_last_published_page(quoted):
         async def is_cooling(expected):
             single = await recent_failed_sources(conn, owner, [revision], 'US', 'AAPL', 'equity')
             assert single == ({revision} if expected else set())
-            for count in (1, 50):
+            for count in (1, 11, 12, 50):
                 pairs = [('US', 'AAPL')] + [('US', f'SYN{i}') for i in range(count - 1)]
                 result = await recent_failed_sources_by_pair(conn, owner, [revision], pairs, lambda _: 'equity')
                 assert result == ({('US', 'AAPL', revision)} if expected else set())

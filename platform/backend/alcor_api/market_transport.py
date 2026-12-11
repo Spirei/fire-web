@@ -49,6 +49,48 @@ class Transport:
         await self.latest_session.retire_idle()
         await self.history_session.retire_idle()
 
+    def source_target(self, policy):
+        targets = {target.id: target for target in self.target_provider()} if self.target_provider else self.targets
+        target = targets.get(policy.target_id)
+        if target is None or target.fingerprint != policy.target_fingerprint:
+            raise ValueError("source_target_unavailable")
+        target.validate(self.db.settings.environment)
+        return target
+
+    async def prepare_web_live_trade(self):
+        targets = self.target_provider() if self.target_provider else self.targets.values()
+        if any(target.source == "futu" and not target.fixture for target in targets):
+            await self.latest_session.prepare()
+
+    async def web_live_trade(self, policy, query):
+        if (
+            policy.fixture or policy.source != "futu" or policy.source_version != "futu-sdk-records-v1"
+            or query.market != "US" or not installed_latest_semantics(query)
+            or query.market not in policy.markets or "latest" not in policy.purposes
+        ):
+            raise ValueError("live_ticker_not_licensed")
+        target = self.source_target(policy)
+        if target.source != "futu" or target.fixture:
+            raise ValueError("source_target_unavailable")
+        symbol = security("futu", query.market, query.code)
+        host = await self.futu_address(target, symbol)
+        raw = await self.latest_session.read({
+            "action": "futu.live_trade", "host": host, "port": target.port, "symbol": symbol,
+        })
+        result = json.loads(raw)
+        if result.get("symbol") != symbol:
+            raise ValueError("live_ticker_symbol_mismatch")
+        if self.source_target(policy) != target:
+            raise ValueError("source_target_changed")
+        return result
+
+    @staticmethod
+    async def futu_address(target, symbol):
+        approval = target.approval(symbol)
+        url = f"{target.scheme}://{target.host}:{target.port}{target.path(symbol)}"
+        approved_target(url, approval, approval["addresses"])
+        return approved_target(url, approval, await resolve(target.host, target.port))[0]
+
     async def read(self, policy, query, cursor):
         if policy.fixture:
             if self.db.settings.environment != "test" or policy.id not in self.controlled_http:
@@ -63,13 +105,7 @@ class Transport:
                 raise ValueError("fixture_network_not_loopback")
             async with self.http_limit:
                 return await fetch_page(url, approval), "http_response_body"
-        targets = (
-            {target.id: target for target in self.target_provider()} if self.target_provider else self.targets
-        )
-        target = targets.get(policy.target_id)
-        if target is None or target.fingerprint != policy.target_fingerprint:
-            raise ValueError("source_target_unavailable")
-        target.validate(self.db.settings.environment)
+        target = self.source_target(policy)
         if policy.source == 'eastmoney':
             from . import market_eastmoney_minute as minutes
             if policy.source_version == minutes.VERSION:
@@ -123,19 +159,16 @@ class Transport:
         ):
             raise ValueError("source_protocol_not_installed")
         symbol = security("futu", query.market, query.code)
-        approval = target.approval(symbol)
-        url = f"{target.scheme}://{target.host}:{target.port}{target.path(symbol)}"
-        approved_target(url, approval, approval["addresses"])
-        pins = approved_target(url, approval, await resolve(target.host, target.port))
+        host = await self.futu_address(target, symbol)
         if latest and self.reuse_latest:
             raw = await self.latest_batch.read((policy.owner_id, policy.id, policy.license_revision, target.fingerprint), {
-                'action':'latest', 'host':pins[0], 'port':target.port,
+                'action':'latest', 'host':host, 'port':target.port,
                 'symbols':[symbol], 'query':asdict(query), 'cursor':cursor,
             })
             return raw, 'sdk_json_representation_not_wire_bytes'
         if history and query.kind == 'bars' and self.reuse_history:
             raw = await self.history_session.read({
-                'action':'history', 'host':pins[0], 'port':target.port,
+                'action':'history', 'host':host, 'port':target.port,
                 'symbols':[symbol], 'query':asdict(query), 'cursor':cursor,
             }, startup_wait=True)
             return raw, 'sdk_json_representation_not_wire_bytes'
@@ -156,7 +189,7 @@ class Transport:
             async with asyncio.timeout(12):
                 payload = {
                     "action": "latest" if latest else "price_series" if query.kind == "price_series" else "history",
-                    "host": pins[0],
+                    "host": host,
                     "port": target.port,
                     "symbols": [symbol],
                     "query": asdict(query),

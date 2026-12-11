@@ -184,9 +184,65 @@ def trade_tails(context, ret_ok, symbols, subtype, session_enum, session):
             context.unsubscribe(symbols, [ticker])
 
 
+def live_trade(factory, ret_ok, payload, enums):
+    """Return one fresh trade from this connection; never use the initial snapshot."""
+    import re
+    from datetime import UTC, datetime
+    from queue import Empty, Full, Queue
+    from alcor_api.market_contract import ZONES, number, source_time
+    from futu import TickerHandlerBase
+
+    symbol = payload.get("symbol")
+    if not isinstance(symbol, str) or not re.fullmatch(r"US\.[A-Z0-9._-]{1,40}", symbol):
+        raise ValueError("sdk_live_symbol_invalid")
+    trades = Queue(maxsize=64)
+
+    class FreshTradeHandler(TickerHandlerBase):
+        def on_recv_rsp(self, response):
+            status, frame = super().on_recv_rsp(response)
+            if status == ret_ok:
+                for row in records(frame):
+                    if row.get("code") == symbol and row.get("push_data_type") == "REALTIME":
+                        with contextlib.suppress(Full):
+                            trades.put_nowait(row)
+            return status, frame
+
+    context = factory(host=payload["host"], port=payload["port"])
+    subtype = enums["SubType"].TICKER
+    try:
+        context.set_handler(FreshTradeHandler())
+        status, _ = context.subscribe([symbol], [subtype], subscribe_push=True, is_first_push=False,
+                                      session=enums["Session"].ALL)
+        if status != ret_ok:
+            raise ValueError("sdk_live_subscription_rejected")
+        acknowledged = datetime.now(UTC)
+        deadline = time.monotonic() + .55
+        while time.monotonic() < deadline:
+            try:
+                row = trades.get(timeout=max(0, deadline - time.monotonic()))
+            except Empty:
+                break
+            if row.get("type") not in {"AUTO_MATCH", "ODD_LOT"} or type(row.get("sequence")) is not int:
+                continue
+            try:
+                at = source_time(row.get("time"), ZONES["US"])
+                price = number(row.get("price"), positive=True)
+            except (TypeError, ValueError):
+                continue
+            if acknowledged <= at <= datetime.now(UTC):
+                return {"symbol": symbol, "priceExact": str(price), "sourceTime": at.isoformat(),
+                        "sequence": row["sequence"], "delivery": "REALTIME"}
+        return {"symbol": symbol, "delivery": "unavailable"}
+    finally:
+        # OpenD releases this connection's subscriptions after the minimum hold time.
+        context.close()
+
+
 def collect(factory, ret_ok, payload, enums, *, close_context=True):
     """One bounded quote read; only explicit price_series may subscribe its own symbol."""
     action = payload.get("action")
+    if action == "futu.live_trade":
+        return live_trade(factory, ret_ok, payload, enums)
     if action in {"futu.test", "futu.quota"}:
         return diagnostic_collect(factory, ret_ok, payload)
     if action == "dividends.announcement":
@@ -366,7 +422,7 @@ def main():
                         raise ValueError('sdk_request_too_large_or_incomplete')
                     try:
                         request = json.loads(line)
-                        allowed = {'history'} if history_stream else {'latest','futu.test','futu.quota'}
+                        allowed = {'history'} if history_stream else {'latest','futu.test','futu.quota','futu.live_trade'}
                         if not isinstance(request,dict) or request.get('action') not in allowed:
                             raise ValueError('sdk_stream_action_invalid')
                         request_started = time.perf_counter()

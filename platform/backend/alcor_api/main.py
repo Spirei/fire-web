@@ -192,6 +192,10 @@ def create_app(settings: Settings | None = None):
             observer = asyncio.create_task(observations.loop())
             activity_writer = asyncio.create_task(request_activity.loop())
             if runtime.environment != "test":
+                try:
+                    await _market_transport.prepare_web_live_trade()
+                except (OSError, ValueError):
+                    log.warning("live_quote_sdk_start_unavailable")
                 from .deployment_panel_observer import DeploymentPanelObserver
                 app.state.deployment_observer = DeploymentPanelObserver(app)
                 preview_warmup = asyncio.create_task(app.state.asset_catalog_management.warm_default_previews())
@@ -232,6 +236,7 @@ def create_app(settings: Settings | None = None):
                     await activity_writer
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(request_activity.flush(), 3)
+            await _market_transport.close()
             await cache.aclose()
             await db.close()
 
@@ -563,7 +568,7 @@ def create_app(settings: Settings | None = None):
     })
     mount_public_reference(app, db, public_references)
     from .legacy_quote_api import mount_legacy_quote_reads
-    mount_legacy_quote_reads(app, settings, app.state.market_authority)
+    mount_legacy_quote_reads(app, settings, app.state.market_authority, _market_transport)
     from .portfolio_overview_api import mount_portfolio_overview
     mount_portfolio_overview(app, db, app.state.market_authority)
     from .portfolio_series_api import mount_portfolio_series
