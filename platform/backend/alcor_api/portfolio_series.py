@@ -93,6 +93,33 @@ def period_analysis(orders,closes,coverage,start,through):
             'reasons':['missing_verified_period_opening_nav','historical_cash_fx_observation_coverage_unknown']}})
 
 
+async def observed_close_pages(conn, owner, entries, end, cursor, limit):
+    if not entries:
+        return {}
+    ids, revisions, fingerprints, zones = zip(*entries)
+    rows = await (await conn.execute("""
+        SELECT wanted.record_id,head.sequence_head,head.fact_count,p.id,p.page_id,p.source_time,p.contents
+        FROM unnest(%s::text[],%s::uuid[],%s::text[],%s::text[]) wanted(record_id,revision,series,zone)
+        CROSS JOIN LATERAL (
+            SELECT max(sequence) AS sequence_head,count(*) AS fact_count
+            FROM market_facts WHERE owner_id=%s AND source_revision=wanted.revision
+              AND series_fingerprint=wanted.series
+        ) head
+        LEFT JOIN LATERAL (
+            SELECT DISTINCT ON (source_time) id,page_id,source_time,contents
+            FROM market_facts WHERE owner_id=%s AND source_revision=wanted.revision
+              AND series_fingerprint=wanted.series
+              AND source_time < (LEAST(%s::date + 1,%s::date)::timestamp AT TIME ZONE wanted.zone)
+            ORDER BY source_time DESC,sequence DESC LIMIT %s
+        ) p ON true
+        ORDER BY wanted.record_id,p.source_time DESC
+    """, (list(ids), list(revisions), list(fingerprints), list(zones), owner, owner, end, cursor, limit))).fetchall()
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[row['record_id']].append(row)
+    return grouped
+
+
 class PortfolioSeries:
     def __init__(self,db,authority,*,automatic=False):
         self.db,self.authority=db,authority
@@ -142,13 +169,41 @@ class PortfolioSeries:
             fees={row['trade_id']:row['new_fees'] for row in corrections}
             orders,missing,closes,heads=[],[],{},[]
             public_records=[]
+            eligible = [row for row in records if row['market'] in ZONES and row['deleted_at'] is None
+                        and (grouped.get(row['id']) or (row['qty'] is not None and row['qty'] > 0))]
+            symbols = sorted({(row['market'], row['code']) for row in eligible})
             preloaded = None
-            if revision is None and 1 < len(records) and len(records) * days <= 24000:
-                symbols = sorted({(row["market"], row["code"]) for row in records
-                                  if row["market"] in ZONES and row["deleted_at"] is None
-                                  and (grouped.get(row["id"]) or (row["qty"] is not None and row["qty"] > 0))})
-                if len(symbols) > 1:
-                    preloaded = await self.history.daily_equity_streams(conn, who.id, symbols, adjust)
+            if revision is None and 1 < len(symbols):
+                preloaded = await self.history.daily_equity_streams(conn, who.id, symbols, adjust)
+
+            chosen = {}
+
+            async def daily_choice(market, code):
+                key = market, code
+                if key not in chosen:
+                    chosen[key] = await self.history.choices(
+                        conn, who.id, market, code, frame='day', adjust=adjust, instrument='equity',
+                        session='REGULAR', kind='bars', revision=revision,
+                        preloaded_streams=None if preloaded is None else preloaded.get(key, []),
+                    )
+                return chosen[key]
+
+            pages = None
+            if 1 < len(eligible) and len(eligible) * days <= 24000:
+                entries = []
+                for row in eligible:
+                    choices, _ = await daily_choice(row['market'], row['code'])
+                    if len(choices) == 1:
+                        source, series = next(iter(choices))
+                        entries.append((row['id'], source, series, ZONES[row['market']]))
+                # Bound each statement separately so a cold NAS read does not
+                # combine all historical pages into one large scan and sort.
+                pages = {}
+                page_batch = max(1, 3000 // days)
+                for offset in range(0, len(entries), page_batch):
+                    pages.update(await observed_close_pages(
+                        conn, who.id, entries[offset:offset + page_batch], end, cursor, days,
+                    ))
             for record in records:
                 rid=record['id'];history=grouped[rid]
                 actual_fees={row['id']:fees[row['id']] for row in history if row['id'] in fees and not row['actual_fee_pending']}
@@ -182,26 +237,16 @@ class PortfolioSeries:
                     missing.append({'recordId':rid,'domain':'closes','state':'response_point_budget'});continue
                 if record['market'] not in ZONES:
                     missing.append({'recordId':rid,'domain':'closes','state':'unsupported_market'});continue
-                choices,retained=await self.history.choices(conn,who.id,record['market'],record['code'],frame='day',adjust=adjust,instrument='equity',session='REGULAR',kind='bars',revision=revision,
-                    preloaded_streams=None if preloaded is None else preloaded.get((record['market'],record['code']), []))
+                choices, retained = await daily_choice(record['market'], record['code'])
                 if len(choices)!=1:
                     missing.append({'recordId':rid,'domain':'closes','state':'ambiguous_source_or_adjustment' if choices else 'retained_unavailable' if retained else 'missing_observations'});continue
                 (source,series),(policy,query)=next(iter(choices.items()))
                 point_limit=min(days,24000-sum(len(value) for value in closes.values()))
-                rows = await (await conn.execute("""
-                    SELECT head.sequence_head,head.fact_count,p.id,p.page_id,p.source_time,p.contents
-                    FROM (
-                        SELECT max(sequence) AS sequence_head,count(*) AS fact_count
-                        FROM market_facts WHERE owner_id=%s AND source_revision=%s AND series_fingerprint=%s
-                    ) head
-                    LEFT JOIN (
-                        SELECT DISTINCT ON (source_time) id,page_id,source_time,contents
-                        FROM market_facts WHERE owner_id=%s AND source_revision=%s AND series_fingerprint=%s
-                          AND source_time < (LEAST(%s::date + 1,%s::date)::timestamp AT TIME ZONE %s)
-                        ORDER BY source_time DESC,sequence DESC LIMIT %s
-                    ) p ON true
-                    ORDER BY p.source_time DESC
-                """, (who.id,source,series,who.id,source,series,end,cursor,ZONES[record['market']],point_limit))).fetchall()
+                if pages is None:
+                    entry = (rid, source, series, ZONES[record['market']])
+                    rows = (await observed_close_pages(conn, who.id, [entry], end, cursor, point_limit))[rid]
+                else:
+                    rows = pages[rid]
                 # The aggregate contributes one row even when the page is empty.
                 head = rows[0]
                 heads.append((rid,str(source),series,policy.fingerprint,head['sequence_head'],head['fact_count']))

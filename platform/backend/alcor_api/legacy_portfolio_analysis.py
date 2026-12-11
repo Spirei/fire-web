@@ -16,6 +16,7 @@ from .legacy_trading_snapshot import snapshot_in_transaction
 from .market_worker import Bound
 from .portfolio_overview import PortfolioOverview
 from .portfolio_series import PortfolioSeries
+from .request_timing import measure
 
 
 def numeric(value):
@@ -89,8 +90,10 @@ def mount_legacy_portfolio_analysis(app,db,authority):
                 await conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
                 bound=Bound(conn,db.settings)
                 # Both material views use one snapshot; neither registers collection.
-                result=await PortfolioSeries(bound,authority,automatic=True).read(who,days=days,order_limit=5000,_snapshot_started=True,include_unassigned_material=True)
-                _,snapshot=await snapshot_in_transaction(conn,who,strict=False)
+                with measure('portfolio_history_material'):
+                    result=await PortfolioSeries(bound,authority,automatic=True).read(who,days=days,order_limit=5000,_snapshot_started=True,include_unassigned_material=True)
+                with measure('portfolio_history_orders'):
+                    _,snapshot=await snapshot_in_transaction(conn,who,strict=False,orders_only=True)
                 pending=await (await conn.execute("SELECT 1 FROM tasks WHERE owner_id=%s AND kind='market.history' AND status IN ('queued','running') LIMIT 1",(who.id,))).fetchone()
             allowed={row['id'] for row in result['records']}
             closes={rid:[{'d':point['d'],'c':numeric(point['c'])} for point in points] for rid,points in result['closes'].items()}
@@ -133,7 +136,9 @@ def mount_legacy_portfolio_analysis(app,db,authority):
             records=await (await conn.execute("SELECT DISTINCT market,code FROM portfolio_records WHERE owner_id=%s AND deleted_at IS NULL AND qty>0 AND market IN ('US','HK','CN','JP','KR','SG') ORDER BY market,code LIMIT 101",(who.id,))).fetchall()
         if len(records)>100:raise HTTPException(409,'组合历史证券超过单次范围')
         if not records:return JSONResponse({'code':0,'message':'ok','data':{'requestId':str(rid),'state':'empty'}},headers={'Cache-Control':'private, no-store'})
-        result=await prepare(authority,who,rid,[dict(r) for r in records],raw['days'])
+        with measure('portfolio_history_prepare'):
+            result=await prepare(authority,who,rid,[dict(r) for r in records],raw['days'],
+                                 observation=True,opportunistic=True)
         return JSONResponse({'code':0,'message':'ok','data':result},headers={'Cache-Control':'private, no-store'})
 
     @app.get('/api/v1/portfolio-series')

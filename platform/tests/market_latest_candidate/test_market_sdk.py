@@ -87,8 +87,64 @@ def test_live_ticker_keeps_market_timezone_and_subscription_session(monkeypatch,
                      {"action": "futu.live_trade", "host": "controlled", "port": 1234, "symbol": symbol},
                      {"Session": SimpleNamespace(ALL="all", NONE="none"), "SubType": SimpleNamespace(TICKER="ticker")})
     assert result == {"symbol": symbol, "delivery": "REALTIME", "sequence": 42,
-                      "priceExact": "8.88", "sourceTime": at.isoformat()}
+                      "priceExact": "8.88", "sourceTime": at.isoformat(), "marketState": None}
     assert context.closed
+
+
+@pytest.mark.parametrize("symbol, state, kind, clock, expected", [
+    ("HK.02513", "CLOSED", "AUCTION", "2026-12-11 16:08:34.818", "2026-12-11T08:08:34.818000+00:00"),
+    ("SZ.300308", "ASHARE_AFTER_HOURS_END", "UNKNOWN", "2026-12-11 15:29:30", "2026-12-11T07:29:30+00:00"),
+])
+def test_closed_market_returns_latest_provider_trade_without_waiting(monkeypatch, symbol, state, kind, clock, expected):
+    import sys
+    from datetime import UTC, datetime
+
+    at = datetime(2026, 12, 11, 21, 0, 0, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return at.astimezone(tz)
+
+    class ClosedContext(Context):
+        def get_market_state(self, symbols):
+            assert symbols == [symbol]
+            return 0, SimpleNamespace(to_dict=lambda _: [{"code": symbol, "market_state": state}])
+
+        def subscribe(self, symbols, types, **options):
+            assert symbols == [symbol] and types == ["ticker"] and options["subscribe_push"] is False
+            return 0, None
+
+        def get_rt_ticker(self, code, num):
+            assert code == symbol and num == 64
+            row = {"code": symbol, "type": kind, "time": clock, "sequence": 42, "price": "417.4",
+                   "volume": 10, "turnover": "4174"}
+            return 0, SimpleNamespace(to_dict=lambda _: [
+                row, {**row, "sequence": 21, "price": "416.6"},
+                {**row, "sequence": 99, "time": "2027-01-01 12:00:00"}, {**row, "code": "US.OTHER"},
+            ])
+
+    monkeypatch.setitem(sys.modules, "futu", SimpleNamespace(TickerHandlerBase=object))
+    monkeypatch.setattr("datetime.datetime", Clock)
+    context = ClosedContext()
+    data = collect(lambda **_: context, 0, {"action": "futu.live_trade", "host": "controlled", "port": 1234, "symbol": symbol},
+                   {"Session": SimpleNamespace(ALL="all", NONE="none"), "SubType": SimpleNamespace(TICKER="ticker")})
+    assert data == {"symbol": symbol, "delivery": "LAST_TRADE", "marketState": state, "marketClosed": True,
+                    "priceExact": "417.4", "sourceTime": expected}
+    assert context.closed and not context.calls
+
+
+@pytest.mark.parametrize("time,market_state,wanted", [
+    ("09:29:00", None, "PRE"), ("09:30:00", None, "REGULAR"),
+    ("16:00:00", "AFTER_HOURS_BEGIN", "REGULAR"), ("16:00:00.100", None, "AFTER"),
+    ("20:00:00", None, "OVERNIGHT"), ("03:59:59", None, "OVERNIGHT"),
+    ("04:00:00", None, "PRE"), ("13:10:00", "AFTER_HOURS_BEGIN", "AFTER"),
+])
+def test_us_trade_session_market_clock_and_early_close(time, market_state, wanted):
+    from datetime import datetime
+    from alcor_api.market_sessions import us_trade_session
+
+    assert us_trade_session(datetime.fromisoformat(f"2026-12-11T{time}-05:00"), market_state)[0] == wanted
 
 
 def test_one_shared_snapshot_batch_and_close_unknown_metric_not_zero():

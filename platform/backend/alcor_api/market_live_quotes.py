@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from .db import locked_read_snapshot
 from .market_contract import CURRENCIES, Query, code, number
 from .market_quote_reads import project
+from .market_sessions import us_trade_session
 from .market_source_speed import MAX_QUOTE_AGE, PROVIDERS, read_samples, score
 from .market_worker import decode
 from .security import lock_read_identity
@@ -82,20 +83,34 @@ async def live_trade(transport, query, route):
     try:
         async with asyncio.timeout(0.78):
             tick = await transport.web_live_trade(policy, query)
-        if tick.get("delivery") != "REALTIME" or type(tick.get("sequence")) is not int:
+        delivery = tick.get("delivery")
+        if delivery not in {"REALTIME", "LAST_TRADE", "LAST_SNAPSHOT"}:
             return None
         stamp = datetime.fromisoformat(tick["sourceTime"])
         price = number(tick["priceExact"], positive=True)
-        if stamp.tzinfo is None or not started <= stamp <= datetime.now(UTC):
+        if stamp.tzinfo is None or stamp > datetime.now(UTC):
+            return None
+        realtime = delivery == "REALTIME"
+        if realtime and (stamp < started or type(tick.get("sequence")) is not int or tick["sequence"] < 0):
             return None
     except (TimeoutError, OSError, ValueError, TypeError, KeyError):
         return None
-    return revision, policy, {"state": "observed", "quote": {
+    session, authority = ("UNKNOWN", None)
+    if query.market == "US" and delivery != "LAST_SNAPSHOT":
+        session, authority = us_trade_session(stamp, tick.get("marketState") if realtime else None)
+    quote = {
         "price": float(price), "priceExact": format(price, "f"), "source": "futu",
-        "time": stamp.astimezone(UTC).isoformat(), "session": "UNKNOWN", "displayStale": False,
-        "cached": False, "sourceTimestampAuthority": "provider_clock_market_timezone",
-        "delivery": "REALTIME", "sequence": str(tick["sequence"]),
-    }}
+        "time": stamp.astimezone(UTC).isoformat(), "session": session, "displayStale": not realtime,
+        "cached": False if realtime else None, "sessionWindowAuthority": authority,
+        "sourceTimestampAuthority": "snapshot_update_time_not_individual_trade_time"
+            if delivery == "LAST_SNAPSHOT" else "provider_clock_market_timezone",
+        "delivery": "REALTIME" if realtime else "SNAPSHOT",
+    }
+    if realtime:
+        quote["sequence"] = str(tick["sequence"])
+        return revision, policy, {"state": "observed", "quote": quote}
+    reason = "market_closed" if tick.get("marketClosed") is True else "no_fresh_trade"
+    return revision, policy, {"state": "fallback", "reason": reason, "freshness": "stale", "quote": quote}
 
 
 async def direct_snapshot(transport, query, routes, *, wait_for_primary):
@@ -155,5 +170,5 @@ async def routed_live_quote(authority, settings, transport, who, market, symbol,
         if current.fingerprint != policy.fingerprint:
             raise HTTPException(403, "行情来源许可已变化")
     if observed["state"] == "fallback":
-        observed["reason"] = reason
+        observed.setdefault("reason", reason)
     return {**data, **observed}

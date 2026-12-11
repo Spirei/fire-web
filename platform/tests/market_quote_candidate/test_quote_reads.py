@@ -196,6 +196,9 @@ async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick
         assert approved == policy and (query.market, query.code) == (market_code, symbol)
         if mode == "revoked":
             revoked = True
+        if mode == "closed":
+            return {"delivery": "LAST_TRADE", "sourceTime": AT.isoformat(),
+                    "priceExact": "120.0100", "marketClosed": True}
         at = AT if mode == "old" else datetime.now(UTC)
         return {"delivery": mode if mode not in {"old", "revoked"} else "REALTIME",
                 "sourceTime": at.isoformat(), "sequence": 123456789012345678, "priceExact": "120.0100"}
@@ -224,6 +227,14 @@ async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick
         mode = delivery
         data = (await client.get(path)).json()["data"]
         assert data["state"] == "unavailable" and data["quote"] is None
+    mode = "closed"
+    closed = (await client.get(native_path, headers=app_headers)).json()["data"]
+    assert closed["state"] == "fallback" and closed["reason"] == "market_closed"
+    assert closed["quote"]["delivery"] == "SNAPSHOT" and "sequence" not in closed["quote"]
+    assert closed["quote"]["time"] == AT.isoformat() and closed["quote"]["priceExact"] == "120.0100"
+    assert closed["quote"]["displayStale"] is True
+    if market_code == "US":
+        assert closed["quote"]["session"] == "REGULAR"
     mode = "revoked"
     assert (await client.get(path)).status_code == 409
     assert await hashes(app) == before and existing.calls == 1

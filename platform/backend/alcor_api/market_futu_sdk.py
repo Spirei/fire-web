@@ -185,7 +185,7 @@ def trade_tails(context, ret_ok, symbols, subtype, session_enum, session):
 
 
 def live_trade(factory, ret_ok, payload, enums):
-    """Return one fresh trade from this connection; never use the initial snapshot."""
+    """New pushes and the provider's retained trades are distinct observations."""
     import re
     from datetime import UTC, datetime
     from queue import Empty, Full, Queue
@@ -199,6 +199,24 @@ def live_trade(factory, ret_ok, payload, enums):
     prefix = symbol.split(".", 1)[0]
     market = {"SH": "CN", "SZ": "CN", "BJ": "CN"}.get(prefix, prefix)
     trades = Queue(maxsize=64)
+    matched = {"AUTO_MATCH", "ODD_LOT", "AUCTION", "INTER_AUTO_MATCH", "NON_AUTO_MATCH", "INTER_NON_AUTO_MATCH"}
+
+    def actual_trade(row, *, retained=False):
+        if row.get("code") != symbol or type(row.get("sequence")) is not int or row["sequence"] < 0:
+            return None
+        try:
+            if row.get("type") not in matched:
+                if not (retained and market == "CN" and row.get("type") == "UNKNOWN"):
+                    return None
+                # The A-share closing-price session can carry an unclassified
+                # print. Require execution size and turnover from the source.
+                number(row.get("volume"), positive=True)
+                number(row.get("turnover"), positive=True)
+            stamp = source_time(row.get("time"), ZONES[market])
+            price = number(row.get("price"), positive=True)
+        except (TypeError, ValueError):
+            return None
+        return stamp, row["sequence"], price
 
     class FreshTradeHandler(TickerHandlerBase):
         def on_recv_rsp(self, response):
@@ -212,34 +230,60 @@ def live_trade(factory, ret_ok, payload, enums):
 
     context = factory(host=payload["host"], port=payload["port"])
     subtype = enums["SubType"].TICKER
+    market_state = None
     try:
-        context.set_handler(FreshTradeHandler())
+        with contextlib.suppress(AttributeError, OSError, ValueError, TypeError):
+            status, frame = context.get_market_state([symbol])
+            rows = records(frame, limit=1) if status == ret_ok else []
+            if len(rows) == 1 and rows[0].get("code") == symbol:
+                market_state = rows[0].get("market_state")
+        closed = market_state in {"CLOSED", "WAITING_OPEN", "REST", "AFTER_HOURS_END", "NIGHT_END",
+                                  "ASHARE_AFTER_HOURS_END", "STIB_AFTER_HOURS_END"}
+        if not closed:
+            context.set_handler(FreshTradeHandler())
         session = enums["Session"].ALL if market == "US" else enums["Session"].NONE
-        status, _ = context.subscribe(
-            [symbol], [subtype], subscribe_push=True, is_first_push=False, session=session,
-        )
-        if status != ret_ok:
-            raise ValueError("sdk_live_subscription_rejected")
-        acknowledged = datetime.now(UTC)
-        deadline = time.monotonic() + .55
-        while time.monotonic() < deadline:
-            try:
-                row = trades.get(timeout=max(0, deadline - time.monotonic()))
-            except Empty:
-                break
-            if row.get("type") not in {"AUTO_MATCH", "ODD_LOT"} or type(row.get("sequence")) is not int:
-                continue
-            try:
-                at = source_time(row.get("time"), ZONES[market])
-                price = number(row.get("price"), positive=True)
-            except (TypeError, ValueError):
-                continue
-            if acknowledged <= at <= datetime.now(UTC):
-                return {"symbol": symbol, "priceExact": str(price), "sourceTime": at.isoformat(),
-                        "sequence": row["sequence"], "delivery": "REALTIME"}
+        status, _ = context.subscribe([symbol], [subtype], subscribe_push=not closed, is_first_push=False, session=session)
+        subscribed = status == ret_ok
+        if subscribed and not closed:
+            acknowledged = datetime.now(UTC)
+            deadline = time.monotonic() + .49
+            while time.monotonic() < deadline:
+                try:
+                    row = trades.get(timeout=max(0, deadline - time.monotonic()))
+                except Empty:
+                    break
+                observed = actual_trade(row)
+                if observed and acknowledged <= observed[0] <= datetime.now(UTC):
+                    at, sequence, price = observed
+                    return {"symbol": symbol, "priceExact": str(price), "sourceTime": at.isoformat(),
+                            "sequence": sequence, "delivery": "REALTIME", "marketState": market_state}
+
+        if subscribed:
+            with contextlib.suppress(AttributeError, OSError, ValueError, TypeError):
+                status, frame = context.get_rt_ticker(symbol, num=64)
+                rows = records(frame, limit=64) if status == ret_ok else []
+                now = datetime.now(UTC)
+                candidates = [trade for row in rows if (trade := actual_trade(row, retained=True)) and trade[0] <= now]
+                if candidates:
+                    last = max(trade[:2] for trade in candidates)
+                    prices = {trade[2] for trade in candidates if trade[:2] == last}
+                    if len(prices) == 1:
+                        return {"symbol": symbol, "priceExact": str(prices.pop()), "sourceTime": last[0].isoformat(),
+                                "delivery": "LAST_TRADE", "marketState": market_state, "marketClosed": closed}
+
+        # Some entitlements provide snapshots without ticker access. Preserve
+        # the provider's time and do not attach an invented trade sequence.
+        with contextlib.suppress(AttributeError, OSError, ValueError, TypeError):
+            status, frame = context.get_market_snapshot([symbol])
+            rows = records(frame, limit=1) if status == ret_ok else []
+            if len(rows) == 1 and rows[0].get("code") == symbol:
+                stamp = source_time(rows[0].get("update_time"), ZONES[market])
+                price = number(rows[0].get("last_price"), positive=True)
+                if stamp <= datetime.now(UTC):
+                    return {"symbol": symbol, "priceExact": str(price), "sourceTime": stamp.isoformat(),
+                            "delivery": "LAST_SNAPSHOT", "marketState": market_state, "marketClosed": closed}
         return {"symbol": symbol, "delivery": "unavailable"}
     finally:
-        # OpenD releases this connection's subscriptions after the minimum hold time.
         context.close()
 
 

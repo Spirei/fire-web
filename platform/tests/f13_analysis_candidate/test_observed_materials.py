@@ -9,6 +9,7 @@ from test_trading import setup
 async def test_actual_retained_closes_gaps_and_revoked_license(market):  # noqa: F811
     client, app, authority, revision, transport, headers = await seeded(market)
     _, record = await setup(client, qty='2', cost='5')
+    _, benchmark = await setup(client, name='Second account', code='SPY', qty='3', cost='5')
     async def counts():
         async with app.state.db.connection() as conn:
             return {table: (await (await conn.execute('SELECT count(*) n FROM '+table)).fetchone())['n']
@@ -18,6 +19,7 @@ async def test_actual_retained_closes_gaps_and_revoked_license(market):  # noqa:
     assert response.status_code == 200, response.text
     value = response.json()
     assert value['closes'][record['id']] == [{'d':'2026-10-20','c':10}, {'d':'2026-10-21','c':11}]
+    assert value['closes'][benchmark['id']] == value['closes'][record['id']]
     assert value['orders'] == []
     assert value['migration']['coverage']['historyCoverageKnown'] is False
     assert value['migration']['periodAnalysis']['completePeriodReturn']['value'] is None

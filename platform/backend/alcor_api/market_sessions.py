@@ -2,6 +2,8 @@
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
+from .market_contract import futu_extended_clock
+
 
 def requested_session(now=None):
     local = (now or datetime.now(UTC)).astimezone(ZoneInfo('America/New_York'))
@@ -16,3 +18,21 @@ def requested_session(now=None):
     if minute < 960:return 'REGULAR'
     if minute < 1200:return 'AFTER'
     return 'OVERNIGHT'
+
+
+def us_trade_session(stamp, market_state=None):
+    """The current provider state only applies to a newly observed print."""
+    local = stamp.astimezone(ZoneInfo("America/New_York"))
+    close = local.replace(hour=16, minute=0, second=0, microsecond=0)
+    if local == close:
+        return "REGULAR", "source_trade_clock_window"
+    reported = {
+        "PRE_MARKET_BEGIN": "PRE", "MORNING": "REGULAR", "AFTERNOON": "REGULAR",
+        "AFTER_HOURS_BEGIN": "AFTER", "OVERNIGHT": "OVERNIGHT", "NIGHT_OPEN": "OVERNIGHT",
+    }.get(market_state)
+    if reported is not None:
+        return reported, "provider_market_state"
+    for session in ("PRE", "AFTER", "OVERNIGHT"):
+        if futu_extended_clock(stamp, session):
+            return session, "source_trade_clock_window"
+    return "REGULAR", "source_trade_clock_window"
