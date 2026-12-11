@@ -16,6 +16,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 
+from .db import locked_read_snapshot
 from .fx_provider_parser import unique
 from .internal_orders import InternalOrders
 from .legacy_identity import assert_native_origin, native_identity, web_identity
@@ -501,9 +502,13 @@ def mount_legacy_flat_orders(app):
 
                 managed = version == 1 and request.query_params.get("includeReviewedHistory") == "1"
                 downloading = managed and request.query_params.get("download") == "json"
-                async with db.connection() as conn, conn.transaction():
+                from .security import lock_read_identity
+                async with db.connection() as conn, locked_read_snapshot(conn):
+                    await lock_read_identity(conn, who, require_admin=False)
                     include_history = request.query_params.get("includeOrderHistory") == "1"
-                    orders = await snapshot(conn, who, exact=downloading, include_order_history=include_history)
+                    _, orders = await snapshot_in_transaction(
+                        conn, who, strict=False, exact=downloading, include_order_history=include_history,
+                    )
                     mirrored = []
                     if request.query_params.get("includeAppOrders") == "1":
                         mirrored = await fetch_orders(conn, who.id, limit=None if managed else 5000,

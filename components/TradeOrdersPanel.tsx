@@ -1,4 +1,6 @@
 "use client";
+
+import Pagination from "@/components/Pagination";
 import AppModal from "@/components/AppModal";
 import { IconButton, Capsule } from "@/components/Capsule";
 
@@ -245,7 +247,7 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 const ORDER_COLUMNS: OrderColumnDef[] = [
-  { key: "actions", label: "操作", align: "center", defaultVisible: true, sortable: false, minWidth: 168 },
+  { key: "actions", label: "操作", align: "left", defaultVisible: true, sortable: false, minWidth: 168 },
   { key: "status", label: "订单状态", align: "left", defaultVisible: true, sortable: true, minWidth: 90 },
   { key: "market", label: "市场", align: "left", defaultVisible: true, sortable: true, minWidth: 80 },
   { key: "code", label: "股票代码", align: "left", defaultVisible: true, sortable: true, minWidth: 156 },
@@ -610,7 +612,6 @@ export default function TradeOrdersPanel({
   // ---- 分页 ----
   const totalPages = Math.max(1, Math.ceil(searchedOrders.length / pageSize));
   const safePage = Math.min(pageIndex, totalPages - 1);
-  const nearbyStart = Math.max(0, Math.min(safePage - 1, totalPages - 3));
   function changePage(nextPage: number) {
     if (nextPage < 0 || nextPage >= totalPages || nextPage === safePage) return;
     setPageIndex(nextPage);
@@ -1042,9 +1043,8 @@ export default function TradeOrdersPanel({
       case "rejectReason": return <span className="text-faint">—</span>;
       case "actions":
         return (
-          <div className="grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center">
-            <span />
-            <span className="inline-flex items-center gap-1">
+          <div className="flex w-full items-center gap-1">
+            <span className="inline-flex shrink-0 items-center gap-1">
               {!readOnly && order.status === "pending" && !order.apiManaged && (
                 <IconButton size="sm" framed
                   type="button"
@@ -1546,8 +1546,13 @@ export default function TradeOrdersPanel({
             </tbody>
           </table>
         </div>
-        {totalPages > 1 && (
-          <nav aria-label="订单分页" className={`flex flex-wrap items-center justify-between gap-2 border-t border-edge px-5 py-2.5 ${readOnly ? styles.orderPagination : ""}`}>
+        {totalPages > 1 && (readOnly ? (
+          <div className="border-t border-edge px-3 pb-2">
+            <p aria-live="polite" className="pt-2 text-center text-xs text-muted">共 {searchedOrders.length} 笔</p>
+            <Pagination label="订单分页" page={safePage + 1} total={totalPages} onChange={target => changePage(target - 1)} />
+          </div>
+        ) : (
+          <nav aria-label="订单分页" className="flex flex-wrap items-center justify-between gap-2 border-t border-edge px-5 py-2.5">
             <span aria-live="polite" className="text-[11px] text-faint">
               第 {safePage + 1} / {totalPages} 页 · 共 {searchedOrders.length} 笔
             </span>
@@ -1574,8 +1579,7 @@ export default function TradeOrdersPanel({
                     onClick={() => changePage(pageNo)}
                     aria-label={`第 ${pageNo + 1} 页`}
                     aria-current={pageNo === safePage ? "page" : undefined}
-                    data-nearby={readOnly ? pageNo >= nearbyStart && pageNo < nearbyStart + 3 : undefined}
-                    className={`${readOnly ? styles.orderPageNumber : ""} inline-flex h-7 min-w-7 items-center justify-center rounded-[8px] px-1.5 text-xs transition-colors ${
+                    className={`inline-flex h-7 min-w-7 items-center justify-center rounded-[8px] px-1.5 text-xs transition-colors ${
                       pageNo === safePage
                         ? "bg-ink font-semibold text-white dark:bg-white dark:text-black"
                         : "border border-edge text-muted hover:bg-bg-gray hover:text-ink dark:border-white/10 dark:hover:bg-white/10"
@@ -1597,7 +1601,7 @@ export default function TradeOrdersPanel({
               </IconButton>
             </div>
           </nav>
-        )}
+        ))}
         </>
       )}
 

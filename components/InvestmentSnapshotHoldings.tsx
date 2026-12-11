@@ -6,6 +6,7 @@ import EtfDoubleBadge from "@/components/EtfDoubleBadge";
 import MarketIcon from "@/components/MarketIcon";
 import SafeAssetImage from "@/components/SafeAssetImage";
 import { MARKET_CURRENCY } from "@/lib/currency";
+import { fmtLedgerUnitPrice } from "@/lib/format";
 import { marketMeta } from "@/lib/types";
 import { ensureStockIcons, useAssetIcons } from "@/lib/useAssetIcons";
 import styles from "./InvestmentDataManager.module.css";
@@ -31,8 +32,12 @@ function amount(value: number | null, digits = 0) {
   return value === null ? "—" : value.toLocaleString("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, 8) });
 }
 
-function signed(value: number | null, digits: number, unit = "") {
-  return value === null ? "—" : `${value > 0 ? "+" : ""}${amount(value, digits)}${unit}`;
+const money = (value: number | null) => value === null ? "—" : value.toLocaleString("zh-CN", {
+  minimumFractionDigits: 2, maximumFractionDigits: 2,
+});
+
+function signed(value: number | null, unit = "") {
+  return value === null ? "—" : `${value >= 0.005 ? "+" : ""}${money(Math.abs(value) < 0.005 ? 0 : value)}${unit}`;
 }
 
 const tone = (value: number | null) => value === null || value === 0 ? styles.snapshotInk : value > 0 ? styles.snapshotPositive : styles.snapshotNegative;
@@ -47,9 +52,10 @@ function holdingValue(position: Position, currency: string) {
   return value === 0 || position.close?.currency === currency ? value : null;
 }
 
-export default function InvestmentSnapshotHoldings({ positions, calendar, onOpen, onProfit }: {
+export default function InvestmentSnapshotHoldings({ positions, calendar, stockConnectRecordIds, onOpen, onProfit }: {
   positions: Position[];
   calendar?: { rows?: Data[] } | null;
+  stockConnectRecordIds?: string[];
   onOpen: (id: string, revision?: number) => void;
   onProfit: (id: string, trigger: HTMLButtonElement) => void;
 }) {
@@ -57,15 +63,18 @@ export default function InvestmentSnapshotHoldings({ positions, calendar, onOpen
   const [expanded, setExpanded] = useState<string | null>(null);
   const [sorts, setSorts] = useState<Record<string, Sort | undefined>>({});
   const markets = useMemo(() => {
-    const groups = new Map<string, Position[]>();
+    const connected = new Set(stockConnectRecordIds);
+    const groups = new Map<string, { market: string; label: string; rows: Position[] }>();
     for (const position of positions) {
       const market = String(position.market || "OTHER");
-      const rows = groups.get(market) ?? [];
-      rows.push(position);
-      groups.set(market, rows);
+      const stockConnect = market === "HK" && connected.has(position.recordId);
+      const key = stockConnect ? "stock-connect" : market;
+      const group = groups.get(key) ?? { market, label: stockConnect ? "港股通" : marketMeta(market).label, rows: [] };
+      group.rows.push(position);
+      groups.set(key, group);
     }
     return groups;
-  }, [positions]);
+  }, [positions, stockConnectRecordIds]);
   const daily = useMemo(() => new Map((calendar?.rows ?? []).map(row => [row.recordId, row])), [calendar]);
 
   useEffect(() => {
@@ -85,9 +94,9 @@ export default function InvestmentSnapshotHoldings({ positions, calendar, onOpen
   return (
     <section className={styles.snapshotHoldings} aria-label="日终持仓分布">
       <h4 className="px-3 pt-3 text-sm font-semibold sm:px-5">持仓分布</h4>
-      {[...markets].map(([market, rows]) => {
+      {[...markets].map(([group, { market, label, rows }]) => {
         const currency = MARKET_CURRENCY[market] ?? "";
-        const profitRows = (calendar?.rows ?? []).filter(row => row.market === market && row.currency === currency);
+        const profitRows = rows.map(row => daily.get(row.recordId)).filter(row => row?.currency === currency);
         const marketValue = total(rows.map(row => holdingValue(row, currency)));
         const holdingPnl = total(rows.map(position => {
           const value = holdingValue(position, currency);
@@ -95,8 +104,8 @@ export default function InvestmentSnapshotHoldings({ positions, calendar, onOpen
           if (quantity === 0 && value === 0) return 0;
           return value !== null && quantity !== null && cost !== null ? value - quantity * cost : null;
         }));
-        const dailyPnl = total(profitRows.map(row => decimal(row.profit)));
-        const sort = sorts[market];
+        const dailyPnl = total(profitRows.map(row => decimal(row?.profit)));
+        const sort = sorts[group];
         const listed = sort ? [...rows].sort((left, right) => {
           const value = (position: Position) => sort.key === "pnl" ? decimal(daily.get(position.recordId)?.profit)
             : sort.key === "close" ? decimal(position.close?.value) : holdingValue(position, currency);
@@ -104,26 +113,26 @@ export default function InvestmentSnapshotHoldings({ positions, calendar, onOpen
           if (a === null || b === null) return Number(a === null) - Number(b === null);
           return sort.ascending ? a - b : b - a;
         }) : rows;
-        return <details key={market} open className={`group ${styles.snapshotMarket}`}>
+        return <details key={group} open className={`group ${styles.snapshotMarket}`}>
           <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-2 text-sm font-semibold [&::-webkit-details-marker]:hidden">
             <MarketIcon market={market} size={23} />
-            <span>{marketMeta(market).label}</span>
-            <span className="font-medium tabular-nums">{amount(marketValue, 2)}{marketValue === null || !currency ? "" : ` ${currency}`}</span>
+            <span>{label}</span>
+            <span className="font-medium tabular-nums">{money(marketValue)}{marketValue === null || !currency ? "" : ` ${currency}`}</span>
             <IconChevronDown size={13} aria-hidden="true" className={`${styles.snapshotMuted} group-open:rotate-180`} />
           </summary>
           <dl className={styles.snapshotMarketMetrics}>
-            <div><dt>持仓市值</dt><dd>{amount(marketValue, 2)}</dd></div>
-            <div><dt>持仓盈亏</dt><dd className={tone(holdingPnl)}>{signed(holdingPnl, 2)}</dd></div>
-            <div><dt>日终盈亏</dt><dd className={tone(dailyPnl)}>{signed(dailyPnl, 2)}</dd></div>
+            <div><dt>持仓市值</dt><dd>{money(marketValue)}</dd></div>
+            <div><dt>持仓盈亏</dt><dd className={tone(holdingPnl)}>{signed(holdingPnl)}</dd></div>
+            <div><dt>日终盈亏</dt><dd className={tone(dailyPnl)}>{signed(dailyPnl)}</dd></div>
           </dl>
-          <table className="w-full table-fixed text-xs tabular-nums" aria-label={`${marketMeta(market).label}持仓`}>
+          <table className="w-full table-fixed text-xs tabular-nums" aria-label={`${label}持仓`}>
             <thead className={`text-[10px] sm:text-[11px] ${styles.snapshotMuted}`}>
               <tr>
                 <th scope="col" className="w-[32%] py-2 text-left font-medium">名称/代码</th>
                 {sortedColumns.map(({ key, label }) => <th scope="col" key={key}
                   className="py-2 pl-1 text-right font-medium"
                   aria-sort={sort?.key === key ? sort.ascending ? "ascending" : "descending" : undefined}>
-                  <button type="button" onClick={() => changeSort(market, key)} className="inline-flex items-center gap-0.5 whitespace-nowrap">
+                  <button type="button" onClick={() => changeSort(group, key)} className="inline-flex items-center gap-0.5 whitespace-nowrap">
                     {label}
                     <span className="inline-flex flex-col text-[7px] leading-[6px]" aria-hidden="true">
                       <span className={sort?.key === key && sort.ascending ? styles.snapshotInk : "opacity-50"}>▲</span>
@@ -160,13 +169,13 @@ export default function InvestmentSnapshotHoldings({ positions, calendar, onOpen
                     </button>
                   </th>
                   <td className={`break-words py-2.5 pl-1 text-right ${styles.snapshotInk}`}>
-                    {amount(decimal(position.value), 2)}<small className={`block ${styles.snapshotMuted}`}>{amount(decimal(position.quantity))}</small>
+                    {money(decimal(position.value))}<small className={`block ${styles.snapshotMuted}`}>{amount(decimal(position.quantity))}</small>
                   </td>
                   <td className={`break-words py-2.5 pl-1 text-right ${styles.snapshotInk}`}>
-                    {amount(decimal(position.close?.value), 2)}<small className={`block ${styles.snapshotMuted}`}>{amount(decimal(position.cost), 2)}</small>
+                    {fmtLedgerUnitPrice(position.close?.value, market)}<small className={`block ${styles.snapshotMuted}`}>{fmtLedgerUnitPrice(position.cost, market)}</small>
                   </td>
                   <td className={`break-words py-2.5 pl-1 text-right font-medium ${tone(profit)}`}>
-                    {signed(profit, 2)}{percent !== null && <small className="block">{signed(percent, 2, "%")}</small>}
+                    {signed(profit)}{percent !== null && <small className="block">{signed(percent, "%")}</small>}
                   </td>
                 </tr>
                 {isExpanded && <tr><td colSpan={4} className="pb-3">

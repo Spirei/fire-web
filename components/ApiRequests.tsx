@@ -85,6 +85,7 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
   keyRef.current = filterKey;
   const firstRead = initial?.key === filterKey ? initial : undefined;
   const [result, setResult] = useState<{ key: string; snapshot: RequestSnapshot } | null>(firstRead ?? null);
+  const hasSuccessfulRead = result !== null;
   const snapshot = foreground && result && sameLogPage(result.key, filterKey) ? result.snapshot : null;
   const visibleQuery = new URLSearchParams(result?.key);
   const sorting = Boolean(snapshot && (visibleQuery.get("rSort") !== requestParams.get("rSort") || visibleQuery.get("rDir") !== requestParams.get("rDir")));
@@ -179,10 +180,9 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
       setError("");
       if (confirmed.current.key !== filterKey || Date.now() - confirmed.current.at >= 30_000) scheduleRefresh(0, true);
     } else {
+      // The workspace is retained under the same session. Keep its matching
+      // result for return navigation while all hidden requests are canceled.
       setRefreshing(false);
-      setResult(null);
-      setCheckedAt(0);
-      confirmed.current = { key: "", at: 0 };
     }
     return () => {
       flight.current?.abort(); flight.current = null; changedDuringRead.current = false;
@@ -193,6 +193,7 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
 
   useEffect(() => {
     if (!foreground || !live || blocked) { setConnection("paused"); return; }
+    if (!hasSuccessfulRead) { setConnection("connecting"); return; }
     let events: EventSource | null = null;
     let stopped = false;
     const open = () => {
@@ -203,13 +204,12 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
       events.onopen = () => { if (!stopped) setConnection("live"); };
       events.addEventListener("change", () => { if (!stopped) scheduleRefresh(); });
       events.onerror = () => { if (!stopped) { setConnection("reconnecting"); scheduleRefresh(); } };
-      if (confirmed.current.key !== keyRef.current || Date.now() - confirmed.current.at >= 30_000) scheduleRefresh();
     };
     open();
     // EventSource reconnects itself. This bounded fallback also works behind buffering proxies.
     const fallback = setInterval(() => { if (!document.hidden) scheduleRefresh(); }, 30_000);
     return () => { stopped = true; events?.close(); clearInterval(fallback); };
-  }, [blocked, live, foreground, scheduleRefresh]);
+  }, [blocked, live, foreground, hasSuccessfulRead, scheduleRefresh]);
   useEffect(() => () => { flight.current?.abort(); if (timer.current) clearTimeout(timer.current); }, []);
 
   const change = (patch: Partial<RequestFilters>) => {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 const FRESH_FOR = 30_000;
 const MAX_CACHED_PAGES = 32;
+const READ_TIMEOUT_MS = 10_000;
 const UPDATE_EVENTS = ["fire:records-updated", "fire:orders-updated", "fire:funds-updated"];
 
 type Cached<Page> = { value: Page; at: number };
@@ -29,13 +30,19 @@ export function useInvestmentDirectoryPages<Page>({ path, foreground, read, rese
     const inFlight = requests.current.get(key);
     if (inFlight) return inFlight.response;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(new Error("读取超时，请重试")), 15_000);
-    const response = read(key, controller.signal).then(value => {
+    const timeout = setTimeout(() => controller.abort(new Error("读取超时，请重试")), READ_TIMEOUT_MS);
+    let cancelRead: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      cancelRead = () => reject(controller.signal.reason);
+      controller.signal.addEventListener("abort", cancelRead, { once: true });
+    });
+    const response = Promise.race([read(key, controller.signal), aborted]).then(value => {
       if (controller.signal.aborted) throw controller.signal.reason;
       const pages = cache.current;
       pages.delete(key);
       pages.set(key, { value, at: Date.now() });
       if (pages.size > MAX_CACHED_PAGES) pages.delete(pages.keys().next().value!);
+      setAccessError(undefined);
       setUpdated(version => version + 1);
     }).catch((failure: unknown) => {
       if (controller.signal.aborted) {
@@ -52,6 +59,7 @@ export function useInvestmentDirectoryPages<Page>({ path, foreground, read, rese
       throw failure;
     }).finally(() => {
       clearTimeout(timeout);
+      if (cancelRead) controller.signal.removeEventListener("abort", cancelRead);
       if (requests.current.get(key)?.controller === controller) requests.current.delete(key);
     });
     requests.current.set(key, { controller, response });
@@ -80,14 +88,20 @@ export function useInvestmentDirectoryPages<Page>({ path, foreground, read, rese
     if (!path || !foreground) return;
     let active = true;
     setError(undefined);
-    setAccessError(undefined);
     const saved = cache.current.get(path);
     if (!saved || Date.now() - saved.at >= FRESH_FOR) {
       void load(path).catch((failure: unknown) => {
         if (active) setError({ path, message: failure instanceof Error ? failure.message : "读取失败，请重试" });
       });
     }
-    return () => { active = false; };
+    return () => {
+      active = false;
+      const request = requests.current.get(path);
+      if (request) {
+        requests.current.delete(path);
+        request.controller.abort();
+      }
+    };
   }, [attempt, foreground, load, path]);
 
   const recheck = () => {

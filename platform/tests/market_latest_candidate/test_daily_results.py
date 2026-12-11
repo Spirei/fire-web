@@ -4,6 +4,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import httpx
+from psycopg.types.json import Jsonb
 
 from alcor_api.cli import create_user
 from alcor_api.fx_reference import persist as store_fx
@@ -12,7 +13,7 @@ from alcor_api.market_contract import Query, canonical
 from alcor_api.market_history_reads import LicensedHistory
 from alcor_api.market_worker import claim, execute, schedule
 from alcor_api.personal_data_transfer import digest
-from alcor_api.portfolio_daily import capture_day, capture_due
+from alcor_api.portfolio_daily import capture_day, capture_due, stock_connect_positions
 from alcor_api.portfolio_daily_history import prepare_due
 from test_cash_ledger import command, submit
 from test_legacy_trade_corrections import native_headers
@@ -220,6 +221,47 @@ async def test_same_day_fx_stays_frozen_when_cash_is_revised(market):  # noqa: F
     assert revised["revision"] == first["revision"] + 1 and revised["fx"]["HKD"] == fixing
     assert Decimal(revised["equity"]) == 114 and Decimal(revised["externalFlow"]) == 10 and Decimal(revised["pnl"]) == 4
 
-    next_id = await observe(next_day, "8.55", datetime(2026, 11, 19, 16, tzinfo=UTC))
+    from alcor_api.fx_custom import persist as store_custom_fx
+
+    next_id, provider = uuid4(), uuid4()
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute(
+            "INSERT INTO fx_provider_revisions(id,config,credential_instance) VALUES(%s,%s,%s)",
+            (provider, Jsonb({"url": "https://example.test/fx", "declared_base": "USD",
+                             "time_field": "data.time", "time_precision": "instant"}), uuid4()),
+        )
+        raw = b'{"data":{"base":"USD","rates":{"HKD":8.55,"CNY":7},"time":"2026-11-19T15:00:00Z"}}'
+        await store_custom_fx(conn, raw, datetime(2026, 11, 19, 16, tzinfo=UTC), next_id, provider)
     following = await capture_day(db, history, owner, "real", next_day, now=now)
-    assert following["fx"]["HKD"]["observationId"] == next_id and Decimal(following["pnl"]) == -14
+    assert following["fx"]["HKD"]["observationId"] == str(next_id)
+    assert following["fx"]["HKD"]["observationDay"] == str(next_day)
+    assert Decimal(following["pnl"]) == -14
+
+
+async def test_old_snapshot_uses_frozen_account_market(admin, db):
+    same_code = {"market": "HK", "code": "00700"}
+    native_positions = [
+        {**same_code, "recordId": "direct", "brokerAccountId": "direct-broker", "accountMarket": "HK"},
+        {**same_code, "recordId": "connect", "brokerAccountId": "cn-broker", "accountMarket": "CN"},
+        {**same_code, "recordId": "wrong-binding", "brokerAccountId": "other-broker", "accountMarket": "CN"},
+    ]
+    rows = [
+        {**row, "source": "native_ledger", "recordRevision": None} for row in native_positions
+    ]
+    rows[2]["brokerAccountId"] = "different-broker"
+    for row in rows:
+        row.pop("accountMarket")
+    later = [{**row, "accountMarket": "HK"} for row in native_positions]
+    async with db.connection() as conn:
+        for version, when, positions in [
+            (29, "2026-12-10T20:00:00+00:00", native_positions),
+            (30, "2026-12-11T01:00:00+00:00", later),
+        ]:
+            await conn.execute("""
+                INSERT INTO native_ledger_valuation_inputs(owner_id,revision,recorded_at,positions,owner_cash)
+                VALUES(%s,%s,%s,%s,'[]')
+            """, (admin, version, when, Jsonb(positions)))
+        original = {"nativeLedgerRevision": 29, "cutoff": "2026-12-11T00:00:00+00:00", "positions": rows}
+        assert await stock_connect_positions(conn, admin, original) == ["connect"]
+        assert await stock_connect_positions(conn, admin, {**original, "nativeLedgerRevision": 30}) == []
+        assert all("accountMarket" not in row for row in original["positions"])

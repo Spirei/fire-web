@@ -76,7 +76,16 @@ module.exports = async function workspaceBackground() {
   assert(net.requests.at(-1).signal.aborted); assert(![...clock.pending.values()].some(timer => timer.delay < 1000));
   net.requests.at(-1).resolve(payload); await settle(); assert.equal(commits.length, 2);
   apiContext.exports.scheduleRefresh(); await apiContext.exports.refresh(); assert.equal(net.requests.length, 4);
-  console.log('PASS live logs coalesce slow reads, retain one trailing update and reject hidden/old-filter results');
+  const lastVisible = commits.at(-1), lastCheck = apiContext.confirmed.current.at;
+  apiContext.foreground = false;
+  vm.runInNewContext(slice(api, '  useEffect(() => {\n    if (foreground)', '  useEffect(() => {'), apiContext);
+  assert.equal(commits.at(-1), lastVisible, 'leaving preserves the authorized result for the same filter');
+  assert.equal(apiContext.confirmed.current.at, lastCheck, 'last successful read remains available on return');
+  apiContext.foreground = true;
+  apiContext.foregroundRef.current = true;
+  vm.runInNewContext(slice(api, '  useEffect(() => {\n    if (foreground)', '  useEffect(() => {'), apiContext);
+  assert(![...clock.pending.values()].some(timer => timer.delay < 1000), 'returning to a fresh log page does not reload');
+  console.log('PASS live logs preserve their current page and cancel hidden or outdated reads');
 
   const pageContext = { exports: {}, URLSearchParams };
   vm.runInNewContext(slice(api, 'function sameLogPage', 'function Method', '\nexports.same=sameLogPage;'), pageContext);
@@ -104,8 +113,10 @@ module.exports = async function workspaceBackground() {
 
   const streams = [], intervals = new Map(), connections = [], streamCleanups = [];
   class EventSource { constructor() { this.listeners = {}; this.closed = false; streams.push(this); } addEventListener(key, fn) { this.listeners[key] = fn; } close() { this.closed = true; } }
-  Object.assign(apiContext, { foreground: true, foregroundRef: ref(true), live: true, blocked: false, EventSource, setConnection: value => connections.push(value), setInterval: fn => { intervals.set(1, fn); return 1; }, clearInterval: id => intervals.delete(id), useEffect: fn => streamCleanups.push(fn()) });
+  Object.assign(apiContext, { foreground: true, foregroundRef: ref(true), live: true, blocked: false, hasSuccessfulRead: false, EventSource, setConnection: value => connections.push(value), setInterval: fn => { intervals.set(1, fn); return 1; }, clearInterval: id => intervals.delete(id), useEffect: fn => streamCleanups.push(fn()) });
   const streamCode = slice(api, '  useEffect(() => {\n    if (!foreground || !live', '  useEffect(() => () =>');
+  vm.runInNewContext(streamCode, apiContext); assert.equal(streams.length, 0, 'first snapshot precedes live connection');
+  apiContext.hasSuccessfulRead = true;
   vm.runInNewContext(streamCode, apiContext); assert.equal(streams.length, 1); assert.equal(intervals.size, 1);
   streamCleanups.pop()(); assert(streams[0].closed); assert.equal(intervals.size, 0);
   const connectionCount = connections.length, requestCount = net.requests.length;
@@ -127,7 +138,7 @@ module.exports = async function workspaceBackground() {
   const workspace = source('components/RecordsApp.tsx');
   assert(!workspace.includes('reloadActivities'));
   assert(!source('lib/workspaceBootstrap.ts').includes('/api/activities'));
-  assert(workspace.includes('<ApiRequests key={user.id}'));
+  assert(workspace.includes('<ApiRequests key={`${user.id}:${sessionCsrf}`}'));
   console.log('PASS logs open the admin request dashboard without loading retired activity panels');
 
   const assetNet=network(),assetCommits=[],assetCleanups=[];

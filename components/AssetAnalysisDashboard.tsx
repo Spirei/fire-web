@@ -14,7 +14,7 @@ import { useWorkspaceLocationGuard } from "@/lib/workspacePanel";
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import CurrencyFlag from "@/components/CurrencyFlag";
-import { fmtMoney, fmtMoneyCalendarCell, fmtMoneyCalendarCompact, fmtMoneyCompact, fmtNumMarket, fmtPct, fmtQty } from "@/lib/format";
+import { fmtLedgerUnitPrice, fmtMoney, fmtMoneyCalendarCell, fmtMoneyCalendarCompact, fmtMoneyCompact, fmtNumMarket, fmtPct, fmtQty } from "@/lib/format";
 import { marketMeta, type Quote, type StockRecord, type TradeOrder } from "@/lib/types";
 import { showToast } from "@/lib/toast";
 import { HoldingColumnManager, HoldingColumnsButton, useHoldingColumns } from "@/components/HoldingColumnManager";
@@ -49,7 +49,7 @@ import PnlCalendar from "@/components/PnlCalendar";
 import EtfDoubleBadge from "@/components/EtfDoubleBadge";
 import { registeredPnlCalendar, buildDailyAssetSeries, buildDayDetailRows, buildMonthCells, buildYearSummary, savePnlCalendarPref, type CalendarDayRow } from "@/lib/pnlCalendar";
 import { fetchBenchmarkKline, fetchPortfolioBundle, type SeriesClose } from "@/lib/portfolioSeries";
-import { buildVerifiedAssetTrend, verifiedAssetDays } from "@/lib/assetAnalysisTrend";
+import { buildVerifiedAssetTrend, settledPnlCalendar, verifiedAssetDays } from "@/lib/assetAnalysisTrend";
 import { validObservedDate } from "@/lib/observedDate";
 
 type Period = "month" | "1m" | "6m" | "ytd" | "1y" | "all" | "custom";
@@ -290,6 +290,7 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
   const splitRef = useRef<HTMLDivElement>(null);
   const trendScope = JSON.stringify([ownerId, signature, readRevision]);
   const [trendRead, setTrendRead] = useState<{ scope: string; days: ReturnType<typeof verifiedAssetDays>; failed: boolean }>();
+  const observed = trendRead?.scope === trendScope ? trendRead : undefined;
   const [benchmarkRead, setBenchmarkRead] = useState<{ scope: string; items: SeriesClose[] }>();
   const [retryTick, setRetryTick] = useState(0);
   const lastRetryTick = useRef(0);
@@ -383,7 +384,7 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
   const [fundBalancesReady, setFundBalancesReady] = useState(false);
   /** 银行卡现金（借记卡 / 预付卡余额，按卡币种）：用来解释可用现金里有多少来自银行卡 */
   const [cardCash, setCardCash] = useState<Record<string, number>>({});
-  const handleFundBalances = useCallback((balances: Record<FundCurrency, number|null>, nextCardCash: Record<string, number|null>) => {
+  const handleFundBalances = useCallback((balances: Record<string, number|null>, nextCardCash: Record<string, number|null>) => {
     setFundBalances(Object.fromEntries(Object.entries(balances).map(([key,value])=>[key,typeof value==='number'&&Number.isFinite(value)?value:NaN])) as Record<FundCurrency,number>);
     setCardCash(Object.fromEntries(Object.entries(nextCardCash||{}).map(([key,value])=>[key,typeof value==='number'&&Number.isFinite(value)?value:NaN])));
     setFundBalancesReady(true);
@@ -614,8 +615,12 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
     [calendarRows, recordCloses, orders, rates]
   );
   const registeredCalendar = useMemo(() => orders.some(order => order.executionModel === "source_registered_history") ? registeredPnlCalendar(orders, rates, calMonth.y, calMonth.m, calMarket) : null, [orders, rates, calMonth, calMarket]);
-  const calendarDays = useMemo(() => registeredCalendar?.days ?? buildMonthCells(calendarSeries, calMonth.y, calMonth.m), [registeredCalendar, calendarSeries, calMonth]);
-  const calendarYear = useMemo(() => registeredCalendar?.months ?? buildYearSummary(calendarSeries, calMonth.y, calMonth.m), [registeredCalendar, calendarSeries, calMonth]);
+  const settledCalendar = useMemo(
+    () => calMarket === "全部" ? settledPnlCalendar(observed?.days ?? [], calMonth.y, calMonth.m, calView) : null,
+    [calMarket, observed, calMonth, calView],
+  );
+  const calendarDays = useMemo(() => settledCalendar?.days ?? registeredCalendar?.days ?? buildMonthCells(calendarSeries, calMonth.y, calMonth.m), [settledCalendar, registeredCalendar, calendarSeries, calMonth]);
+  const calendarYear = useMemo(() => settledCalendar?.months ?? registeredCalendar?.months ?? buildYearSummary(calendarSeries, calMonth.y, calMonth.m), [settledCalendar, registeredCalendar, calendarSeries, calMonth]);
   const calendarAmount = (usd: number) => {
     const value = usd * currencyFactor;
     if (!Number.isFinite(value)) return "—";
@@ -774,7 +779,6 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
   const activeRange = useMemo(() => period === "custom"
     ? customRange
     : { start: periodStart(period), end: isoDate(new Date()) }, [period, customRange]);
-  const observed = trendRead?.scope === trendScope ? trendRead : undefined;
   const benchmark = benchmarkRead?.scope === benchmarkScope ? benchmarkRead.items : undefined;
   const { relative, absolute, returnRate, cumulative, comparisonDay, benchmarkDifference: benchDiff } = useMemo(
     () => buildVerifiedAssetTrend(observed?.days ?? [], benchmark ?? [], activeRange.start, activeRange.end, displayCurrency, weighting),
@@ -787,6 +791,12 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
   const hasPersonalTrend = chart.portfolio.some(value => value !== null);
   const hasTrend = hasPersonalTrend || chart.benchmark.some(value => value !== null);
   const trendLoading = !hasTrend && (!observed || (chartTab === "return" && !benchmark));
+  const missingTrendFx = [...new Set(observed?.days
+    .filter(day => day.day >= activeRange.start && day.day <= activeRange.end)
+    .flatMap(day => day.missingFx))].sort();
+  const trendGap = observed?.failed ? "个人日终趋势暂时无法读取" : missingTrendFx.length
+    ? `区间内缺少 ${missingTrendFx.join("、")} 的历史汇率，日终净值和收益率待核对`
+    : chartTab === "asset" ? "暂无已核验的总资产估值" : "该区间缺少连续、已核验的日终估值";
   const marketPositions = holdingsMarket === "ALL" ? positions : positions.filter((item) => holdingAccountMarket(item) === holdingsMarket);
   const holdingAssetTotal = marketPositions.reduce((sum, record) => sum + toDisplay(record, livePrice(record) * (Number(record.qty) || 0)), 0);
   const searchedPositions = marketPositions.filter((record) => {
@@ -827,12 +837,12 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
   const accountSymbol = symbol;
   const accountSummary = assetMarket === "ALL" ? summary : (summary.markets[assetMarket] || { asset: 0, cost: 0, pnl: 0, day: 0 });
   const marketCurrency = ISO_BY_MARKET[assetMarket] as CurrencyCode | undefined;
-  const accountCash = assetMarket === "ALL" ? cashTotal : accountSummaryTotals.cashComplete && marketCurrency ? convertAccountAmount(effectiveFundBalances[marketCurrency], marketCurrency, rates, displayCurrency) : Number.NaN;
+  const accountCash = assetMarket === "ALL" ? cashTotal : marketCurrency ? convertAccountAmount(effectiveFundBalances[marketCurrency], marketCurrency, rates, displayCurrency) : Number.NaN;
   const accountFrozenCash = assetMarket === "ALL" ? frozenCashTotal : orders.reduce((total, order) => {
     const record = positions.find((item) => item.id === order.recordId);
     return record && holdingAccountMarket(record).toUpperCase() === assetMarket && record && isCashReservedOrder(order, record) ? total + orderReservedAmount(order, record) : total;
   }, 0);
-  const accountAvailableCash = Math.max(0, accountCash - accountFrozenCash);
+  const accountAvailableCash = ordersLoading || ordersError ? Number.NaN : Math.max(0, accountCash - accountFrozenCash);
   const frozenByCurrency = orders.reduce<Partial<Record<FundCurrency, number>>>((totals, order) => {
     const record = positions.find(item => item.id === order.recordId);
     const currency = record && ISO_BY_MARKET[record.market] as FundCurrency | undefined;
@@ -922,7 +932,7 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
       return <span className="flex min-w-[150px] items-center gap-2"><span className="relative flex-none"><StockIconAvatar src={icon} name={record.name} market={record.market} code={record.code} /><EtfDoubleBadge market={record.market} code={record.code} name={record.name} /></span><span className="min-w-0"><b className="block truncate">{record.name}</b><small className="mt-0.5 flex min-w-0 items-center gap-1.5 text-muted"><MarketCodeBadge market={record.market} code={record.code} /><span className="truncate">{record.code}</span><StockConnectBadge variant="label" market={record.market} accountMarket={record.accountMarket} /><QuoteRowHint market={record.market} quote={quote} quotes={quotes} /></small></span></span>;
     }
     if (key === "marketValue") return Number.isFinite(displayMarketValue) ? compactMoney(displayMarketValue) : Number.isFinite(price * qty) ? <>{fmtMoney(price * qty, marketMeta(record.market).currency)}</> : "—";
-    if (key === "cost") return <>{fmtNumMarket(cost, record.market)}{isStockConnect(record) && <small className="ml-1 text-faint">HKD</small>}</>;
+    if (key === "cost") return <>{fmtLedgerUnitPrice(cost, record.market)}{isStockConnect(record) && <small className="ml-1 text-faint">HKD</small>}</>;
     if (key === "price") return <>{fmtNumMarket(price, record.market)}{isStockConnect(record) && <small className="ml-1 text-faint">HKD</small>}</>;
     if (key === "qty") return fmtQty(qty);
     if (key === "dayPnl") return Number.isFinite(displayDayPnl) ? <span className={displayDayPnl >= 0 ? "text-up" : "text-down"}>{displayDayPnl >= 0 ? "+" : "−"}{compactMoney(Math.abs(displayDayPnl))}</span> : "—";
@@ -1056,7 +1066,7 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
                 )}
               </div>
             </div>}
-            {trendLoading ? <div className="mx-4 mb-4 h-[330px] animate-pulse rounded-xl bg-bg-gray" aria-hidden /> : hasTrend ? <><PnlTrendChart points={EMPTY_CHART_POINTS} tab={chartTab} weighting={weighting} benchLabel={benchLabel} observed={chart} currency={displayCurrency} maskValues={!assetsVisible} />{!hasPersonalTrend && observed && <p className="px-4 pb-3 text-center text-xs text-muted">{observed.failed ? "个人历史估值暂时无法读取" : "暂无可比较的个人历史估值"}</p>}</> : <div className="flex h-[330px] flex-col items-center justify-center gap-3 px-8 text-center text-sm text-muted"><span>{observed?.failed ? "日终趋势暂时无法读取" : chartTab === "asset" ? "暂无已核验的总资产估值" : "暂无可比较的历史收益率"}</span><button type="button" onClick={() => setRetryTick((tick) => tick + 1)} className="rounded-full border border-edge px-3.5 py-1.5 text-xs font-semibold text-ink-2 transition-colors hover:bg-brand-hover dark:border-white/20">重新获取</button></div>}
+            {trendLoading ? <div className="mx-4 mb-4 h-[330px] animate-pulse rounded-xl bg-bg-gray" aria-hidden /> : hasTrend ? <><PnlTrendChart points={EMPTY_CHART_POINTS} tab={chartTab} weighting={weighting} benchLabel={benchLabel} observed={chart} currency={displayCurrency} maskValues={!assetsVisible} />{!hasPersonalTrend && observed && <p className="px-4 pb-3 text-center text-xs text-muted">{trendGap}</p>}</> : <div className="flex h-[330px] flex-col items-center justify-center gap-3 px-8 text-center text-sm text-muted"><span>{trendGap}</span><button type="button" onClick={() => setRetryTick((tick) => tick + 1)} className="rounded-full border border-edge px-3.5 py-1.5 text-xs font-semibold text-ink-2 transition-colors hover:bg-brand-hover dark:border-white/20">重新获取</button></div>}
           </section>
           {renderModuleHandle("left", "trend")}
         </div>
@@ -1146,6 +1156,9 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
           <PnlCalendar
             title="盈亏日历"
             className="card p-5"
+            basisNotice={settledCalendar ? "已核验的日终盈亏。日终依据不全的日期或月份留空。"
+              : registeredCalendar ? "仅显示已登记的卖出与股息盈亏。日终估值待核对。"
+              : undefined}
             days={calendarDays}
             yearSummary={calendarYear}
             loading={closesLoading}
@@ -1173,8 +1186,8 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
             formatCompact={calendarCompact}
             formatNarrow={calendarNarrow}
             stockIcons={stockIcons}
-            onDayClick={(date) => {
-              const rows = registeredCalendar?.details[date] ?? buildDayDetailRows({ date, positions: calendarRows, closesMap: recordCloses, rates });
+            onDayClick={settledCalendar ? undefined : (date) => {
+              const rows = registeredCalendar ? registeredCalendar.details[date] ?? [] : buildDayDetailRows({ date, positions: calendarRows, closesMap: recordCloses, rates });
               if (rows.length > 0) setDayDetail({ date, rows });
             }}
             dayDetail={dayDetail}

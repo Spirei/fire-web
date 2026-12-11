@@ -157,6 +157,8 @@ async def test_reviewed_income_reaches_order_query_without_creating_trades(clien
     events = [
         {"id": "buy", "kind": "buy", "date": "2025-09-03T09:45:00", "quantity": "10", "price": "20", "amount": "201.10", "fee": "1.10"},
         {"id": "dividend", "kind": "dividend", "date": "2025-09-04", "amount": "0.95"},
+        {"id": "tax", "kind": "dividend-tax", "date": "2025-09-04", "amount": "0.12345678"},
+        {"id": "fee", "kind": "corporate-action-fee", "date": "2025-09-04", "amount": "0.02"},
         {"id": "sell", "kind": "sell", "date": "2025-09-05", "quantity": "10", "price": "21", "amount": "210"},
     ]
     allotment = [
@@ -197,6 +199,13 @@ async def test_reviewed_income_reaches_order_query_without_creating_trades(clien
     data = managed.json()["data"]
     assert data["reviewedHistory"]["unresolvedPositions"] == 0
     assert data["reviewedHistory"]["fills"] == 4
+    cash_events = data["reviewedHistory"]["cashEvents"]
+    assert {row["kind"]: (row["amount"], row["currency"], row["direction"]) for row in cash_events} == {
+        "dividend": ("0.95", "USD", "credit"),
+        "dividend-tax": ("0.12345678", "USD", "debit"),
+        "corporate-action-fee": ("0.02", "USD", "debit"),
+    }
+    assert all(row["recordId"] == record["id"] and row["dateOnly"] for row in cash_events)
     assert data["longbridgeWorkbook"]["orderCount"] == 1
     assert data["longbridgeWorkbook"]["executionCount"] == 1
     workbook_order = next(row for row in data["orders"] if row["code"] == "TEST")
@@ -216,6 +225,7 @@ async def test_reviewed_income_reaches_order_query_without_creating_trades(clien
     current_file = download.json()
     assert {row["id"] for row in current_file["orders"]} == {row["id"] for row in data["orders"]}
     assert current_file["reviewedHistory"]["positions"][0]["events"] == events
+    assert current_file["reviewedHistory"]["cashEvents"] == cash_events
     next_workbook = broker_book([event("2025-08-20 10:10:00 ET", "80")], "1171109569108168705")
     next_digest = hashlib.sha256(next_workbook).hexdigest()
     work = await client.put("/api/trading/history/import/longbridge-archive/" + next_digest, content=next_workbook, headers=writer)

@@ -1,5 +1,6 @@
 "use client";
 
+import Pagination from "@/components/Pagination";
 import { IconArchive, IconArrowsExchange, IconBriefcase, IconChartLine, IconChecklist, IconChevronLeft, IconChevronRight, IconCopy, IconFileDescription, IconFolder, IconDownload, IconHistory, IconReceipt, IconRefresh } from "@tabler/icons-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
@@ -40,8 +41,8 @@ type DirectoryPage = { items: Row[]; next: Cursor };
 const PREVIEW_FRESH_FOR = 30_000;
 const MAX_PREVIEWS = 4;
 const MAX_PREVIEW_LENGTH = 256_000;
-const FIRST_PAGE = { index: 0, starts: [null] as Cursor[] };
-type Pagination = typeof FIRST_PAGE;
+type CursorPages = { index: number; starts: Cursor[]; totalKnown: boolean };
+const FIRST_PAGE: CursorPages = { index: 0, starts: [null], totalKnown: false };
 function rememberRow(trigger: HTMLButtonElement, list?: HTMLElement | null) {
   const workspace = trigger.closest<HTMLElement>(".records-content");
   return { trigger, workspace, workspaceTop: workspace?.scrollTop ?? 0, pageTop: window.scrollY,
@@ -107,7 +108,7 @@ type DailyDocument = DailyRow & {
   calendar?: { rows?: Data[] } | null;
   missing: (Data & { reason: string })[];
 };
-type DailyDetail = DailyDocument & { revisions: number[] };
+type DailyDetail = DailyDocument & { revisions: number[]; stockConnectRecordIds?: string[] };
 type Selection = { day: string; revision: number } | { type: string; id: string; revision?: number; filename?: string };
 type FileView = "file" | "json" | "sources";
 type FileDetail = { path: string; scope: object; data: DailyDetail | LedgerDetail; source: string; readAt: number };
@@ -303,6 +304,10 @@ function OriginalPreview({ ownerId, detail, file }: { ownerId: string; detail: L
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      setError("读取原件超时，请重试");
+      controller.abort();
+    }, 20_000);
     let url = "";
     const query = new URLSearchParams({ type: detail.type, id: detail.id });
     void ownRequest(ownerId, `/original?${query}`, controller.signal).then(async (response) => {
@@ -312,8 +317,9 @@ function OriginalPreview({ ownerId, detail, file }: { ownerId: string; detail: L
       if (controller.signal.aborted) return;
       url = URL.createObjectURL(format === "pdf" ? new Blob([blob], { type: "application/pdf" }) : blob);
       setState({ format, text, url });
-    }).catch((reason) => { if (!controller.signal.aborted) setError(reason.message); });
-    return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
+    }).catch((reason) => { if (!controller.signal.aborted) setError(reason.message); })
+      .finally(() => clearTimeout(timeout));
+    return () => { clearTimeout(timeout); controller.abort(); if (url) URL.revokeObjectURL(url); };
   }, [ownerId, detail.type, detail.id, attempt]);
   if (error) return <ReadError message={error} onRetry={() => { setError(""); setAttempt((value) => value + 1); }} />;
   if (!state) return <p className={styles.notice} role="status">正在读取原件…</p>;
@@ -345,6 +351,7 @@ function amountTone(pnl: string) {
 }
 
 function DailySnapshot({ result }: { result: DailyDetail }) {
+  const missing = [...new Set((result.missing ?? []).map(item => status(item.reason)))];
   return <div className={styles.result}>
     <div className={styles.resultPrimary}>
       <span>日终盈亏</span>
@@ -354,6 +361,7 @@ function DailySnapshot({ result }: { result: DailyDetail }) {
     <dl>{[["日终净值", result.equity], ["前一日净值", result.priorEquity], ["当日净入金", result.externalFlow]].map(([label, value]) =>
       <div key={label}><dt>{label}</dt><dd>{display(value)}</dd></div>,
     )}</dl>
+    {result.pnl == null && missing.length > 0 && <p className={styles.notice}>{missing.join("、")}</p>}
   </div>;
 }
 
@@ -447,7 +455,7 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
   const { year, month } = dailyPaths[kind];
   const [positionMarket, setPositionMarket] = useState<string>();
   const [queryMarket, setQueryMarket] = useState<string>();
-  const [pages, setPages] = useState<Record<string, Pagination>>({});
+  const [pages, setPages] = useState<Record<string, CursorPages>>({});
   const resetPage = useCallback(() => setPages({}), []);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [file, setDetail] = useState<FileDetail | null>(null);
@@ -480,7 +488,9 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
   const path = listPath(pagination.starts[pagination.index] ?? null);
   const readDirectory = useCallback(async (key: string, signal: AbortSignal): Promise<DirectoryPage> => {
     const response = await ownRequest(ownerId, key, signal, sessionCsrf);
-    return response.json();
+    const value = await response.json();
+    if (!value || !Array.isArray(value.items)) throw new Error("记录响应格式无效，请重试");
+    return value;
   }, [ownerId, sessionCsrf]);
   const listForeground = foreground && !selection;
   const { page, accessBlocked: listBlocked, error: listError, recheck, preload } = useInvestmentDirectoryPages<DirectoryPage>({
@@ -497,7 +507,19 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
   const next = page?.next;
   const nextPath = next ? listPath(next) : null;
   const loading = !page && !listError;
-  const showPagination = pagination.index > 0 || pagination.starts.length > 1 || !!next;
+  // Expose only page numbers with a known start cursor; the server returns no count.
+  const nextIndex = pagination.index + 1;
+  let pageStarts = pagination.starts;
+  let totalKnown = pagination.totalKnown;
+  if (page && !listError) {
+    if (!next) {
+      pageStarts = pageStarts.slice(0, nextIndex);
+      totalKnown = true;
+    } else if (JSON.stringify(pageStarts[nextIndex]) !== JSON.stringify(next)) {
+      pageStarts = [...pageStarts.slice(0, nextIndex), next];
+      totalKnown = false;
+    }
+  }
   const showFile = workspaceActive && !accessBlocked && !!selection;
 
   useLayoutEffect(() => { listItems.current?.scrollTo(0, 0); }, [path]);
@@ -575,7 +597,12 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
     void ownRequest(ownerId, selectedPath, controller.signal, sessionCsrf)
       .then(response => response.text()).then(source => {
         if (controller.signal.aborted) throw controller.signal.reason;
-        const result: FileDetail = { path: selectedPath, scope: previewScope, data: JSON.parse(source), source, readAt: Date.now() };
+        const data: DailyDetail | LedgerDetail = JSON.parse(source);
+        // Display-only account grouping is returned beside the sealed snapshot.
+        const original = "stockConnectRecordIds" in data
+          ? JSON.stringify(Object.fromEntries(Object.entries(data).filter(([key]) => key !== "stockConnectRecordIds")))
+          : source;
+        const result: FileDetail = { path: selectedPath, scope: previewScope, data, source: original, readAt: Date.now() };
         if (source.length <= MAX_PREVIEW_LENGTH) {
           fileCache.current.delete(selectedPath);
           fileCache.current.set(selectedPath, result);
@@ -618,11 +645,10 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
     setPositionMarket(market);
     resetList("positions");
   }
-  function changePage(direction: -1 | 1) {
-    const index = pagination.index + direction;
-    if (!pagingKey || index < 0 || (direction === 1 && !next)) return;
-    const starts = direction === 1 && next ? [...pagination.starts.slice(0, index), next] : pagination.starts;
-    setPages(current => ({ ...current, [pagingKey]: { index, starts } }));
+  function changePage(number: number) {
+    const index = number - 1;
+    if (!pagingKey || index < 0 || index >= pageStarts.length || index === pagination.index) return;
+    setPages(current => ({ ...current, [pagingKey]: { index, starts: pageStarts, totalKnown } }));
     queryResults.current?.scrollIntoView({ block: "start", behavior: "instant" });
     queryResults.current?.focus({ preventScroll: true });
   }
@@ -710,14 +736,11 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
     recheck();
     if (queryFolder === "positions") recheckMarkets();
   };
-  const pageNav = showPagination && <nav className={styles.pageNav} aria-label={queryFolder ? "查询结果分页" : "文件列表分页"}>
-    <Capsule size="sm" variant="ghost" aria-label="上一页" disabled={pagination.index === 0}
-      onClick={() => changePage(-1)}><IconChevronLeft size={17} aria-hidden="true" /></Capsule>
-    <span aria-current="page" aria-live="polite">第 {pagination.index + 1} 页</span>
-    <Capsule size="sm" variant="ghost" aria-label="下一页" disabled={!next}
-      onPointerEnter={event => { if (event.pointerType === "mouse") queuePreload(nextPath); }} onPointerLeave={cancelPreload}
-      onFocus={() => queuePreload(nextPath)} onBlur={cancelPreload} onClick={() => changePage(1)}><IconChevronRight size={17} aria-hidden="true" /></Capsule>
-  </nav>;
+  const pageNav = pageStarts.length > 1 && <div className={styles.pageNav}>
+    <Pagination key={pagingKey} page={pagination.index + 1} total={pageStarts.length} totalKnown={totalKnown}
+      label={queryFolder ? "查询结果分页" : "文件列表分页"} onChange={changePage}
+      onPreviewNext={() => queuePreload(nextPath)} onCancelPreviewNext={cancelPreload} />
+  </div>;
   const accountSelect = <AppSelect ariaLabel="账户类型" className={queryFolder === "daily" ? styles.querySelect : undefined}
     value={kind} options={[{ value: "real", label: "真实账户" }, { value: "simulated", label: "模拟账户" }]}
     onChange={(value) => {
@@ -802,7 +825,7 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
           <span>{dailyFolder || marketFolders ? "文件夹" : dailyFiles ? "日期" : "文件"}</span>
           <span>{marketFolders ? "文件数" : dailyFolder ? "已记录天数" : dailyFiles ? "日终盈亏" : "记录日期"}</span><span />
         </div>
-        <div ref={listItems} className={showPagination ? styles.pagedRows : undefined}>
+        <div ref={listItems} className={pageNav ? styles.pagedRows : undefined}>
         {page?.items.map((row) => {
           if ("year" in row || "market" in row) {
             const market = "market" in row;
@@ -867,7 +890,7 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
         {!activeFile || !detail ? (!previewError && <p className={styles.notice} role="status">读取文件…</p>) : <>
             {snapshot && <DailySnapshot result={snapshot} />}
             {view === "file" && snapshot && <InvestmentSnapshotHoldings key={`${snapshot.day}:${snapshot.revision}`}
-              positions={snapshot.positions} calendar={snapshot.calendar}
+              positions={snapshot.positions} calendar={snapshot.calendar} stockConnectRecordIds={snapshot.stockConnectRecordIds}
               onOpen={(id, revision) => choose({ type: "position", id, revision })}
               onProfit={openProfit} />}
             {view === "file" && visualRecord && <InvestmentLedgerSummary type={visualRecord.type} data={visualRecord.data} display={display} />}

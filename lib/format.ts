@@ -22,6 +22,17 @@ export function fmtPrice(n: number | "", currency: string, market?: string) {
   return currency + v;
 }
 
+/** Ledger display only. Stored unit prices can carry more precision than quotes. */
+export function fmtLedgerUnitPrice(value: unknown, market: unknown) {
+  const original = typeof value === "string" ? value.trim() : value;
+  if (typeof original !== "number" && (typeof original !== "string" || !original)) return "—";
+  const numeric = Number(original);
+  if (!Number.isFinite(numeric)) return "—";
+  const digits = market === "HK" ? 3 : market === "US" && Math.abs(numeric) > 0 && Math.abs(numeric) < 1 ? 4 : 2;
+  return new Intl.NumberFormat("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: digits })
+    .format((numeric === 0 ? 0 : original) as number | `${number}`);
+}
+
 export function fmtQty(n: number | "") {
   if (n === "" || n === null || n === undefined || Number.isNaN(Number(n))) return "—";
   return Number(n).toLocaleString("zh-CN", { maximumFractionDigits: 4 });

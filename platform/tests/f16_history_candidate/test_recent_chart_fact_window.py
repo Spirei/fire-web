@@ -40,7 +40,7 @@ async def test_recent_chart_keeps_source_and_complete_response(market, monkeypat
     read = series.read_minute_rows
     async def original(*args, **kwargs):
         if kwargs.pop("fact_window", None):
-            raise series.HistoryUnavailable(503, "Exercise complete baseline")
+            raise series.HistoryWindowEmpty(503, "Exercise complete baseline")
         return await read(*args, **kwargs)
     monkeypatch.setattr(series, "read_minute_rows", original)
     start = perf_counter()
@@ -49,3 +49,21 @@ async def test_recent_chart_keeps_source_and_complete_response(market, monkeypat
     assert baseline.status_code == 200, baseline.text
     assert baseline.json() == result.json()
     print(f"days={days} advance={advance} bounded={elapsed:.4f}s full={baseline_elapsed:.4f}s")
+
+
+@pytest.mark.parametrize("days,expected_sessions", [(1, ["ALL", "ALL"]), (5, ["REGULAR", "REGULAR", "ALL", "ALL"])])
+async def test_absent_stream_does_not_repeat_selection(market, monkeypatch, days, expected_sessions):
+    client, _, _, _, _, headers = await seeded(market)
+    sessions = []
+    execute = AsyncConnection.execute
+
+    async def record(conn, query, *args, **kwargs):
+        if isinstance(query, str) and "WITH matching AS" in query:
+            sessions.append(args[0][7])
+        return await execute(conn, query, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncConnection, "execute", record)
+    result = await client.get(f"/api/v2/chart-series?market=US&code=ZZZ&days={days}", headers=headers)
+    assert result.status_code == 503, result.text
+    assert "尚无本人已登记" in result.json()["message"]
+    assert sessions == expected_sessions

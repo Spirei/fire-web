@@ -12,6 +12,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Capsule } from "@/components/Capsule";
 import { clientRequestId } from "@/lib/randomId";
+import { platformRequest, PlatformRequestError } from "@/lib/platformRequest";
+import { useWorkspaceForeground } from "@/lib/useWorkspaceForeground";
 import styles from "./InvestmentDataManager.module.css";
 
 const ENDPOINT = "/api/personal-data-transfer/ledger-reconcile";
@@ -246,6 +248,8 @@ export default function LedgerReconcilePanel({
   ownerId: string;
   refreshToken?: number;
 }) {
+  const foreground = useWorkspaceForeground();
+  const readRequest = useRef<AbortController | null>(null);
   const [state, setState] = useState<ReconcileState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -261,36 +265,41 @@ export default function LedgerReconcilePanel({
   const baselineRequestId = useRef<string | null>(null);
   const checkpointRequestId = useRef<string | null>(null);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async () => {
+    if (!foreground) return;
+    readRequest.current?.abort();
+    const controller = new AbortController();
+    readRequest.current = controller;
     setLoading(true);
     setError("");
     try {
-      const response = await fetch(ENDPOINT, {
-        signal,
-        cache: "no-store",
-        headers: { "X-Alcor-Expected-Account": ownerId },
-      });
-      const body = await response.json().catch(() => null);
-      if (!response.ok) {
-        throw new Error(typeof body?.error === "string" ? body.error : typeof body?.detail === "string" ? body.detail : "读取账本核准数据失败");
-      }
-      if (signal?.aborted) return;
-      setState(body as ReconcileState);
+      const next = await platformRequest<ReconcileState>(ENDPOINT, {
+        signal: controller.signal, headers: { "X-Alcor-Expected-Account": ownerId },
+      }, 10_000);
+      if (controller.signal.aborted) return;
+      if (!next?.checkpoint) throw new Error("账本核准响应格式无效，请重试");
+      setState(next);
       baselineRequestId.current = null;
       checkpointRequestId.current = null;
     } catch (err) {
-      if (!signal?.aborted) {
+      if (!controller.signal.aborted) {
+        if (err instanceof PlatformRequestError && [401, 403, 409].includes(err.status ?? 0)) setState(null);
         setError(err instanceof Error ? err.message : "读取账本核准数据失败");
       }
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (readRequest.current === controller) {
+        readRequest.current = null;
+        setLoading(false);
+      }
     }
-  }, [ownerId]);
+  }, [foreground, ownerId]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
+    void load();
+    return () => {
+      readRequest.current?.abort();
+      readRequest.current = null;
+    };
   }, [load, refreshToken]);
 
   function togglePosSort(key: PositionSortKey) {
@@ -481,7 +490,7 @@ export default function LedgerReconcilePanel({
     }
   }
 
-  if (error) {
+  if (error && !state) {
     return (
       <div className={styles.readError}>
         <p role="alert">{error}</p>
@@ -504,6 +513,10 @@ export default function LedgerReconcilePanel({
 
   return (
     <div className={styles.reconcileStack}>
+      {error && <div className={styles.readError}>
+        <p role="alert">{error}</p>
+        <Capsule size="sm" variant="secondary" onClick={() => void load()}>重试</Capsule>
+      </div>}
       <div className={styles.reconcileSummary}>
         <div className={styles.reconcileStatusGroup}>
           <span className={styles.reconcileBadge}>

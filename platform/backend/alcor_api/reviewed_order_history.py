@@ -69,12 +69,22 @@ def statement_orders(position, record, source_id):
     ordering.sort()
 
     result = []
+    cash_events = []
     for order_time, _, key, row, stamp in ordering:
         side = row["kind"]
         net = amount(row["amount"])
         if net <= 0 or side not in SIDES | OTHER_EVENTS:
             raise ValueError("invalid transaction type or amount")
         if side in OTHER_EVENTS:
+            cash_events.append({
+                "id": f"reviewed-cash:{record['id']}:{key}",
+                "sourceId": source_id, "eventId": key, "recordId": record["id"],
+                "brokerAccountId": record.get("broker_account_id"), "market": market,
+                "code": code, "kind": side, "bookedDate": row["date"],
+                "dateOnly": len(row["date"]) == 10, "amount": row["amount"],
+                "currency": settlement, "direction": "credit" if side == "dividend" else "debit",
+                "authority": "reviewed_broker_source",
+            })
             continue
         quantity, price = amount(row["quantity"]), amount(row["price"])
         fee = None if row.get("fee") is None else amount(row["fee"])
@@ -122,7 +132,7 @@ def statement_orders(position, record, source_id):
                 or allocation["side"] != "sell" or allocation["date"][:10] != result[1]["tradedAt"][:10]
                 or amount(allocation["quantity"]) != result[1]["qty"] or amount(allocation["price"]) != result[1]["price"]):
             raise ValueError("invalid allotment statement")
-    return result
+    return result, cash_events
 
 
 def replacement_ids(position, registered, projected):
@@ -192,7 +202,7 @@ async def merge_statement_orders(conn, settings, owner, orders, *, include_evide
             registered[row["recordId"]].append(row)
         elif row["recordId"] in ids and row.get("tradedAt") and row.get("qty") and row.get("price"):
             current[trade_identity(row)] += 1
-    projected, removed, unresolved = [], set(), 0
+    projected, cash_events, removed, unresolved = [], [], set(), 0
     for position in positions:
         try:
             record = by_id[position["recordID"]]
@@ -204,7 +214,7 @@ async def merge_statement_orders(conn, settings, owner, orders, *, include_evide
                 raise ValueError("unverified statement identity")
             prior = [row for alias in set(aliases) for row in registered[alias]
                      if row["market"] == record["market"] and row["code"] == record["code"]]
-            items = statement_orders(position, record, str(archive["id"]))
+            items, income = statement_orders(position, record, str(archive["id"]))
             replacing = replacement_ids(position, prior, items)
             if position.get("allocationBrokerID"):
                 broker_id = position["allocationBrokerID"]
@@ -216,6 +226,7 @@ async def merge_statement_orders(conn, settings, owner, orders, *, include_evide
                 for item in items:
                     item.update(broker=broker_names[broker_id], brokerAccountId=broker_id)
             removed.update(replacing)
+            cash_events.extend(income)
         except (KeyError, TypeError, ValueError, ArithmeticError):
             unresolved += 1
             continue
@@ -228,7 +239,8 @@ async def merge_statement_orders(conn, settings, owner, orders, *, include_evide
     combined = [row for row in orders if row["id"] not in removed] + projected
     combined.sort(key=lambda row: (datetime.fromisoformat(
         (row.get("reviewedExecution") or {}).get("sortAt") or row["tradedAt"]).timestamp(), row["id"]), reverse=True)
-    report = {"sourceId": str(archive["id"]), "fills": len(projected), "unresolvedPositions": unresolved}
+    report = {"sourceId": str(archive["id"]), "fills": len(projected), "unresolvedPositions": unresolved,
+              "cashEvents": sorted(cash_events, key=lambda event: (event["bookedDate"], event["id"]), reverse=True)}
     if include_evidence:
         report["positions"] = positions
     return combined, report

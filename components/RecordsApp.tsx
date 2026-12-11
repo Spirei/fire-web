@@ -1017,7 +1017,7 @@ export default function RecordsApp({
   const feedPanelDataStamp = useMemo(() => ({}), [initialNow, initialFeed]);
   const celebsPanelDataStamp = useMemo(() => ({}), [user, initialCelebAvatars, initialCelebs]);
   const earningsPanelDataStamp = useMemo(() => ({}), [records, recordsReady, recordsError, initialNow, initialUser]);
-  const managementPanelDataStamp = useMemo(() => ({}), [user, initialSettings, initialAssetLibrary, initialCardLibrary]);
+  const managementPanelDataStamp = useMemo(() => ({}), [user, sessionCsrf, initialSettings, initialAssetLibrary, initialCardLibrary]);
   const independentPanelStamps: Partial<Record<TabKey, object>> = {
     settings: settingsPanelDataStamp, "data-management": dataManagementPanelDataStamp, global: globalPanelDataStamp,
     trading: feedPanelDataStamp, celebs: celebsPanelDataStamp, earnings: earningsPanelDataStamp,
@@ -1180,8 +1180,8 @@ export default function RecordsApp({
               initialQuotes={quotes}
             /></MobileBackGesture>
           )}
-          {activeTab === "activities" && (user.role === "admin" ? <div className="w-full max-w-[1040px]"><ApiRequests key={user.id} initial={initialWorkspace.requestLogs} /></div> : <NoPermission />)}
-          {activeTab === "data-management" && <DataManagementView key={user.id} ownerId={user.id} sessionCsrf={sessionCsrf} admin={user.role === "admin"} initialDirectory={initialWorkspace.dailyDirectory} />}
+          {activeTab === "activities" && (user.role === "admin" ? <div className="w-full max-w-[1040px]"><ApiRequests key={`${user.id}:${sessionCsrf}`} initial={initialWorkspace.requestLogs} /></div> : <NoPermission />)}
+          {activeTab === "data-management" && <DataManagementView key={`${user.id}:${sessionCsrf}`} ownerId={user.id} sessionCsrf={sessionCsrf} admin={user.role === "admin"} initialDirectory={initialWorkspace.dailyDirectory} />}
           {activeTab === "global" && <GlobalPreviewView initialFx={initialWorkspace.global?.fx} initialNow={initialNow} />}
           {activeTab === "trading" && <FeedView initial={initialFeed} initialNow={initialNow} />}
           {activeTab === "earnings" && <EarningsCalendarView records={records} canManage={initialUser.role === "admin"} initialNow={initialNow} />}

@@ -10,6 +10,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 
+from .db import locked_read_snapshot
 from .fx_provider_parser import unique
 from .legacy_identity import assert_native_origin, native_identity
 from .profile_http import bounded_body
@@ -392,7 +393,7 @@ def mount_native_trade_sync(app):
                 if 'before' in params:
                     stamp, identifier = params['before'].split('|')
                     before = (order_time(stamp), UUID(identifier))
-                async with db.connection() as conn, conn.transaction():
+                async with db.connection() as conn, locked_read_snapshot(conn):
                     await lock_read_identity(conn, who, require_admin=False)
                     rows = await fetch_orders(conn, who.id, before=before, limit=101, today=params.get('scope') == 'today')
                 tail = rows[99] if len(rows) > 100 else None

@@ -12,7 +12,7 @@ from psycopg.errors import SerializationFailure
 from psycopg_pool import PoolTimeout, TooManyRequests
 
 from .api_documents import legacy_docs_user
-from .db import TargetMismatch
+from .db import TargetMismatch, locked_read_snapshot
 from .legacy_identity import OLD_COOKIE, WEB_COOKIE, assert_native_origin, web_identity
 from .security import COOKIE, identity, lock_mutation_identity
 
@@ -291,7 +291,7 @@ def mount_request_observability(app, settings, db):
         # Recheck the same admin identity in a fresh transaction on the one safe retry.
         for attempt in range(2):
             try:
-                async with db.connection() as conn, conn.transaction():
+                async with db.connection() as conn, locked_read_snapshot(conn):
                     await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                     await lock_mutation_identity(conn, who, require_admin=True)
                     return await snapshot(conn, request.query_params, include_timing=include_timing, include_import=include_import)

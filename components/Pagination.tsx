@@ -5,7 +5,17 @@ import { useState } from "react";
 
 const btnCls = "pagination-control";
 
-export default function Pagination({ page, total, onChange }: { page: number; total: number; onChange: (p: number) => void }) {
+type Props = {
+  page: number;
+  total: number;
+  onChange: (page: number) => void;
+  totalKnown?: boolean;
+  label?: string;
+  onPreviewNext?: () => void;
+  onCancelPreviewNext?: () => void;
+};
+
+export default function Pagination({ page, total, onChange, totalKnown = true, label = "分页", onPreviewNext, onCancelPreviewNext }: Props) {
   const [jump, setJump] = useState("");
   if (total <= 1) return null;
   const safe = Math.max(1, Math.min(total, page));
@@ -24,7 +34,7 @@ export default function Pagination({ page, total, onChange }: { page: number; to
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+    <nav aria-label={label} className="flex flex-wrap items-center justify-center gap-2 pt-2">
       <Capsule type="button" disabled={safe <= 1} onClick={() => onChange(safe - 1)} className={btnCls}>
         上一页
       </Capsule>
@@ -47,13 +57,16 @@ export default function Pagination({ page, total, onChange }: { page: number; to
           </Capsule>
         )
       )}
-      <Capsule type="button" disabled={safe >= total} onClick={() => onChange(safe + 1)} className={btnCls}>
+      <Capsule type="button" disabled={safe >= total} onClick={() => onChange(safe + 1)} className={btnCls}
+        onPointerEnter={event => { if (event.pointerType === "mouse") onPreviewNext?.(); }}
+        onPointerLeave={onCancelPreviewNext} onFocus={onPreviewNext} onBlur={onCancelPreviewNext}>
         下一页
       </Capsule>
       <span className="ml-1 flex items-center gap-1 text-xs text-muted">
-        共 {total} 页 · 跳至
+        {totalKnown ? `共 ${total} 页` : `可跳至前 ${total} 页`} · 跳至
         <input
           aria-label="跳转页码"
+          inputMode="numeric"
           value={jump}
           onChange={(e) => setJump(e.target.value.replace(/\D/g, ""))}
           onKeyDown={(e) => {
@@ -67,6 +80,6 @@ export default function Pagination({ page, total, onChange }: { page: number; to
         />
         页
       </span>
-    </div>
+    </nav>
   );
 }

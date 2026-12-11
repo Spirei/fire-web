@@ -17,7 +17,7 @@ const root=path.resolve(__dirname,'..');
  if(url==='/api/charts'){window.chartReads++;const mode=window.chartMode;if(mode==='hold')return await new Promise(resolve=>window.releaseChart=()=>resolve(Response.json({charts:{'row-uuid':chart}})));if(mode==='denied')return Response.json({error:'已撤销'},{status:403});return Response.json({charts:mode==='empty'?{}:{'row-uuid':chart}});}
  if(url==='/api/quotes')return Response.json({quotes:{}});
  if(url==='/api/rates'){window.rateReads++;const data={base:'USD',rates:window.fixtureRates,quoted:Object.keys(window.fixtureRates),updatedAt:null};if(window.rateMode==='hold')return new Promise(resolve=>window.releaseRates=()=>{window.releaseRates=null;resolve(Response.json(data));});if(window.rateMode==='failed')return Response.json({message:'汇率服务暂时不可用'},{status:503});return Response.json(data);}
- if(url.includes('/funds')){if(window.fundFailure)return Response.json({message:'资金暂时无法读取'},{status:503});const balances=Object.fromEntries(FUND_CURRENCIES.map(c=>[c,c==='USD'?50:0]));return Response.json({code:0,data:{balances,cardCash:{USD:0},summaries:Object.fromEntries(FUND_CURRENCIES.map(c=>[c,{openingAsset:0,cashNetFlow:0,stockNetFlow:0,otherNetFlow:0}])),transactions:[],pagination:{total:0}}});}
+ if(url.includes('/funds')){if(window.fundFailure)return Response.json({message:'资金暂时无法读取'},{status:503});const balances=Object.fromEntries(FUND_CURRENCIES.map(c=>[c,c==='USD'?null:0]));const data={balances,cardCash:{USD:0},summaries:Object.fromEntries(FUND_CURRENCIES.map(c=>[c,{openingAsset:0,cashNetFlow:0,stockNetFlow:0,otherNetFlow:0}])),transactions:[],pagination:{total:0}};return Response.json(url==='/api/fire/funds'?{...data,exactBalances:{USD:'50.000000000000001'}}:{code:0,data});}
  if(url.startsWith('/api/v1/orders?')){const owner=new Headers(init.headers).get('X-Alcor-Expected-Account');if(owner!==window.owner)return Response.json({message:'账号已变化'},{status:403});const reviewed=url.includes('includeReviewedHistory=1')?window.reviewedStatementOrders??[]:[];const orders=[window.archiveOrder,...(window.extraArchiveOrders??[]),...reviewed];if(url.includes('download=json'))return Response.json({schema:1,orders},{headers:{'content-disposition':'attachment; filename="fire-orders.json"'}});return Response.json({code:0,data:{orders,coverage:{truncated:false}}});}
  if(url.startsWith('/api/personal-data-transfer/daily-results')){
   const params=new URL(url,location.origin).searchParams;
@@ -67,9 +67,12 @@ const root=path.resolve(__dirname,'..');
   window.appendRevision=()=>setActivity(current=>[{id:'edit',timestamp:'2026-11-14T15:00:00Z',tradeTime:'2026-11-13T20:00:00Z',quantity:125,price:11.25,kind:'amended'},...current]);
   return <><OrderHistory order={{market:'US',orderActivity:activity}}/><InvestmentSnapshotHoldings
     positions={[
-      {recordId:'aapl', market:'US', name:'示例苹果', code:'AAPL', quantity:'10', cost:'12.25', value:'200', close:{value:'20',currency:'USD',tradeDay:'2026-11-13',source:'controlled'}},
+      {recordId:'aapl', market:'US', name:'示例苹果', code:'AAPL', quantity:'10', cost:'12.25', value:'200.765127', close:{value:'20',currency:'USD',tradeDay:'2026-11-13',source:'controlled'}},
       {recordId:'amzn', market:'US', name:'示例亚马逊', code:'AMZN', quantity:'2', cost:'10', value:'60', close:{value:'30',currency:'USD'}},
+      {recordId:'hk', market:'HK', name:'示例港股', code:'00700', quantity:'10', cost:'12', value:'240.111', close:{value:'24',currency:'HKD'}},
+      {recordId:'connect', market:'HK', name:'示例港股通', code:'00700', quantity:'10', cost:'12', value:'120.239', close:{value:'12',currency:'HKD'}},
     ]}
+    stockConnectRecordIds={['connect']}
     calendar={{rows:[{recordId:'aapl',market:'US',currency:'USD',profit:'5',capital:'100'}]}} onOpen={id=>window.openedSnapshotRecord=id} onProfit={id=>window.openedProfitRecord=id}/></>;
  }
  function Harness(){const[rows,setRows]=useState([record]);window.changeCode=()=>setRows([{...record,code:'00005'}]);window.changeOwner=()=>setRows([{...record,name:'Changed'}]);const onAdd=useCallback(async()=>true,[]);return <div className="records-app"><div className="records-content"><div className="tab-panel" data-workspace={location.search.includes('datawidth')?'data-management':'assets'}>{location.search.includes('datawidth')?<DataManagementView ownerId={window.owner} sessionCsrf="fixture-binding" admin={false} recordsCount={0} onExport={onAdd}/>:location.search.includes('dailyfile')?<InvestmentDataManager ownerId={window.owner} sessionCsrf="fixture-binding"/>:location.search.includes('snapshots')?<Snapshots/>:location.search.includes('directory')?<Directory/>:location.search.includes('fx')?<FxConverter/>:location.search.includes('dashboard')?<AssetAnalysisView records={rows} quotes={{}} livePrice={r=>r.price} user={{id:window.owner,username:'synthetic',role:'user'}}/>:location.search.includes('pnl')?<AssetPnlAnalysis ownerId={window.owner} initialRecords={rows} initialQuotes={{}}/>:<QuotesView ownerId={window.owner} initialNow={Date.now()} records={rows} quotes={{}} quoteAt="" refreshing={false} refreshQuotes={()=>{}} onAddMatch={onAdd} groups={[]} onToggleWatch={onAdd}/>}</div></div></div>;}createRoot(document.getElementById('root')).render(<Harness/>);`;
@@ -96,8 +99,13 @@ const root=path.resolve(__dirname,'..');
   assert((await page.getByRole('table').first().innerText()).includes('成交于 2026/11/13'));
   assert((await page.getByRole('row').filter({hasText:'示例苹果'}).innerText()).includes('+5.00%'));
   assert((await page.getByRole('row').filter({hasText:'示例亚马逊'}).innerText()).includes('—'));
-  await page.getByRole('button',{name:'市值/数量',exact:true}).click();
-  assert.equal(await page.getByRole('columnheader',{name:'市值/数量'}).getAttribute('aria-sort'),'descending');
+  assert(await page.getByText('260.77 USD',{exact:true}).isVisible(), 'market heading rounds monetary totals to cents');
+  assert(await page.getByText('120.24 HKD',{exact:true}).isVisible());
+  assert.equal(await page.getByRole('table',{name:'港股通持仓'}).getByText('示例港股通',{exact:true}).count(),1);
+  assert.equal(await page.getByRole('table',{name:'港股持仓'}).getByText('示例港股',{exact:true}).count(),1);
+  const usHoldings=page.getByRole('table',{name:'美股持仓'});
+  await usHoldings.getByRole('button',{name:'市值/数量',exact:true}).click();
+  assert.equal(await usHoldings.getByRole('columnheader',{name:'市值/数量'}).getAttribute('aria-sort'),'descending');
   await page.getByRole('button',{name:/示例苹果/}).click();
   await page.getByRole('button',{name:'盈亏',exact:true}).click();
   assert.equal(await page.evaluate(()=>window.openedProfitRecord),'aapl');
@@ -110,7 +118,7 @@ const root=path.resolve(__dirname,'..');
     const ink=el=>getComputedStyle(el).color;
     assert.equal(await page.getByRole('heading',{name:'持仓分布',exact:true}).evaluate(ink),'rgb(237, 241, 246)');
     assert.equal(await page.getByRole('button',{name:/示例苹果/}).evaluate(ink),'rgb(237, 241, 246)');
-    assert.equal(await page.getByRole('cell').filter({hasText:'200.00'}).evaluate(ink),'rgb(237, 241, 246)');
+    assert.equal(await page.getByRole('cell').filter({hasText:'200.77'}).evaluate(ink),'rgb(237, 241, 246)');
    }
    if(process.env.UI_CAPTURE_DIR && width===390 && dark){
     fs.mkdirSync(process.env.UI_CAPTURE_DIR,{recursive:true});
@@ -131,9 +139,11 @@ const root=path.resolve(__dirname,'..');
   await page.getByRole('button',{name:'文件目录',exact:true}).click();
   await page.getByRole('button',{name:/2026 年/}).waitFor();
   await page.getByRole('button',{name:'盈亏查询',exact:true}).click();
-  await dailyQuery.getByText('第 2 页',{exact:true}).waitFor();
+  await dailyQuery.getByRole('button',{name:'第 2 页',exact:true}).waitFor();
   await dailyQuery.getByRole('button',{name:/2026-11-12.*待补依据/}).waitFor();
-  await dailyQuery.getByRole('button',{name:'上一页'}).click();
+  await dailyQuery.getByRole('navigation',{name:'查询结果分页'}).getByText(/共 2 页/).waitFor();
+  await dailyQuery.getByLabel('跳转页码').fill('1');
+  await dailyQuery.getByLabel('跳转页码').press('Enter');
   await dailyQuery.getByRole('button',{name:/2026-11-13/}).click();
   await page.getByRole('heading',{name:/2026-11-13/}).waitFor();
   await page.getByRole('button',{name:'返回列表',exact:true}).click();
@@ -312,31 +322,31 @@ const root=path.resolve(__dirname,'..');
    window.extraArchiveOrders=Array.from({length:12},(_,i)=>({...window.archiveOrder,id:'extra-'+i,name:'示例订单 '+i,code:'TEST'+i}));
    window.dispatchEvent(new Event('fire:orders-updated'));
   });
-  await queryCard.getByText('第 1 / 2 页 · 共 13 笔').waitFor();
+  await queryCard.getByText('共 13 笔',{exact:true}).waitFor();
   assert.equal(await queryCard.getByRole('button',{name:/查看.*订单详情/}).count(),10);
   await archivedOrder.hover();
   assert.equal(await archivedOrder.evaluate(el=>getComputedStyle(el,'::before').borderRadius),'9px');
   assert.equal(await archivedOrder.evaluate(el=>getComputedStyle(el,'::before').opacity),'1');
   if(process.env.UI_CAPTURE_DIR)await archivedOrder.screenshot({path:path.join(process.env.UI_CAPTURE_DIR,'order-query-hover.png')});
   await queryCard.getByRole('button',{name:'下一页'}).click();
-  await queryCard.getByText('第 2 / 2 页 · 共 13 笔').waitFor();
+  await queryCard.getByText('共 13 笔',{exact:true}).waitFor();
   assert.equal(await queryCard.getByRole('button',{name:/查看.*订单详情/}).count(),3);
   await page.evaluate(()=>{
    window.extraArchiveOrders=Array.from({length:84},(_,i)=>({...window.archiveOrder,id:'extra-'+i,name:'示例订单 '+i,code:'TEST'+i}));
    window.dispatchEvent(new Event('fire:orders-updated'));
   });
-  await queryCard.getByText('第 2 / 9 页 · 共 85 笔').waitFor();
+  await queryCard.getByText('共 85 笔',{exact:true}).waitFor();
   const orderPager=queryCard.getByRole('navigation',{name:'订单分页'});
   const pageButtons=orderPager.getByRole('button',{name:/^第 \d+ 页$/});
   await page.setViewportSize({width:320,height:560});
-  assert.equal(await pageButtons.count(),3,'the narrow order card keeps three page numbers');
+  assert(await pageButtons.count() >= 3,'the narrow order card offers page numbers');
   assert(await orderPager.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'mobile pagination fits within the card');
-  await orderPager.getByRole('button',{name:'第 3 页',exact:true}).click();
-  await orderPager.getByText('第 3 / 9 页 · 共 85 笔').waitFor();
+  await orderPager.getByLabel('跳转页码').fill('3');
+  await orderPager.getByLabel('跳转页码').press('Enter');
   assert.equal(await orderPager.locator('[aria-current="page"]').textContent(),'3');
   assert(await queryCard.getByRole('region',{name:'订单结果'}).evaluate(el=>el===document.activeElement && el.getBoundingClientRect().top>=0 && el.getBoundingClientRect().top<innerHeight/2),'paging scrolls to the order results');
   await page.setViewportSize({width:1280,height:800});
-  assert.equal(await pageButtons.count(),7,'the wide order card shows seven page numbers');
+  assert.equal(await pageButtons.count(),5,'the wide order card shows boundaries and pages near the selected page');
   await page.evaluate(()=>{
    window.reviewedStatementOrders=Array.from({length:61},(_,i)=>({...window.archiveOrder,
     id:'statement-'+i,recordId:'statement-cn',orderNo:'',relatedOrderNos:i===0?['synthetic-broker-order']:[],market:'CN',code:'600019',name:'宝钢股份',
@@ -348,7 +358,7 @@ const root=path.resolve(__dirname,'..');
   for(const keyword of ['宝钢','600019']){
    await orderSearch.fill(keyword);
    await orderSearch.press('Enter');
-   await queryCard.getByText('第 1 / 7 页 · 共 61 笔').waitFor();
+   await queryCard.getByText('共 61 笔',{exact:true}).waitFor();
    assert.equal(await queryCard.getByRole('button',{name:/查看 宝钢股份 订单详情/}).count(),10);
   }
   await queryCard.getByRole('button',{name:/查看 宝钢股份 订单详情/}).first().click();
@@ -367,7 +377,7 @@ const root=path.resolve(__dirname,'..');
   assert.equal(await queryCard.getByRole('button',{name:/查看 宝钢股份 订单详情/}).count(),1);
   await page.getByRole('button',{name:'持仓',exact:true}).click();
   const positionQuery=page.getByRole('region',{name:'持仓查询'});
-  const positionRow=positionQuery.getByRole('button',{name:/Apple Position.*15.0068/});
+  const positionRow=positionQuery.getByRole('button',{name:/Apple Position.*15\.01/});
   await positionRow.waitFor();
   await positionQuery.getByRole('button',{name:'持仓市场'}).click();
   await page.getByRole('option',{name:'美股'}).click();

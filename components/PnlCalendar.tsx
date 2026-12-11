@@ -96,7 +96,7 @@ export interface PnlCalendarProps {
   formatCompact: (usd: number) => string;
   /** 375px 七列月历里的超窄金额；未传时沿用 formatCompact。 */
   formatNarrow?: (usd: number) => string;
-  onDayClick: (date: string) => void;
+  onDayClick?: (date: string) => void;
   dayDetail: { date: string; rows: CalendarDayRow[] } | null;
   onDayDetailClose: () => void;
   /** 当日明细行前面的股票图标（key 形态 `市场:代码`，与全站一致） */
@@ -105,6 +105,7 @@ export interface PnlCalendarProps {
   renderMarketBadge?: (row: CalendarDayRow) => ReactNode;
   className?: string;
   title?: string;
+  basisNotice?: string;
 }
 
 export default function PnlCalendar({
@@ -128,7 +129,8 @@ export default function PnlCalendar({
   stockIcons,
   renderMarketBadge,
   className = "card p-5",
-  title = "收益日历"
+  title = "收益日历",
+  basisNotice
 }: PnlCalendarProps) {
   const [marketMenuOpen, setMarketMenuOpen] = useState(false);
   const [daySelection, setDaySelection] = useState<{ date: string; mode: "profit" | "loss" } | null>(null);
@@ -224,6 +226,7 @@ export default function PnlCalendar({
         </div>
       </div>
 
+      {basisNotice && <p className="mt-3 text-xs text-muted">{basisNotice}</p>}
       {loading && days.every((cell) => !cell || cell.pnl === 0) ? (
         <div className="mt-4 grid grid-cols-7 gap-[3px] sm:gap-2" aria-hidden>
           {Array.from({ length: 28 }).map((_, i) => (
@@ -259,8 +262,9 @@ export default function PnlCalendar({
                   key={index}
                   type="button"
                   data-capsule="off"
-                  onClick={() => cell.available !== false && onDayClick(`${month.y}-${String(month.m).padStart(2, "0")}-${String(cell.day).padStart(2, "0")}`)}
-                  title={cell.available === false ? "当日盈亏依据不足" : "点击查看当日每只股票盈亏"}
+                  onClick={() => cell.available !== false && onDayClick?.(`${month.y}-${String(month.m).padStart(2, "0")}-${String(cell.day).padStart(2, "0")}`)}
+                  title={cell.available === false ? "当日盈亏依据不足" : onDayClick ? "点击查看当日每只股票盈亏" : "已核验的日终盈亏"}
+                  aria-disabled={cell.available === false || !onDayClick || undefined}
                   className={`flex min-h-[52px] min-w-0 flex-col items-center justify-center overflow-hidden rounded-lg px-0.5 transition hover:ring-1 hover:ring-edge-strong sm:min-h-20 sm:rounded-xl ${cell.pnl > 0 ? "bg-up-bg text-up" : cell.pnl < 0 ? "bg-down-bg text-down" : "text-muted hover:bg-bg-gray"}`}
                 >
                   <b className="text-sm text-ink">{String(cell.day).padStart(2, "0")}</b>

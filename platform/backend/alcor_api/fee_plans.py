@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 
 from .broker_accounts import broker_account
 from .cash_ledger import CashLedger, fingerprint
+from .db import locked_read_snapshot
 from .fee_rules import day, number
 from .security import digest, lock_mutation_identity
 
@@ -297,9 +298,9 @@ class FeePlans:
 
     async def legacy_fields(self, who):
         from .account_signals import guard
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            await guard(conn,who,"portfolio.read")
+            await guard(conn,who,"portfolio.read",read_only=True)
             return await self.legacy_fields_on_connection(conn,who)
 
     async def legacy_fields_on_connection(self,conn,who):

@@ -18,7 +18,7 @@ const fixture=(n=10)=>({closes:{row:[{d:'2026-10-01',c:n},{d:'2026-10-02',c:n+1}
  now+=300001;assert.equal(peekPortfolioBundle(330,{...scope,signature:'s4'}),null,'expired snapshots are not restored');
  assert.deepEqual(Array.from(normalizeCloses([{d:'2026-01-01',c:10},{d:'2026-01-01',c:11},{d:'2026-01-02',c:null},{d:'2026-01-03',c:0},{d:'2026-01-04',c:12}]).map(p=>p.d)),['2026-01-04']);
  assert.deepEqual(Array.from(normalizeCloses([{d:'2026-02-30',c:12},{d:'0000-01-01',c:12},{d:'2026-02-28',c:true},{d:'2024-02-29',c:12}]).map(p=>p.d)),['2024-02-29'],'only real calendar dates and observed numbers enter history');
- const {verifiedAssetDays,buildVerifiedAssetTrend}=load('assetAnalysisTrend');
+ const {verifiedAssetDays,buildVerifiedAssetTrend,settledPnlCalendar}=load('assetAnalysisTrend');
  const settled={accountId:'42',basis:'settled_real_ledger_v1',items:[
    {day:'2026-10-06',equity:'0',prior:null,pnl:null,retired:false,rates:{HKD:8}},
    {day:'2026-10-05',equity:'450',prior:'260',pnl:'190',retired:true,rates:{HKD:8}},
@@ -28,6 +28,11 @@ const fixture=(n=10)=>({closes:{row:[{d:'2026-10-01',c:n},{d:'2026-10-02',c:n+1}
  ]};
  assert.throws(()=>verifiedAssetDays(settled,'other'),/响应无效/);
  const verified=verifiedAssetDays(settled,'42');
+ const calendar=settledPnlCalendar(verified,2026,10,'month');
+ assert.equal(calendar.days.find(cell=>cell?.day===3).pnl,20);
+ assert.equal(calendar.days.find(cell=>cell?.day===2).available,false);
+ assert(Number.isNaN(calendar.months[9].pnl),'incomplete months cannot be presented as a total');
+ assert.equal(settledPnlCalendar(verified,2026,11,'month'),null);
  const index=[{d:'2026-10-01',c:100},{d:'2026-10-04',c:120}];
  const daily=buildVerifiedAssetTrend(verified,index,'2026-10-01','2026-10-06','HKD','time');
  assert.deepEqual(Array.from(daily.absolute.portfolio),[750,1716,null,null,0],'frozen FX, retired days, and known zero are distinct');

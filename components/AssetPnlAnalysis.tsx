@@ -190,7 +190,7 @@ export default function AssetPnlAnalysis({
         .filter((entry) => entry[1].length > 0)
     )
   );
-  const [benchCloses, setBenchCloses] = useState<CloseItem[]>([]);
+  const [benchmark, setBenchmark] = useState<{ key: string; closes: CloseItem[] } | null>(null);
   const [loading, setLoading] = useState(initialRecords === undefined);
   const [klineLoading, setKlineLoading] = useState(!warmBundle);
   const [loadError, setLoadError] = useState("");
@@ -209,6 +209,8 @@ export default function AssetPnlAnalysis({
   const { currency: displayCurrency, setCurrency: setDisplayCurrency } = useDisplayCurrency();
   // 基准 / 加权方式：走 usePersistedState（自动镜像到 cookie），刷新首帧就是用户选的那个，不会先闪默认
   const [benchKey, setBenchKey] = usePersistedState<string>("fire:asset-pnl-bench", "spy");
+  const benchmarkReadKey = JSON.stringify([ownerId, benchKey, readRevision]);
+  const benchCloses = useMemo(() => benchmark?.key === benchmarkReadKey ? benchmark.closes : [], [benchmark, benchmarkReadKey]);
   const [weighting, setWeighting] = usePersistedState<"simple" | "time">("fire:asset-pnl-weighting", "simple");
   const [currencyMenuOpen, setCurrencyMenuOpen] = useState(false);
   const [benchOpen, setBenchOpen] = useState(false);
@@ -231,7 +233,7 @@ export default function AssetPnlAnalysis({
     setAllRecords(initialRecordsRef.current ?? []);
     setRecords((initialRecordsRef.current ?? []).filter(record => Number(record.qty) > 0));
     setQuotes(privateReadEpoch() === initialEpoch.current ? initialQuotesRef.current ?? {} : {});
-    setOrders(warm?.orders ?? []); setClosesMap(warm?.closes ?? {}); setBenchCloses([]);
+    setOrders(warm?.orders ?? []); setClosesMap(warm?.closes ?? {}); setBenchmark(null);
     setHistoryReady(Boolean(warm));
   }, [ownerId,signature,readRevision]);
 
@@ -262,7 +264,7 @@ export default function AssetPnlAnalysis({
       } catch (error) {
         if (controller.signal.aborted) return;
         if (error instanceof PlatformRequestError && [401,403].includes(error.status ?? 0)) {
-          setAllRecords([]); setRecords([]); setQuotes({}); setOrders([]); setClosesMap({}); setBenchCloses([]); setHistoryReady(false);
+          setAllRecords([]); setRecords([]); setQuotes({}); setOrders([]); setClosesMap({}); setBenchmark(null); setHistoryReady(false);
         }
         setLoadError(error instanceof Error ? error.message : "资产盈亏数据加载失败");
       } finally { if (!controller.signal.aborted) { setLoading(false); setKlineLoading(false); } }
@@ -274,12 +276,11 @@ export default function AssetPnlAnalysis({
     if (!foreground) return;
     const controller = new AbortController();
     const bench = BENCHMARKS.find(item => item.key === benchKey) || BENCHMARKS[0];
-    setBenchCloses([]);
     void fetchBenchmarkKline(bench.market,bench.code,330,bench.index,{ownerId,signal:controller.signal}).then(items => {
-      if (!controller.signal.aborted) setBenchCloses(items);
-    }).catch(() => { if (!controller.signal.aborted) setBenchCloses([]); });
+      if (!controller.signal.aborted) setBenchmark({ key: benchmarkReadKey, closes: items });
+    }).catch(() => { if (!controller.signal.aborted) setBenchmark(null); });
     return () => controller.abort();
-  }, [ownerId,benchKey,readRevision,foreground]);
+  }, [ownerId,benchKey,benchmarkReadKey,foreground]);
 
   const toUsd = (marketKey: string, value: number) => {
     const iso = MARKET_CURRENCY[marketKey];

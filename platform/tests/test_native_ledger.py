@@ -342,7 +342,10 @@ async def test_backdated_trade_changes_all_views_once_across_devices(client, adm
 
         with monkeypatch.context() as unavailable:
             unavailable.setattr(legacy_registered_cash, 'read_registered_cash', unreadable_historical_cash)
-            assert (await web.get('/api/fire/funds')).json()['balances'] == {'USD': -4501.05}
+            funds = await web.get('/api/fire/funds')
+            assert funds.json()['balances'] == {'USD': -4501.05}
+            assert funds.json()['exactBalances'] == {'USD': '-4501.05'}
+            assert (await web.get('/api/fire/funds', headers={'X-Alcor-Expected-Account': 'other'})).status_code == 403
             for suffix in ('?balancesOnly=1', '?limit=1'):
                 assert (await data(web.get('/api/v1/funds' + suffix)))['balances'] == {'USD': -4501.05}
         assert (await web.get('/api/records')).json()[0]['qty'] == 33

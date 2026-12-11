@@ -102,15 +102,18 @@ async def fx_inputs(conn, currencies, day, cutoff):
         INSERT INTO portfolio_daily_fx_fixings(valuation_day,currency,observation_id)
         SELECT DISTINCT ON (v.currency) %s::date,v.currency,o.id
         FROM fx_observations o JOIN fx_values v ON v.observation_id=o.id
-        WHERE o.base_currency='USD' AND o.observation_date BETWEEN %s AND %s AND v.currency=ANY(%s)
+        WHERE o.base_currency='USD' AND COALESCE(o.observation_date,(o.source_instant AT TIME ZONE 'UTC')::date)
+            BETWEEN %s AND %s AND v.currency=ANY(%s)
           AND (o.source_instant IS NULL OR o.source_instant<%s)
           AND NOT EXISTS(SELECT 1 FROM portfolio_daily_fx_fixings f WHERE f.valuation_day=%s AND f.currency=v.currency)
-        ORDER BY v.currency,o.observation_date DESC,o.received_at DESC,o.id DESC
+        ORDER BY v.currency,COALESCE(o.observation_date,(o.source_instant AT TIME ZONE 'UTC')::date) DESC,
+                 o.source_instant DESC NULLS LAST,o.received_at DESC,o.id DESC
         ON CONFLICT(valuation_day,currency) DO NOTHING
     """, (day, oldest, day, requested, cutoff, day))
     rows = await (await conn.execute("""
         SELECT v.currency,v.rate,o.id,o.provider,o.provider_revision,
-               o.received_at,o.observation_date,o.raw_sha256,f.frozen_at
+               o.received_at,COALESCE(o.observation_date,(o.source_instant AT TIME ZONE 'UTC')::date) AS observation_date,
+               o.raw_sha256,f.frozen_at
         FROM portfolio_daily_fx_fixings f JOIN fx_observations o ON o.id=f.observation_id
         JOIN fx_values v ON v.observation_id=f.observation_id AND v.currency=f.currency
         WHERE f.valuation_day=%s AND f.currency=ANY(%s) ORDER BY f.currency
@@ -440,6 +443,42 @@ async def daily_result_loop(db, history, stop, ready):
             pass
 
 
+async def stock_connect_positions(conn, owner, result):
+    """Read the account market from the exact retained position revision."""
+    positions = [row for row in result["positions"] if row["market"] == "HK"]
+    if not positions:
+        return []
+    connected = set()
+    native_revision = result.get("nativeLedgerRevision")
+    if native_revision is not None and any(row["source"] == "native_ledger" for row in positions):
+        native = await (await conn.execute("""
+            SELECT positions FROM native_ledger_valuation_inputs
+            WHERE owner_id=%s AND revision=%s AND recorded_at<%s
+        """, (owner, native_revision, datetime.fromisoformat(result["cutoff"])))).fetchone()
+        by_id = {row["recordId"]: row for row in native["positions"]} if native else {}
+        for row in positions:
+            original = by_id.get(row["recordId"]) if row["source"] == "native_ledger" else None
+            if (original and original["market"] == "HK" and original.get("accountMarket") == "CN"
+                    and original["code"] == row["code"] and original["brokerAccountId"] == row["brokerAccountId"]):
+                connected.add(row["recordId"])
+    legacy = [row for row in positions if row["source"] != "native_ledger" and row["recordRevision"] is not None]
+    if legacy:
+        values = await (await conn.execute("""
+            SELECT wanted.id FROM unnest(%s::text[],%s::bigint[],%s::text[],%s::text[])
+                AS wanted(id,revision,code,account_id)
+            WHERE EXISTS (
+                SELECT 1 FROM portfolio_record_versions h WHERE h.owner_id=%s
+                    AND h.record_id=wanted.id AND h.revision=wanted.revision
+                    AND h.current_value->>'market'='HK' AND h.current_value->>'code'=wanted.code
+                    AND (h.current_value->>'broker_account_id') IS NOT DISTINCT FROM wanted.account_id
+                    AND h.current_value->>'account_market'='CN'
+            )
+        """, ([row["recordId"] for row in legacy], [row["recordRevision"] for row in legacy],
+              [row["code"] for row in legacy], [row["brokerAccountId"] for row in legacy], owner))).fetchall()
+        connected.update(row["id"] for row in values)
+    return sorted(connected)
+
+
 def mount_portfolio_daily(app, db, authority):
     @app.get("/api/v2/investment-files/daily-results", operation_id="native_investment_files_daily_results")
     @app.get("/api/personal-data-transfer/daily-results", operation_id="portfolio_daily_results")
@@ -490,6 +529,8 @@ def mount_portfolio_daily(app, db, authority):
                             raise HTTPException(409, "该版快照的行情来源目前不可查看") from None
                     value = {**selected["result"], "revision": selected["revision"], "capturedAt": selected["captured_at"],
                              "inputSha256": selected["input_sha256"], "revisions": revisions}
+                    if request.url.path == "/api/personal-data-transfer/daily-results":
+                        value["stockConnectRecordIds"] = await stock_connect_positions(conn, who.id, selected["result"])
                 else:
                     first = date(year, month, 1) if month is not None else None
                     end = (first.replace(day=28) + 4 * DAY).replace(day=1) if first else None

@@ -1,5 +1,6 @@
 import { validObservedDate } from "./observedDate";
 import type { SeriesClose } from "./portfolioSeries";
+import type { CalendarDayCell, CalendarYearCell } from "./pnlCalendar";
 
 interface VerifiedDay {
   day: string;
@@ -7,6 +8,7 @@ interface VerifiedDay {
   prior: number | null;
   pnl: number | null;
   rates: Record<string, unknown>;
+  missingFx: string[];
 }
 
 export interface ObservedTrend {
@@ -42,9 +44,49 @@ export function verifiedAssetDays(payload: unknown, ownerId: string): VerifiedDa
       prior: usable ? observedNumber(row.prior) : null,
       pnl: usable ? observedNumber(row.pnl) : null,
       rates,
+      missingFx: Array.isArray(row.missingFx) ? row.missingFx.filter((code): code is string => typeof code === "string" && /^[A-Z]{3}$/.test(code)) : [],
     });
   }
   return [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
+}
+
+/** Calendar amounts use the same official daily observations as the portfolio trend. */
+export function settledPnlCalendar(days: VerifiedDay[], year: number, month: number, view: "year" | "month") {
+  const prefix = `${year}-`;
+  const months = new Map<number, Map<number, VerifiedDay>>();
+  for (const row of days) {
+    if (!row.day.startsWith(prefix) || row.pnl === null) continue;
+    const monthNumber = Number(row.day.slice(5, 7));
+    let byDate = months.get(monthNumber);
+    if (!byDate) {
+      byDate = new Map();
+      months.set(monthNumber, byDate);
+    }
+    byDate.set(Number(row.day.slice(8, 10)), row);
+  }
+  const selected = months.get(month);
+  if (view === "month" ? !selected : !months.size) return null;
+  const cells: (CalendarDayCell | null)[] = Array.from({ length: new Date(year, month - 1, 1).getDay() }, () => null);
+  for (let day = 1; day <= new Date(year, month, 0).getDate(); day++) {
+    const row = selected?.get(day);
+    const pnl = row?.pnl ?? null;
+    const prior = row?.prior ?? null;
+    cells.push({ day, pnl: pnl ?? 0, pct: pnl !== null && prior !== null && prior > 0 ? pnl / prior * 100 : null, available: pnl !== null });
+  }
+  const totals: CalendarYearCell[] = Array.from({ length: 12 }, (_, index) => {
+    const m = index + 1;
+    const rows = months.get(m);
+    if (!rows || rows.size !== new Date(year, m, 0).getDate()) {
+      return { m, pnl: Number.NaN, pct: null, active: m === month };
+    }
+    let pnl = 0, factor = 1;
+    for (const { pnl: amount, prior } of rows.values()) {
+      pnl += amount!;
+      factor *= prior !== null && prior > 0 ? 1 + amount! / prior : Number.NaN;
+    }
+    return { m, pnl, pct: Number.isFinite(factor) ? (factor - 1) * 100 : null, active: m === month };
+  });
+  return { days: cells, months: totals };
 }
 
 function nextDay(day: string) {

@@ -5,10 +5,12 @@ const esbuild = require('esbuild'), ts = require('typescript'), postcss = requir
 const { chromium } = require('@playwright/test');
 const root = path.resolve(__dirname, '..');
 const fixture = `
-import React,{useEffect} from 'react';
+import React,{useEffect,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import BackupRecoveryView from '@/components/views/BackupRecoveryView';
 import PersonalHome from '@/components/PersonalHome';
+import ApiRequests from '@/components/ApiRequests';
+import {WorkspaceActiveContext} from '@/lib/workspacePanel';
 import PlatformBackups from '@/components/PlatformBackups';
 import SafeAssetImage from '@/components/SafeAssetImage';
 import {useAssetIcons,ensureStockIcons,primeStockIconCache} from '@/lib/useAssetIcons';
@@ -32,6 +34,17 @@ const originalFetch=window.fetch.bind(window);
 window.fetch=async(input,init={})=>{
  const url=new URL(String(input),location.href),method=init.method||'GET';state.calls.push({path:url.pathname+url.search,method});
  if(method!=='GET')throw Error('Fixture forbids writes: '+method+' '+url.pathname);
+ if(url.pathname==='/api/request-logs') {
+  if(state.logDenied)return Response.json({code:40301,message:'需要管理员权限'},{status:403});
+  const row={id:1,at:Date.now(),path:'/api/app/quotes',method:'POST',source:'ios',status:200,duration:350};
+  const total=state.logCount||12;
+  const payload={code:0,data:{revision:1,today:'2026-12-11',summary:{total,errors:0,serverErrors:0,averageMs:350,sources:{ios:total,web:0,app:0,other:0}},chart:[],chartUnit:'hour',endpoints:[],logs:[row],pagination:{page:1,pageSize:10,total,anchor:0},heatmap:{},detailFrom:0}};
+  if(state.holdLogs)return new Promise((resolve,reject)=>{
+   state.releaseLogs=()=>resolve(Response.json(payload));
+   init.signal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')),{once:true});
+  });
+  return Response.json(payload);
+ }
  if(url.pathname==='/api/fire/session')return Response.json(state.authStatus?{error:'会话已失效'}:{...identity,instance_id:state.instance},{status:state.authStatus||200});
  if(url.pathname.endsWith('/conversion')){
   state.contextReads++;
@@ -58,18 +71,23 @@ window.fetch=async(input,init={})=>{
 };
 state.visibility=hidden=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});document.dispatchEvent(new Event('visibilitychange'));};
 function StockPreview(){primeStockIconCache({});const{stockIcons}=useAssetIcons(['stock']);(state.iconRenders??=[]).push(['US:ROBN','HK:700'].map(key=>stockIcons[key]||null));useEffect(()=>{void ensureStockIcons([{market:'US',code:'ROBN'},{market:'HK',code:'700'}]);},[]);return <div>{['US:ROBN','HK:700'].map(key=><div data-stock={key} key={key}><SafeAssetImage src={stockIcons[key]} fallback={<span>占位</span>}/></div>)}</div>;}
+function LogWorkspace(){
+ const [active,setActive]=useState(true);
+ return <><button onClick={()=>setActive(false)}>离开日志</button><button onClick={()=>setActive(true)}>返回日志</button>
+  <section hidden={!active}><WorkspaceActiveContext.Provider value={active}><ApiRequests/></WorkspaceActiveContext.Provider></section></>;
+}
 const mode=new URLSearchParams(location.search).get('view');
 if(mode==='icons-seeded')primeStockIconCache({'US:HOOD':'/fixture-icon.svg?v=1','HK:00700':'/fixture-icon.svg?v=1'});
-createRoot(document.getElementById('root')).render(mode==='backup'?<PlatformBackups ownerId={user.id} buttonOnly/>:mode==='profile'?<PersonalHome user={user} initial={{profile,activity}}/>:(mode==='icons'||mode==='icons-seeded')?<StockPreview/>:<BackupRecoveryView ownerId={user.id} initial={{identity,connections,backups:{items:[],configured:true,key_fingerprint:'fixture'},preparations:[preparation],preparation}} initialNow={Date.now()}/>);
+createRoot(document.getElementById('root')).render(mode==='logs'?<LogWorkspace/>:mode==='backup'?<PlatformBackups ownerId={user.id} buttonOnly/>:mode==='profile'?<PersonalHome user={user} initial={{profile,activity}}/>:(mode==='icons'||mode==='icons-seeded')?<StockPreview/>:<BackupRecoveryView ownerId={user.id} initial={{identity,connections,backups:{items:[],configured:true,key_fingerprint:'fixture'},preparations:[preparation],preparation}} initialNow={Date.now()}/>);
 `;
-const workspaceMock = `import {useCallback,useMemo} from 'react';export const useWorkspaceActive=()=>true;export const useWorkspaceLocationGuard=()=>useCallback(()=>true,[]);export const useWorkspaceSearchParams=()=>useMemo(()=>new URLSearchParams(window.location.search),[]);`;
+const workspaceMock = `import {createContext,useCallback,useContext,useMemo} from 'react';export const WorkspaceActiveContext=createContext(true);export const useWorkspaceActive=()=>useContext(WorkspaceActiveContext);export const useWorkspaceLocationGuard=()=>useCallback(()=>true,[]);export const useWorkspaceSearchParams=()=>useMemo(()=>new URLSearchParams(window.location.search),[]);`;
 (async()=>{
  const output=fs.mkdtempSync(path.join(os.tmpdir(),'alcor-foreground-profile-'));
  const mod={exports:{}};new Function('exports','require',ts.transpileModule(fs.readFileSync(path.join(root,'tailwind.config.ts'),'utf8'),{compilerOptions:{module:1}}).outputText)(mod.exports,require);
  const css=await postcss([tailwind({...mod.exports.default,content:[path.join(root,'components/**/*.{tsx,ts}')]})]).process(fs.readFileSync(path.join(root,'app/globals.css'),'utf8'),{from:path.join(root,'app/globals.css')});
  const bundledCss=await esbuild.build({stdin:{contents:css.css+fs.readFileSync(path.join(root,'styles/palettes.css'),'utf8')+fs.readFileSync(path.join(root,'styles/capsules.css'),'utf8'),resolveDir:path.join(root,'app'),loader:'css'},bundle:true,write:false,external:['*.woff2','*.woff','*.png','*.jpg','*.svg','*.webp']});
  const aliases={'@':root};if(process.env.UI_BASELINE){for(const name of ['DatabaseMigrationConversion','PersonalHome'])aliases['@/components/'+name]=path.join(process.env.UI_BASELINE,name+'.tsx');}
- const built=await esbuild.build({nodePaths:[path.join(root,'node_modules')],stdin:{contents:fixture,resolveDir:root,loader:'tsx'},bundle:true,write:false,jsx:'automatic',format:'iife',alias:aliases,define:{'process.env.NODE_ENV':'"production"'},plugins:[{name:'isolated-workspace',setup(build){build.onResolve({filter:/^(?:@\/lib\/workspacePanel|.*\/workspacePanel)$/},()=>({path:'workspace',namespace:'mock'}));build.onLoad({filter:/.*/,namespace:'mock'},()=>({contents:workspaceMock,loader:'jsx',resolveDir:root}));}}]});
+ const built=await esbuild.build({nodePaths:[path.join(root,'node_modules')],stdin:{contents:fixture,resolveDir:root,loader:'tsx'},bundle:true,write:false,jsx:'automatic',format:'iife',alias:aliases,define:{'process.env.NODE_ENV':'"production"'},plugins:[{name:'isolated-workspace',setup(build){build.onResolve({filter:/^(?:@\/lib\/workspacePanel|.*\/workspacePanel)$/},()=>({path:'workspace',namespace:'mock'}));build.onResolve({filter:/^next\/link$/},()=>({path:'link',namespace:'mock'}));build.onLoad({filter:/.*/,namespace:'mock'},({path})=>({contents:path==='link'?'export default function Link(props){return <a {...props}/>;}':workspaceMock,loader:'jsx',resolveDir:root}));}}]});
  const palette={exports:{}};new Function('exports',ts.transpileModule(fs.readFileSync(path.join(root,'lib/palettes.ts'),'utf8'),{compilerOptions:{module:1}}).outputText)(palette.exports);
  const vars=Object.entries(palette.exports.paletteVariables('neutral')).map(([k,v])=>k+':'+v).join(';');
  const image='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 400"><rect width="940" height="400" fill="#b6d2de"/><path d="M0 350L350 0 940 370V400H0Z" fill="#496677"/><path d="M350 0L200 150 380 110 510 160Z" fill="#f0f7fa"/><text x="470" y="215" fill="white" text-anchor="middle" font-size="40">BANNER</text></svg>';
@@ -80,6 +98,24 @@ const workspaceMock = `import {useCallback,useMemo} from 'react';export const us
   const executablePath=process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||(process.platform==='darwin'&&fs.existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':undefined);
   browser=await chromium.launch({executablePath,headless:true});const page=await browser.newPage({viewport:{width:1280,height:900},reducedMotion:'reduce'});const errors=[];page.on('pageerror',e=>errors.push(e.message));
   const base='http://127.0.0.1:'+server.address().port;
+  await page.goto(base+'/?view=logs&rSource=ios');
+  const logRows=page.locator('.rq-records tbody tr:not(.rq-placeholder)');
+  const refresh=page.getByRole('button',{name:'刷新请求日志',exact:true});
+  await logRows.waitFor();
+  await page.getByRole('button',{name:'离开日志'}).click();
+  await page.evaluate(()=>{window.fixture.holdLogs=true;window.fixture.logCount=13;});
+  await page.getByRole('button',{name:'返回日志'}).click();
+  assert.equal(await logRows.count(),1,'return navigation renders the saved log immediately');
+  await refresh.click();
+  await page.waitForFunction(()=>Boolean(window.fixture.releaseLogs));
+  assert.equal(await logRows.count(),1,'slow refresh does not replace real rows with placeholders');
+  await page.evaluate(()=>{window.fixture.holdLogs=false;window.fixture.releaseLogs();});
+  await page.locator('.rq-count').filter({hasText:'13'}).waitFor();
+  await page.evaluate(()=>{window.fixture.logDenied=true;});
+  await refresh.click();
+  await page.getByRole('alert').filter({hasText:'需要管理员权限'}).waitFor();
+  assert.equal(await logRows.count(),0,'permission revocation clears the saved log');
+  console.log('PASS log sidebar return retains rows, refresh replaces them and authorization loss clears them');
   const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
   const migrationUrl=base+'/?'+new URLSearchParams({tab:'migration',migrationStep:'conversion',migrationRequest:id(3),conversionRequest:id(5),portfolioRequest:id(7),historyRequest:id(10)});
   await page.goto(base+'/?view=backup&backupRequest='+id(12));

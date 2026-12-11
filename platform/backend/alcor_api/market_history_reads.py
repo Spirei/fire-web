@@ -18,6 +18,10 @@ class HistoryUnavailable(HTTPException):
     """The requested authorized history has no collected facts."""
 
 
+class HistoryWindowEmpty(HistoryUnavailable):
+    """The requested source exists, but a narrowed read found no observations."""
+
+
 class LicensedHistory:
     def __init__(self, authority, *, automatic=False):
         self.authority, self.db = authority, authority.db
@@ -123,7 +127,8 @@ class LicensedHistory:
                 )
             ).fetchall()
             if not rows:
-                raise HistoryUnavailable(503, "该口径历史尚无已采集记录")
+                error = HistoryWindowEmpty if fact_window is not None else HistoryUnavailable
+                raise error(503, "该口径历史尚无已采集记录")
             from .market_history_evidence import load_history_evidence, verify_history_evidence
             with measure("history_evidence_load"):
                 evidence = await load_history_evidence(conn, who.id, revision, rows)
@@ -144,18 +149,46 @@ class LicensedHistory:
                 raise HTTPException(409, "历史来源或展示口径已变化，请重新读取")
         return list(reversed(rows)), policy, query, str(revision)
 
-    async def choices(self, conn, owner, market, symbol, *, frame, adjust, instrument, session, kind, revision=None, prefer_full=False):
-        streams = await (await conn.execute("""WITH matching AS (
-            SELECT DISTINCT ON(source_revision,query->>'adjust') source_revision, query FROM market_streams WHERE owner_id=%s
-            AND query->>'kind'=%s AND query->>'frame'=%s AND query->>'market'=%s AND query->>'code'=%s
-            AND (%s::text IS NULL OR query->>'adjust'=%s) AND query->>'session'=%s AND query->>'instrument'=%s
-            AND (%s::uuid IS NULL OR source_revision=%s) ORDER BY source_revision,query->>'adjust',id LIMIT 1001
-            ), current_configs AS (""" + self.authority._CURRENT_CONFIG + """)
-            SELECT m.source_revision,m.query,c.* FROM matching m
+    async def daily_equity_streams(self, conn, owner, symbols, adjust):
+        """Load bounded daily stream candidates by security in one round trip."""
+        if not symbols:
+            return {}
+        markets, codes = zip(*symbols)
+        rows = await (await conn.execute("""WITH current_configs AS (""" + self.authority._CURRENT_CONFIG + """)
+            SELECT wanted.market,wanted.code,m.source_revision,m.query,c.*
+            FROM unnest(%s::text[],%s::text[]) AS wanted(market,code)
+            CROSS JOIN LATERAL (
+                SELECT DISTINCT ON(source_revision,query->>'adjust') source_revision,query
+                FROM market_streams WHERE owner_id=%s AND query->>'kind'='bars' AND query->>'frame'='day'
+                  AND query->>'market'=wanted.market AND query->>'code'=wanted.code
+                  AND (%s::text IS NULL OR query->>'adjust'=%s)
+                  AND query->>'session'='REGULAR' AND query->>'instrument'='equity'
+                ORDER BY source_revision,query->>'adjust',id LIMIT 1001
+            ) m
             LEFT JOIN current_configs c ON c.revision=m.source_revision
-            ORDER BY m.source_revision,m.query->>'adjust'""",
-            (owner, kind, frame, market, symbol, adjust, adjust, session, instrument, revision, revision,
-             owner, self.db.settings.instance_id))).fetchall()
+            ORDER BY wanted.market,wanted.code,m.source_revision,m.query->>'adjust'""",
+            (owner, self.db.settings.instance_id, list(markets), list(codes), owner, adjust, adjust),
+        )).fetchall()
+        grouped = {}
+        for row in rows:
+            grouped.setdefault((row["market"], row["code"]), []).append(row)
+        return grouped
+
+    async def choices(self, conn, owner, market, symbol, *, frame, adjust, instrument, session, kind, revision=None, prefer_full=False, preloaded_streams=None):
+        if preloaded_streams is None:
+            streams = await (await conn.execute("""WITH matching AS (
+                SELECT DISTINCT ON(source_revision,query->>'adjust') source_revision, query FROM market_streams WHERE owner_id=%s
+                AND query->>'kind'=%s AND query->>'frame'=%s AND query->>'market'=%s AND query->>'code'=%s
+                AND (%s::text IS NULL OR query->>'adjust'=%s) AND query->>'session'=%s AND query->>'instrument'=%s
+                AND (%s::uuid IS NULL OR source_revision=%s) ORDER BY source_revision,query->>'adjust',id LIMIT 1001
+                ), current_configs AS (""" + self.authority._CURRENT_CONFIG + """)
+                SELECT m.source_revision,m.query,c.* FROM matching m
+                LEFT JOIN current_configs c ON c.revision=m.source_revision
+                ORDER BY m.source_revision,m.query->>'adjust'""",
+                (owner, kind, frame, market, symbol, adjust, adjust, session, instrument, revision, revision,
+                 owner, self.db.settings.instance_id))).fetchall()
+        else:
+            streams = preloaded_streams
         if len(streams) > 1000:
             raise HTTPException(503, "历史来源目录超过读取预算")
         choices, retained = {}, {}

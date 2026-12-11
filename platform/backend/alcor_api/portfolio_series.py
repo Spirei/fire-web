@@ -142,6 +142,13 @@ class PortfolioSeries:
             fees={row['trade_id']:row['new_fees'] for row in corrections}
             orders,missing,closes,heads=[],[],{},[]
             public_records=[]
+            preloaded = None
+            if revision is None and 1 < len(records) and len(records) * days <= 24000:
+                symbols = sorted({(row["market"], row["code"]) for row in records
+                                  if row["market"] in ZONES and row["deleted_at"] is None
+                                  and (grouped.get(row["id"]) or (row["qty"] is not None and row["qty"] > 0))})
+                if len(symbols) > 1:
+                    preloaded = await self.history.daily_equity_streams(conn, who.id, symbols, adjust)
             for record in records:
                 rid=record['id'];history=grouped[rid]
                 actual_fees={row['id']:fees[row['id']] for row in history if row['id'] in fees and not row['actual_fee_pending']}
@@ -175,7 +182,8 @@ class PortfolioSeries:
                     missing.append({'recordId':rid,'domain':'closes','state':'response_point_budget'});continue
                 if record['market'] not in ZONES:
                     missing.append({'recordId':rid,'domain':'closes','state':'unsupported_market'});continue
-                choices,retained=await self.history.choices(conn,who.id,record['market'],record['code'],frame='day',adjust=adjust,instrument='equity',session='REGULAR',kind='bars',revision=revision)
+                choices,retained=await self.history.choices(conn,who.id,record['market'],record['code'],frame='day',adjust=adjust,instrument='equity',session='REGULAR',kind='bars',revision=revision,
+                    preloaded_streams=None if preloaded is None else preloaded.get((record['market'],record['code']), []))
                 if len(choices)!=1:
                     missing.append({'recordId':rid,'domain':'closes','state':'ambiguous_source_or_adjustment' if choices else 'retained_unavailable' if retained else 'missing_observations'});continue
                 (source,series),(policy,query)=next(iter(choices.items()))

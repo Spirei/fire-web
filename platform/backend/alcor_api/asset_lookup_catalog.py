@@ -11,6 +11,7 @@ from psycopg.types.json import Jsonb
 
 from .admin_attachments import iso
 from .asset_lookup_contract import image_key, lookup_codes, manifest
+from .db import locked_read_snapshot
 from .security import lock_mutation_identity
 from .shared_attachment_media import open_original, stat_original
 
@@ -39,7 +40,9 @@ class AssetCatalog:
 
     @asynccontextmanager
     async def context(self, who=None, write=False, *, connection=None):
-        async with self.connection(connection) as conn, conn.transaction():
+        async with self.connection(connection) as conn, (
+            conn.transaction() if write else locked_read_snapshot(conn)
+        ):
             if who:
                 await conn.execute(
                     "SELECT pg_advisory_xact_lock" + ("" if write else "_shared") + "(hashtextextended(%s,0))", ("identity-management:" + who.id,)

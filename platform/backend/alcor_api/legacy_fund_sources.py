@@ -136,7 +136,7 @@ class LegacyFunds:
     def __init__(self, db):
         self.db, self.funds, self.overview = db, FundSources(db), CashOverview(db)
 
-    async def state_on_connection(self, conn, who, *, analysis=False):
+    async def state_on_connection(self, conn, who, *, analysis=False, web_exact=False):
         from .native_ledger import ledger_head
         from .native_ledger_projection import cash_overview
 
@@ -150,8 +150,11 @@ class LegacyFunds:
             balances = values or dict.fromkeys(CURRENCIES)
             if simulated['currencies']:
                 balances = dict.fromkeys(balances.keys() | {row['currency'] for row in simulated['currencies']})
+            exact = ({row['currency']: row['ownerBalance'] for row in real['currencies']}
+                     if values and not simulated['currencies'] else dict.fromkeys(balances))
             return {
-                'balances': balances, 'summaries': {code: dict.fromkeys(
+                'balances': balances, **({'exactBalances': exact} if web_exact else {}),
+                'summaries': {code: dict.fromkeys(
                     ('openingAsset', 'cashNetFlow', 'stockNetFlow', 'otherNetFlow')) for code in balances},
                 'cardCash': dict.fromkeys(CURRENCIES), 'cardCashCoverageKnown': False,
                 'snapshotRevision': effective['snapshotRevision'],

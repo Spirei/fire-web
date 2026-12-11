@@ -128,6 +128,9 @@ def mount(app, db, authority):
                     l.result->>'pnl' AS pnl,CASE WHEN %s THEN NULL WHEN %s THEN l.result->'calendar'
                         ELSE (l.result->'calendar')-'rows' END AS calendar,
                     (SELECT jsonb_object_agg(code,fx->>'rate') FROM jsonb_each(l.result->'fx') e(code,fx)) AS rates,
+                    CASE WHEN %s THEN ARRAY(SELECT DISTINCT gap->>'currency'
+                        FROM jsonb_array_elements(l.result->'missing') gap
+                        WHERE gap->>'reason'='missing_historical_fx' AND gap->>'currency' IS NOT NULL) END AS "missingFx",
                     ARRAY(SELECT DISTINCT (v->'close'->>'sourceRevision')::uuid
                         FROM jsonb_array_elements(l.result->'positions') v WHERE v->'close'->>'sourceRevision' IS NOT NULL) AS sources,
                     ARRAY(SELECT DISTINCT v->'close'->>'marketCalendarRevision'
@@ -141,7 +144,7 @@ def mount(app, db, authority):
                     (SELECT revision FROM market_calendar_active WHERE singleton) AS "activeCalendar"
                 FROM latest l ORDER BY l.valuation_day DESC
             """, (who.id, day + DAY if day is not None else before or date.max, 2 if day else MAX_DAYS + 1,
-                  web, day is not None, who.id, who.id))).fetchall()
+                  web, day is not None, web, who.id, who.id))).fetchall()
             if day is not None and (not rows or rows[0]["day"] != day):
                 rows = []
             allowed = set()
@@ -171,7 +174,7 @@ def mount(app, db, authority):
                               "equity": row["equity"] if current else None,
                               "prior": row["prior"] if linked else None, "pnl": row["pnl"] if linked else None,
                               "rates": row["rates"] if current else None, "calendar": calendar,
-                              "retired": not current})
+                              "retired": not current, **({"missingFx": row["missingFx"]} if web and current and row["missingFx"] else {})})
             next_day = rows[MAX_DAYS - 1]["day"] if len(rows) > MAX_DAYS else None
         return packed({"accountId": who.id, "basis": "settled_real_ledger_v1", "items": items, "next": next_day})
 

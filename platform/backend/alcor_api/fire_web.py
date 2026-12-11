@@ -90,12 +90,14 @@ async def session(request: Request, who: Member):
 
 
 @router.get("/funds")
-async def funds(request: Request, who: Member):
+async def funds(request: Request, response: Response, who: Member):
     from .legacy_fund_sources import LegacyFunds
 
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["Vary"] = "Cookie"
     service = LegacyFunds(request.app.state.db)
     async with service.funds.context(who, read_snapshot=True) as conn:
-        return await service.state_on_connection(conn, who)
+        return await service.state_on_connection(conn, who, web_exact=True)
 
 
 @router.get("/system/overview", response_model=OverviewOut)

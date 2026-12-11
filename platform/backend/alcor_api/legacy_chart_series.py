@@ -20,7 +20,7 @@ from .legacy_identity import assert_native_origin
 from .legacy_quote_api import gzip_allowed
 from .market_contract import CURRENCIES, ZONES, number
 from .market_contract import code as security_code
-from .market_history_reads import HistoryUnavailable, LicensedHistory
+from .market_history_reads import HistoryUnavailable, HistoryWindowEmpty, LicensedHistory
 from .profile_http import bounded_body
 from .request_timing import measure
 
@@ -116,6 +116,7 @@ def mount_legacy_chart_series(app, settings, authority):
     async def observed(request, who, market, symbol, days, *, sessions=False, minimum_points=2, trading_day=None):
         session = "ALL" if market == "US" and (days == 1 or sessions) else "REGULAR"
         source_revision = request.headers.get("x-alcor-market-source")
+        no_source = None
         if not trading_day:
             # Verify the recent originals first. Use the complete read below if the
             # window lacks requested days or intersects the first displayed day.
@@ -127,8 +128,11 @@ def mount_legacy_chart_series(app, settings, authority):
                     history, who, market, symbol, session=session, source_revision=source_revision,
                     fact_window=(start, now + timedelta(seconds=5, microseconds=1)),
                 )
-            except HistoryUnavailable:
+            except HistoryWindowEmpty:
                 pass
+            except HistoryUnavailable as error:
+                # Stream selection is independent of the fact window.
+                no_source = error
             else:
                 with measure("history_assemble"):
                     points = minute_points(rows, policy, query, days, now, session_day=sessions)
@@ -139,6 +143,8 @@ def mount_legacy_chart_series(app, settings, authority):
                         and points[0]["date"] > start.date().isoformat()):
                     return points, policy.source, revision
         try:
+            if no_source is not None:
+                raise no_source
             rows, policy, query, revision = await read_minute_rows(
                 history, who, market, symbol, session=session, source_revision=source_revision, **({"trading_day": trading_day} if trading_day else {}),
             )

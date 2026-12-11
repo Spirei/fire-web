@@ -16,7 +16,9 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 
+from .asset_lookup_contract import image_key
 from .card_preferences import JS_WHITESPACE
+from .db import locked_read_snapshot
 from .fx_provider_parser import unique
 from .legacy_identity import assert_native_origin, native_identity
 from .legacy_site_settings import member as legacy_web_member
@@ -70,7 +72,7 @@ class SharedBrokerDirectory:
 
     @asynccontextmanager
     async def context(self, who, *, write=False):
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, (conn.transaction() if write else locked_read_snapshot(conn)):
             if write:
                 if getattr(who, 'grant_id', None) or getattr(who, 'native_client', False):
                     raise HTTPException(403, '需要管理员权限')
@@ -90,17 +92,37 @@ class SharedBrokerDirectory:
         return row
 
     async def asset_rows(self, conn):
-        rows = await (await conn.execute("SELECT e.*,s.manifest->>'publicMetadataConfirmed' AS public_metadata_confirmed FROM asset_catalog_entries e JOIN asset_catalog_sources s ON s.id=e.source_id WHERE e.type='broker' AND NOT EXISTS(SELECT 1 FROM asset_catalog_tombstones t WHERE t.asset_id=e.id AND t.restored_at IS NULL) ORDER BY id LIMIT 10001")).fetchall()
+        rows = await (await conn.execute(
+            """SELECT e.*,s.manifest->>'publicMetadataConfirmed' AS public_metadata_confirmed
+               FROM asset_catalog_entries e
+               JOIN asset_catalog_sources s ON s.id=e.source_id WHERE e.type='broker'
+                 AND NOT EXISTS(SELECT 1 FROM asset_catalog_tombstones t
+                                WHERE t.asset_id=e.id AND t.restored_at IS NULL)
+               ORDER BY e.id LIMIT 10001"""
+        )).fetchall()
         if len(rows)>10000:
             raise HTTPException(503, '共享券商图标目录超出完整读取范围')
         return rows
 
     async def brokers(self, conn, groups):
         async with self.catalog.context(connection=conn):
-            icons, cache, budget = {}, {}, {'bytes': 0, 'verified': set()}
-            for row in await self.asset_rows(conn):
-                projected = await self.catalog.project(conn, row, cache, budget)
-                icons[row['code'].lower()] = projected.get('imageUrl') or ''
+            icons, cache = {}, {}
+            rows = await self.asset_rows(conn)
+            codes = {group['id'].lower() for group in groups}
+            rows = {row['code'].lower(): row for row in rows if row['code'].lower() in codes}
+            version_ids = {row['light_version'] for row in rows.values() if row['light_version']}
+            versions = await (await conn.execute(
+                "SELECT * FROM system_asset_versions WHERE kind='asset' AND folder='broker' AND id=ANY(%s)",
+                (list(version_ids),),
+            )).fetchall() if version_ids else []
+            budget = {'bytes': 0, 'verified': set(), 'versions': {str(version['id']): version for version in versions}}
+            for code, row in rows.items():
+                version = row['light_version']
+                if version not in cache:
+                    cache[version], _ = await self.catalog.image(conn, version, 'broker', budget)
+                image = cache[version]
+                if image:
+                    icons[code] = "/api/asset-image/" + image_key(row['id'], 'light') + "?v=" + image['served_sha256'][:12]
             return [{'id': group['id'], 'name': group['name'], 'alias': group.get('alias', ''),
                      'icon': icons.get(group['id'].lower(), '')} for group in groups]
 

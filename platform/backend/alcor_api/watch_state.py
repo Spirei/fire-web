@@ -5,17 +5,13 @@ from psycopg.types.json import Jsonb
 
 from .db import locked_read_snapshot
 from .account_signals import guard
-from .native_app_auth import CLIENT
 from .watch_state_contract import canonical, mutation, request_id, validate_fields
 
 
 async def authorized(conn, who, write=False):
-    result = await guard(conn, who, "portfolio.write" if write else "portfolio.read")
-    if getattr(who, "native_client", False):
-        app = await (await conn.execute("SELECT client_id FROM identity_app_grants WHERE id=%s", (who.grant_id,))).fetchone()
-        if not app or app["client_id"] != CLIENT:
-            raise HTTPException(401, "连接已失效")
-    return result
+    return await guard(
+        conn, who, "portfolio.write" if write else "portfolio.read", read_only=not write
+    )
 
 
 async def snapshot(conn, owner):
@@ -81,7 +77,7 @@ class WatchState:
 
     async def receipt(self, who, identifier):
         identifier = request_id(identifier)
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             await authorized(conn, who)
             result = await (await conn.execute("SELECT result FROM watch_display_operations WHERE owner_id=%s AND request_id=%s", (who.id, identifier))).fetchone()
             if not result:

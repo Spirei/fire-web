@@ -48,10 +48,10 @@ const EMPTY_SUMMARY: Record<Currency, Summary> = Object.fromEntries(FUND_CURRENC
 const RECORD_PAGE_SIZE = 30;
 const BALANCE_RETAIN_MS = 5 * 60_000;
 
-export default function FundsPanel({ ownerId = "", holdingAssets, balanceOverrides, onBalancesChange }: { ownerId?: string; holdingAssets: Record<Currency, number|null>; balanceOverrides?: Partial<Record<Currency, number|null>>; onBalancesChange: (balances: Record<Currency, number|null>, cardCash: Record<string, number|null>) => void }) {
+export default function FundsPanel({ ownerId = "", holdingAssets, balanceOverrides, onBalancesChange }: { ownerId?: string; holdingAssets: Record<Currency, number|null>; balanceOverrides?: Partial<Record<Currency, number|null>>; onBalancesChange: (balances: Record<string, number|null>, cardCash: Record<string, number|null>) => void }) {
   const rates = useRates();
   const [currency, setCurrency] = usePersistedState<Currency>("fire:funds-display-currency", "USD");
-  const [balances, setBalances] = useState<Record<Currency, number|null>>(EMPTY);
+  const [balances, setBalances] = useState<Record<string, number|null>>(EMPTY);
   const [transactions, setTransactions] = useState<Tx[]>([]);
   const [summaries, setSummaries] = useState<Record<Currency, Summary>>(EMPTY_SUMMARY);
   const [open, setOpen] = useState(false);
@@ -73,6 +73,7 @@ export default function FundsPanel({ ownerId = "", holdingAssets, balanceOverrid
   const foreground = useWorkspaceForeground();
   const readRevision = usePrivateReadRevision();
   const [readError,setReadError] = useState("");
+  const [nativeCash, setNativeCash] = useState(false);
   const balanceRequest=useRef<{controller:AbortController;promise:Promise<void>}|null>(null);
   const balanceReceiptAt=useRef<number|null>(null);
   useLayoutEffect(() => {
@@ -80,7 +81,7 @@ export default function FundsPanel({ ownerId = "", holdingAssets, balanceOverrid
     balanceRequest.current?.controller.abort(); balanceRequest.current=null;
     recordsRequest.current?.controller.abort(); recordsRequest.current=null;
     recordsCache.current.clear(); setTransactions([]); setRecordsTotal(0); setRecordsLoading(false);
-    setBalances(EMPTY); setSummaries(EMPTY_SUMMARY); setReadError("");
+    setBalances(EMPTY); setSummaries(EMPTY_SUMMARY); setReadError(""); setNativeCash(false);
     onBalancesChange(EMPTY,{USD:null});
   },[ownerId,readRevision,onBalancesChange]);
   const load = useCallback((force=false):Promise<void> => {
@@ -92,20 +93,31 @@ export default function FundsPanel({ ownerId = "", holdingAssets, balanceOverrid
     const active=()=>!controller.signal.aborted && balanceRequest.current?.controller===controller && privateReadEpoch()===epoch;
     const promise=(async()=>{
       try {
-        const json=await platformRequest<{code:number;data:{balances:Record<string,number|null>;cardCash?:Record<string,number|null>;summaries?:Record<Currency,Summary>}}>("/api/v1/funds?limit=1",{signal:controller.signal,headers:accountReadHeaders(ownerId)},10000);
+        const data=await platformRequest<{
+          balances: Record<string, number | null>;
+          exactBalances?: Record<string, string | null>;
+          cardCash?: Record<string, number | null>;
+          summaries?: Record<Currency, Summary>;
+          coverageScope?: string;
+        }>("/api/fire/funds",{signal:controller.signal,headers:accountReadHeaders(ownerId)},10000);
         if (!active()) return;
-        if (json.code!==0 || !json.data?.balances || Array.isArray(json.data.balances) || Object.values(json.data.balances).some(value=>value!==null && (typeof value!=="number" || !Number.isFinite(value)))) throw Error("资金数据格式无效");
+        if (!data?.balances || Array.isArray(data.balances) || Object.values(data.balances).some(value=>value!==null && (typeof value!=="number" || !Number.isFinite(value)))) throw Error("资金数据格式无效");
+        const exact = Object.entries(data.exactBalances ?? {}).map(([code, amount]) => {
+          if (amount !== null && (typeof amount !== "string" || !/^-?\d+(?:\.\d+)?$/.test(amount) || !Number.isFinite(Number(amount)))) throw Error("原币余额格式无效");
+          return [code, amount === null ? null : Number(amount)] as const;
+        });
         recordsCache.current.clear(); setRecordsReadVersion(value=>value+1);
-        const next=json.data.balances;
-        const cash=json.data.cardCash ?? {USD:null};
+        const next = Object.assign({}, data.balances, Object.fromEntries(exact));
+        const cash=data.cardCash ?? {USD:null};
         balanceReceiptAt.current=Date.now();
-        setBalances(next); setSummaries({...EMPTY_SUMMARY,...json.data.summaries}); setReadError(""); onBalancesChange(next,cash);
+        setBalances(next); setSummaries({...EMPTY_SUMMARY,...data.summaries}); setReadError("");
+        setNativeCash(data.coverageScope === "app_native_ledger"); onBalancesChange(next,cash);
       } catch (error) {
         if (!active()) return;
         const last=balanceReceiptAt.current,now=Date.now();
         if (!(last!==null && now>=last && now-last<=BALANCE_RETAIN_MS && error instanceof PlatformRequestError && error.transient)) {
           balanceReceiptAt.current=null;
-          setBalances(EMPTY); setSummaries(EMPTY_SUMMARY); setTransactions([]); recordsCache.current.clear();
+          setBalances(EMPTY); setSummaries(EMPTY_SUMMARY); setNativeCash(false); setTransactions([]); recordsCache.current.clear();
           onBalancesChange(EMPTY,{USD:null});
         }
         setReadError(error instanceof Error?error.message:"资金暂时无法读取");
@@ -216,6 +228,7 @@ export default function FundsPanel({ ownerId = "", holdingAssets, balanceOverrid
     {readError && <div className="flex items-center justify-between gap-3 border-b border-edge px-4 py-3 text-xs text-muted" role="status"><span>{readError}</span><Capsule variant="secondary" size="sm" onClick={()=>void load(true)}>重试</Capsule></div>}
     <div className="flex items-center justify-between gap-3 border-b border-edge px-4 py-4"><div className="min-w-0"><div className="flex items-center gap-2.5"><h3 className="text-base font-bold">资金系统</h3><CurrencySelect value={currency} options={fundCurrencyOptions()} align="left" onChange={(next) => { setCurrency(next); setRecordsPage(0); }} /></div><p className="mt-0.5 truncate text-[11px] text-muted">现金与持仓共同构成账户资产</p></div><Capsule variant="secondary" type="button" onClick={() => setOpen(true)} className="h-8 shrink-0 px-3 text-xs"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="mr-1 h-3.5 w-3.5"><path d="M10 4v12M4 10h12" /></svg>记一笔</Capsule></div>
     <div className="p-5">
+      {nativeCash && <p className="mb-4 text-xs leading-relaxed text-muted">当前余额来自 App 账本。历史资金流和期初总资产需要完整的同口径凭据。</p>}
       <div className="fund-mobile-overview">
         <div className="fund-mobile-total"><span>期末总资产 · {currency}</span><strong title={exactMoney(endingAsset)}>{cardMoney(endingAsset)}</strong></div>
         <dl className="fund-mobile-key-metrics">
