@@ -116,7 +116,8 @@ async def test_current_19_history_pages_resume_without_replay_or_financial_chang
     latest_elapsed=monotonic()-began
     assert current.status_code==200,current.text
     assert {int(k):v['price'] for k,v in current.json()['quotes'].items()}=={i:100+i for i in range(19)}
-    assert len(statements)==2 and latest.calls==19 and len(source.calls)==608
+    # Stream selection and latest-fact lookup share one batched read.
+    assert len(statements)==1 and latest.calls==19 and len(source.calls)==608
     async with app.state.db.connection() as conn:
         await conn.execute('ANALYZE market_facts')
         selected=await(await conn.execute("SELECT owner_id,stream_id,source_revision FROM market_facts WHERE contents ? 'price' LIMIT 1")).fetchone()
