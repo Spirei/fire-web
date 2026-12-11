@@ -62,12 +62,15 @@ module.exports = async function workspaceBackground() {
     fetch: async () => { const status = transient.shift(); return {status, ok: status === 200, json: async () => payload}; },
     setResult: value => recoveredStates.push(value) };
   vm.runInNewContext(apiCode, busyContext);
-  await busyContext.exports.refresh();
+  const busyRetry = busyContext.exports.refresh();
+  await settle(); clock.run(2_000); await busyRetry;
   assert.equal(recoveredStates.length, 1); assert.equal(transient.length, 0);
   const proxyErrors = [];
   busyContext.fetch = async () => ({status: 502, ok: false, json: async () => { throw new SyntaxError('HTML'); }});
   busyContext.setError = value => proxyErrors.push(value);
-  await busyContext.exports.refresh(); assert.match(proxyErrors.at(-1), /暂时无法读取/);
+  const failedRetry = busyContext.exports.refresh();
+  await settle(); clock.run(2_000); await failedRetry;
+  assert.match(proxyErrors.at(-1), /暂时无法读取/);
   const cleanups = [];
   apiContext.useEffect = fn => cleanups.push(fn()); apiContext.filterKey = 'q=second';
   vm.runInNewContext(slice(api, '  useEffect(() => {\n    if (foreground)', '  useEffect(() => {'), apiContext);

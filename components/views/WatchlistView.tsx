@@ -13,6 +13,8 @@ import MarketIcon from "@/components/MarketIcon";
 import type { WatchGroup } from "@/lib/watchGroups";
 import { useWorkspaceActive } from "@/lib/workspacePanel";
 
+const WATCHLIST_INDEX_MARKETS = new Set<Market>(["US", "HK", "CN"]);
+
 interface Props {
   ownerId?: string;
   /** 个股详情直达代码（如 US.GOOGL），来自 /watchlist/US.GOOGL 路径 */
@@ -157,9 +159,10 @@ export default function WatchlistView({ ownerId, initialSymbol, initialNow, reco
       request = controller;
       setIndicesError("");
       const epoch=privateReadEpoch();
-      platformRequest("/api/fire/indices/demand",{method:"POST",signal:controller.signal,headers:{"Content-Type":"application/json",...accountReadHeaders(ownerId)},body:JSON.stringify({requestId:clientRequestId()})},10000)
-        .catch(error=>{if(error instanceof PlatformRequestError && [401,403,409].includes(error.status ?? 0))throw error;})
-        .then(()=>platformRequest<{groups:MarketIndices[]}>("/api/indices",{signal:controller.signal,headers:accountReadHeaders(ownerId)},10000))
+      // Quotes already observed are available while collection is being renewed.
+      const read = platformRequest<{ groups: MarketIndices[] }>("/api/indices", {
+        signal: controller.signal, headers: accountReadHeaders(ownerId),
+      }, 10000)
         .then((data) => {
           if (!cancelled && !controller.signal.aborted && epoch===privateReadEpoch() && data?.groups) {
             indicesFetchedAt.current = Date.now();
@@ -172,9 +175,16 @@ export default function WatchlistView({ ownerId, initialSymbol, initialNow, reco
           if (!cancelled && !controller.signal.aborted && !indicesFetchedAt.current) setIndicesError("全球指数暂时不可用");
         })
         .finally(() => {
-          if (request === controller) request = null;
           if (!cancelled) setIndicesLoading(false);
         });
+      const demand = platformRequest("/api/fire/indices/demand", {
+        method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json", ...accountReadHeaders(ownerId) },
+        body: JSON.stringify({ requestId: clientRequestId() }),
+      }, 10000);
+      void Promise.allSettled([read, demand]).then(() => {
+        if (request === controller) request = null;
+      });
     };
     const loadIfDue = () => { if (Date.now() - indicesFetchedAt.current >= 60000) load(); };
     loadIfDue();
@@ -195,6 +205,7 @@ export default function WatchlistView({ ownerId, initialSymbol, initialNow, reco
     };
   }, [active,ownerId,readRevision]);
 
+  const hasVisibleIndices = indexGroups.some(group => WATCHLIST_INDEX_MARKETS.has(group.market));
   const dragIndex = useRef<number | null>(null);
 
   async function handleDropCard(to: number) {
@@ -224,18 +235,19 @@ export default function WatchlistView({ ownerId, initialSymbol, initialNow, reco
     <div>
       {/* 大盘指数卡片（个股详情打开时隐藏，避免详情页被指数区块挤压） */}
       {!detailOpen && (
-        <div className="watchlist-index-grid mb-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          {indicesLoading && indexGroups.length === 0 &&
-            Array.from({ length: 4 }).map((_, index) => (
+        <div className="watchlist-index-grid mb-6 grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {indicesLoading && !hasVisibleIndices &&
+            Array.from({ length: 3 }).map((_, index) => (
               <div key={index} className="h-[190px] animate-pulse rounded-[16px] border border-edge bg-bg-gray/70" />
             ))}
-          {indicesError && indexGroups.length === 0 && (
+          {indicesError && !hasVisibleIndices && (
             <div className="col-span-full flex min-h-[120px] flex-col items-center justify-center gap-2 rounded-[16px] border border-edge bg-white text-center">
               <p className="text-sm font-semibold text-ink-2">{indicesError}</p>
               <p className="text-xs text-muted">其他功能可用，稍后自动重试。</p>
             </div>
           )}
           {indexGroups.map((g, i) => {
+          if (!WATCHLIST_INDEX_MARKETS.has(g.market)) return null;
           const fg = g.market === "F&G" ? g.indices[0] : null;
           const fgUp = (fg?.changePct ?? 0) >= 0;
           const fgBadge =

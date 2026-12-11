@@ -67,6 +67,58 @@ def test_unknown_quantity_with_current_position_evidence_stays_incomplete():
     assert needs_position_quote({'qty':'0','_holding_source':'manual'}) is False
 
 
+async def test_ledger_asset_inputs_allow_app_direct_quotes_and_keep_books_separate(client, db, admin, monkeypatch):
+    from alcor_api import legacy_asset_snapshot
+    from alcor_api.portfolio_records import PortfolioRecords
+    from test_portfolio_records import create
+
+    _, real = await trading_setup(client, name='Synthetic real ledger inputs', qty='2', cost='10')
+    _, simulated = await trading_setup(client, name='Synthetic simulated ledger inputs',
+                                       account_kind='simulated', qty='3', cost='7', amount='2000')
+    await cash_submit(client, cash_command(None, amount='0', note='Synthetic independent owner opening'))
+    unknown = (await create(PortfolioRecords(db), admin, code='MSFT', qty=None, cost=None, source='watchlist'))['record']
+    async with db.connection() as conn:
+        await conn.execute('UPDATE portfolio_records SET price=12 WHERE owner_id=%s AND id=%s', (admin, real['id']))
+    headers = bearer(await grant(db, admin, 'portfolio.read'))
+    before = await business_snapshot(db)
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError('ledger inputs cannot fetch market observations or FX')
+
+    monkeypatch.setattr(legacy_asset_snapshot, 'configured_quotes', forbidden)
+    monkeypatch.setattr(legacy_asset_snapshot.FxWorker, 'snapshot', forbidden)
+    revisions = set()
+    for root in ('/api/v1', '/api/v2', '/api/app'):
+        config = await client.get(root + '/auth/config')
+        contract = config.json()['data']['account_assets']
+        assert contract['features']['ledger_inputs'] is True
+        assert contract['snapshot_path'] == root + '/account-assets'
+        response = await client.get(contract['snapshot_path'], params={'basis': 'ledger'}, headers=headers)
+        assert response.status_code == 200, response.text
+        value = response.json()['data']
+        assert value['basis'] == 'ledger' and value['accountId'] == admin
+        [holding] = value['positions']
+        assert (holding['recordId'], holding['accountKind'], holding['qty'], holding['nativeCostValue']) == (real['id'], 'real', 2, 20)
+        assert holding['rawRecord']['id'] == real['id']
+        assert holding['price'] is None and holding['nativeMarketValue'] is None and holding['quoteSource'] is None
+        assert value['migration']['quoteStates'] == {} and value['migration']['fxObservation'] == {}
+        assert value['originalCash'] == {'USD': 1000}
+        assert value['cash']['nativeBalancesByCurrency'] == {'USD': 1000}
+        assert value['summary']['totalCash'] == 1000 and value['summary']['totalAsset'] is None
+        simulated_book, unknown_book = value['additionalBooks']
+        assert simulated_book['accountKind'] == 'simulated' and simulated_book['balances'] == {'USD': 2000}
+        assert [item['recordId'] for item in simulated_book['positions']] == [simulated['id']]
+        assert unknown_book['accountKind'] == 'unknown' and unknown_book['balances'] == {}
+        assert [item['recordId'] for item in unknown_book['positions']] == [unknown['id']]
+        revisions.add(value['snapshotRevision'])
+        assert (await client.get(contract['snapshot_path'], params={'basis': 'cached'}, headers=headers)).status_code == 400
+        assert (await client.get(contract['snapshot_path'], params={'basis': 'ledger'})).status_code == 401
+        if root == '/api/app' and os.environ.get('ALCOR_NATIVE_LEDGER_ASSET_CAPTURE'):
+            Path(os.environ['ALCOR_NATIVE_LEDGER_ASSET_CAPTURE']).write_text(response.text)
+    assert len(revisions) == 1
+    assert await business_snapshot(db) == before
+
+
 async def test_native_snapshot_keeps_verified_original_cash_when_quotes_and_fx_are_missing(client,db,admin):
     account,record=await trading_setup(client,name='Synthetic native snapshot',qty='2',cost='10')
     await cash_submit(client,cash_command(None,amount='0',note='Synthetic independent unallocated opening'))

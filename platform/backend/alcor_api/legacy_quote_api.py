@@ -4,12 +4,16 @@ import asyncio
 import gzip
 import json
 import re
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 
+from .fire_web import bound_member
 from .fx_provider_parser import unique
 from .legacy_identity import OLD_COOKIE, WEB_COOKIE, assert_native_origin, native_identity, web_identity
+from .market_contract import CURRENCIES, code as normalize_market_code
 from .market_quote_reads import BatchQuotes, items_from
 from .market_sessions import requested_session
 from .market_source_speed import PROVIDERS
@@ -207,6 +211,48 @@ def mount_legacy_quote_reads(app,settings,authority):
     @app.get("/api/v2/hk-board-lot")
     async def native_v2_board_lot(request: Request):
         return await board_lot(request, 2)
+
+    @app.get("/api/quotes", operation_id="web_observed_quote", tags=["market"],
+             summary="Read one observed quote using the current Web session")
+    async def web_observed_quote(request: Request, market: str, code: str):
+        origin = request.headers.get("origin")
+        navigation = (request.headers.get("sec-fetch-mode"), request.headers.get("sec-fetch-dest"))
+        # This read-only JSON can be opened from a link. Embedded and scripted
+        # cross-origin requests do not inherit the user's session.
+        if (request.url.netloc != urlsplit(settings.public_origin).netloc
+                or origin not in (None, settings.public_origin)
+                or request.headers.get("sec-fetch-site") == "cross-site"
+                and navigation != ("navigate", "document")):
+            raise HTTPException(403, "请求来源不受信任")
+        who = await bound_member(request)
+        if set(request.query_params) != {"market", "code"} or len(request.query_params.multi_items()) != 2:
+            raise HTTPException(400, "请提供一个市场和一个股票代码")
+        market = market.strip().upper()
+        try:
+            symbol = normalize_market_code(market, code)
+        except ValueError:
+            raise HTTPException(400, "市场或股票代码无效") from None
+        if not await app.state.read_rate_limits(
+                authority.db, ((digest("web-quote:" + who.id), 60), ("web-quote-global", 300)), window_seconds=60):
+            raise HTTPException(429, "请求过于频繁，请稍后再试", headers={"Retry-After": "60"})
+        now = authority.clock() if authority.clock else None
+        item = {"id": symbol, "market": market, "code": symbol}
+        result = await service.read(
+            who, [item], request.headers.get("x-alcor-market-source"),
+            preferred_session=requested_session(now),
+            source_preference=getattr(settings, "_legacy_quote_source", None) or "auto",
+            include_market_cap=False, strict_sources=True, legacy_instruments=True,
+        )
+        quote = result["quotes"].get(symbol)
+        state = result["quoteStates"][symbol]
+        fields = ("price", "source", "time", "session", "displayStale", "cached", "sourceTimestampAuthority")
+        data = {
+            "market": market, "code": symbol, "currency": CURRENCIES[market], "state": state["state"],
+            "quote": {**{field: quote.get(field) for field in fields}, "priceExact": state["priceExact"]} if quote else None,
+        }
+        return JSONResponse({"code": 0, "message": "ok", "data": data}, headers={
+            "Cache-Control": "private, no-store", "Vary": "Cookie", "X-Content-Type-Options": "nosniff",
+        })
 
     @app.post("/api/quotes")
     async def web_quotes(request:Request):return await execute(request)

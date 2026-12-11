@@ -117,12 +117,9 @@ def snapshot_fingerprint(result):
     return hashlib.sha256(encoded).hexdigest()
 
 
-async def snapshot(service,who,options):
-    selected={'currency':options.get('currency','USD'),'costMethod':options.get('costMethod','diluted'),'usPrice':options.get('usPrice','observed')}
-    if (not isinstance(selected['currency'],str) or len(selected['currency'])!=3 or not selected['currency'].isascii() or not selected['currency'].isupper()
-            or selected['costMethod'] not in ('diluted','average_open') or selected['usPrice'] not in ('observed','regular')):
-        raise HTTPException(400,'资产显示参数无效')
-    from .request_timing import elapsed, measure, start
+async def market_inputs(service, who, selected):
+    from .request_timing import measure
+
     with measure('assets_records'):
         async with service.context(who, read_snapshot=True) as conn:
             original=await (await conn.execute('''SELECT r.id,r.market,r.code,r.revision,r.qty,r.trade_tip_id,r.position_transfer_id,r.group_name,a.holding_source AS _holding_source
@@ -148,29 +145,51 @@ async def snapshot(service,who,options):
     # Quotes and FX are independent snapshots; both are validated against the
     # position catalog again below before anything is published.
     quoted, fx = await asyncio.gather(read_quotes(), read_fx())
+    return original, initial_native, quoted, fx
+
+
+async def snapshot(service,who,options):
+    selected={'currency':options.get('currency','USD'),'costMethod':options.get('costMethod','diluted'),'usPrice':options.get('usPrice','observed')}
+    if (not isinstance(selected['currency'],str) or len(selected['currency'])!=3 or not selected['currency'].isascii() or not selected['currency'].isupper()
+            or selected['costMethod'] not in ('diluted','average_open') or selected['usPrice'] not in ('observed','regular')):
+        raise HTTPException(400,'资产显示参数无效')
+    ledger = options.get('basis') == 'ledger'
+    if options.get('basis') not in (None, 'ledger'):
+        raise HTTPException(400, '资产估值依据无效')
+    from .request_timing import elapsed, measure, start
+
+    if ledger:
+        original, initial_native = None, None
+        quoted, fx = {'quotes': {}, 'quoteStates': {}}, {'rates': {}}
+    else:
+        original, initial_native, quoted, fx = await market_inputs(service, who, selected)
     main_started = start()
     async with service.context(who, read_snapshot=True) as conn:
         rows=await (await conn.execute('SELECT * FROM portfolio_records WHERE owner_id=%s AND deleted_at IS NULL ORDER BY id LIMIT 10001',(who.id,))).fetchall()
-        if [(row['id'],row['market'],row['code'],row['revision']) for row in rows]!=[(row['id'],row['market'],row['code'],row['revision']) for row in original]:
-            raise HTTPException(409,'持仓在读取报价期间已变化，请重新读取')
-        native_head = await (await conn.execute(
-            "SELECT revision,updated_at FROM native_ledger_heads WHERE owner_id=%s", (who.id,),
-        )).fetchone()
-        expected_head = ({key: initial_native[key] for key in ("revision", "updated_at")}
-                         if initial_native is not None else None)
-        if native_head != expected_head:
-            raise HTTPException(409,'原生账本在读取报价期间已变化，请重新读取')
-        # The ledger writes update both version and timestamp with the snapshot.
-        # Reuse the already decoded snapshot after checking the same head.
-        native = initial_native
-        policies = {}
-        for state in quoted['quoteStates'].values():
-            revision = state.get('sourceRevision')
-            if revision:
-                if revision not in policies:
-                    _, policies[revision] = await service.market_authority.config(conn, who.id, revision)
-                if policies[revision].license_revision != state['licenseRevision']:
-                    raise HTTPException(403, '报价来源许可已变化')
+        if len(rows)>10000:raise HTTPException(409,'持仓超过完整读取上限')
+        if original is None:
+            native = await ledger_head(conn, who.id)
+        else:
+            if [(row['id'],row['market'],row['code'],row['revision']) for row in rows]!=[(row['id'],row['market'],row['code'],row['revision']) for row in original]:
+                raise HTTPException(409,'持仓在读取报价期间已变化，请重新读取')
+            native_head = await (await conn.execute(
+                "SELECT revision,updated_at FROM native_ledger_heads WHERE owner_id=%s", (who.id,),
+            )).fetchone()
+            expected_head = ({key: initial_native[key] for key in ("revision", "updated_at")}
+                             if initial_native is not None else None)
+            if native_head != expected_head:
+                raise HTTPException(409,'原生账本在读取报价期间已变化，请重新读取')
+            # The ledger writes update both version and timestamp with the snapshot.
+            # Reuse the already decoded snapshot after checking the same head.
+            native = initial_native
+            policies = {}
+            for state in quoted['quoteStates'].values():
+                revision = state.get('sourceRevision')
+                if revision:
+                    if revision not in policies:
+                        _, policies[revision] = await service.market_authority.config(conn, who.id, revision)
+                    if policies[revision].license_revision != state['licenseRevision']:
+                        raise HTTPException(403, '报价来源许可已变化')
         with measure('assets_actual'):
             actual = await actual_records_dto(conn, who.id, rows)
         with measure('assets_declarations'):
@@ -179,7 +198,7 @@ async def snapshot(service,who,options):
             average,cleared=await averages(conn,who.id,rows,actual)
         from .legacy_registered_cash import read_registered_cash, registered_book_source
         with measure('assets_cash'):
-            overview=await CashOverview(service.db).on_connection(conn,who)
+            overview=await CashOverview(service.db).on_connection(conn,who,include_availability=not ledger)
             archive=await registered_book_source(conn,who.id)
             registered=await read_registered_cash(conn,who,service.db.settings,overview,source=archive) if not native else None
             overview = cash_overview(overview, native)
@@ -187,12 +206,13 @@ async def snapshot(service,who,options):
         head=await (await conn.execute('SELECT revision FROM portfolio_record_collections WHERE owner_id=%s',(who.id,))).fetchone()
         accounts=await (await conn.execute('SELECT id,name,account_kind,holding_source FROM broker_accounts WHERE owner_id=%s AND deleted_at IS NULL',(who.id,))).fetchall()
         accounts={row['id']:row for row in accounts}
-        if any(row['_holding_source']!=(accounts.get(current['broker_account_id']) or {}).get('holding_source')
+        if original is not None and any(row['_holding_source']!=(accounts.get(current['broker_account_id']) or {}).get('holding_source')
                for row,current in zip(original,rows,strict=True)):
             raise HTTPException(409,'持仓来源在读取报价期间已变化，请重新读取')
         now=(await (await conn.execute('SELECT clock_timestamp() AS at')).fetchone())['at']
         migrated_closed=registered_closures(archive,who.id,rows,actual,accounts,now)
         rows = positions_with_brokers(rows, native, accounts)
+        if len(rows)>10000:raise HTTPException(409,'持仓超过完整读取上限')
         for row in rows:
             if row.get('_native_ledger_position'):
                 rid = row['id']
@@ -218,7 +238,7 @@ async def snapshot(service,who,options):
             valid_quote=quote and (row['market']!='US' or selected['usPrice']=='observed' or quote.get('session')=='REGULAR')
             price=decimal(state.get('priceExact')) if valid_quote else None
             source='quote' if price is not None else 'unavailable';price_at=state.get('sourceTime') if price is not None else None
-            if price is None and (row['market']!='US' or selected['usPrice']=='observed'):
+            if not ledger and price is None and (row['market']!='US' or selected['usPrice']=='observed'):
                 price=decimal(record['price'])
                 # Ordinary record zero is an unknown-price placeholder;
                 # an explicit broker report retains its own observed mark.
@@ -232,8 +252,8 @@ async def snapshot(service,who,options):
             is_active=position_status in ('open','quantity_unknown')
             if is_active:kinds.add(kind)
             cost=(diluted if selected['costMethod']=='diluted' else average.get(rid)) if known else None
-            native_market=Decimal(0) if qty==0 else qty*price if known and qty is not None and qty>0 and price is not None and price>=0 else None
-            native_cost=Decimal(0) if qty==0 else qty*cost if known and qty is not None and qty>0 and cost is not None else None
+            native_market=Decimal(0) if qty==0 and (known or not ledger) else qty*price if known and qty is not None and qty>0 and price is not None and price>=0 else None
+            native_cost=Decimal(0) if qty==0 and (known or not ledger) else qty*cost if known and qty is not None and qty>0 and cost is not None else None
             native_pnl=native_market-native_cost if native_market is not None and native_cost is not None else None
             market_value=convert(native_market,currency,selected['currency'],fx['rates'])
             cost_value=convert(native_cost,currency,selected['currency'],fx['rates'])
@@ -257,17 +277,38 @@ async def snapshot(service,who,options):
                 'dayPnl':None,'dayPnlPct':None,'dayPnlUnavailableReason':'missing_verified_day_opening_position_and_cashflows',
                 'weightPct':None,'clearedAt':iso(closed) if closed else None,'clearedToday':closed_today,'active':is_active,'positionState':position_status,
                 'valuationComplete':market_value is not None,'valuationUnavailableReason':reason,'rawRecord':record})
-        active=[row for row in values if row['active']]
         scoped_books=[book for book in overview['books'] if book['currencies']]
+        if ledger:
+            positions_by_kind = {kind: [] for kind in ('real', 'simulated', 'unknown')}
+            for position in values:
+                positions_by_kind[position['accountKind']].append(position)
+            balances_by_kind = {book['accountKind']: {
+                row['currency']: decimal(row['ownerBalance']) if row['complete'] else None
+                for row in book['currencies']
+            } for book in scoped_books}
+            if registered_cash is not None and registered_cash['sourceComplete']:
+                balances_by_kind[registered_cash['accountKind']] = registered.exact_balances
+            original_cash = balances_by_kind.get('real', {})
+            additional_books = [
+                {'accountKind': kind, 'positions': positions_by_kind[kind],
+                 'balances': {code: display(amount) for code, amount in balances_by_kind.get(kind, {}).items()}}
+                for kind in ('simulated', 'unknown')
+                if positions_by_kind[kind] or balances_by_kind.get(kind)
+            ]
+            values = positions_by_kind['real']
+        active=[row for row in values if row['active']]
         kinds.update(book['accountKind'] for book in scoped_books)
         if registered_cash is not None:kinds.add(registered_cash['accountKind'])
         separated=len(kinds)>1 or 'unknown' in kinds
-        total_market=None if separated else complete_sum([money[row['recordId']][0] for row in active])
-        total_cost=None if separated else complete_sum([money[row['recordId']][1] for row in active])
+        total_market=None if separated and not ledger else complete_sum([money[row['recordId']][0] for row in active])
+        total_cost=None if separated and not ledger else complete_sum([money[row['recordId']][1] for row in active])
         cash_rows=scoped_books[0]['currencies'] if len(scoped_books)==1 and not separated else []
         source_complete=bool(cash_rows) and all(row['complete'] and row['ownerBalance'] is not None for row in cash_rows)
         cash_values={row['currency']:decimal(row['ownerBalance']) for row in cash_rows}
-        if registered_cash is not None and not separated:
+        if ledger:
+            cash_values = original_cash
+            source_complete = bool(original_cash) and all(amount is not None for amount in original_cash.values())
+        elif registered_cash is not None and not separated:
             source_complete=registered_cash['sourceComplete']
             cash_values=registered.exact_balances
         cash_total=complete_sum([Decimal(0) if amount==0 else convert(amount,currency,selected['currency'],fx['rates']) for currency,amount in cash_values.items()]) if source_complete else None
@@ -278,7 +319,7 @@ async def snapshot(service,who,options):
         markets=[]
         for market in sorted({row['market'] for row in values}):
             group=[row for row in active if row['market']==market]
-            totals=[None if separated else complete_sum([money[row['recordId']][index] for row in group]) for index in (0,2,3,5)]
+            totals=[None if separated and not ledger else complete_sum([money[row['recordId']][index] for row in group]) for index in (0,2,3,5)]
             markets.append({'market':market,'currency':CURRENCIES.get(market),'valuationCurrency':selected['currency'],
                 'nativeMarketValue':display(totals[2],2),'nativeHoldingPnl':display(totals[3],2),'positionCount':len(group),
                 'marketValue':display(totals[0],2),'holdingPnl':display(totals[1],2),
@@ -307,7 +348,14 @@ async def snapshot(service,who,options):
         'migration':{'coverageScope':'platform_owned_records_quotes_fx_cash_books','accountKindsSeparated':separated,'cashBooks':overview['books'],
                      'quoteStates':quoted['quoteStates'],'fxObservation':{key:value for key,value in fx.items() if key!='rates'},
                      'historicalCoverageKnown':False,'realTimePricesAssumed':False,'financialWrites':False}}
+    if ledger:
+        result.update(basis='ledger', originalCash={code: display(amount) for code, amount in original_cash.items()},
+                      additionalBooks=additional_books)
+        result['migration']['coverageScope'] = 'platform_owned_ledger_inputs'
+        if registered_cash is not None and registered_cash['sourceComplete'] and registered_cash['accountKind'] == 'real':
+            result['cash'].update(sourceRevision=registered_cash['snapshotRevision'], sourceAuthority=registered_cash['sourceAuthority'])
     with measure('assets_fingerprint'):
+
         result['snapshotRevision']=snapshot_fingerprint(result)
     result['asOf']=iso(now)
     return result

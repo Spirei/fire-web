@@ -132,8 +132,11 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
     try {
       const read = () => fetch(`/api/request-logs?${key}`, { cache: "no-store", signal: controller.signal, headers: { "x-alcor-request-log-timing": "1" } });
       let response = await read();
-      if ([502, 503, 504].includes(response.status) && isCurrent()) {
+      if ([500, 502, 503, 504].includes(response.status) && isCurrent()) {
+        const seconds = Number(response.headers?.get("retry-after"));
         await response.body?.cancel();
+        await new Promise<void>(resolve => setTimeout(resolve, Math.min(2_000, Math.max(750, seconds * 1_000 || 0))));
+        if (!isCurrent()) return;
         response = await read();
       }
       if (!isCurrent()) return;
@@ -193,7 +196,12 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
 
   useEffect(() => {
     if (!foreground || !live || blocked) { setConnection("paused"); return; }
-    if (!hasSuccessfulRead) { setConnection("connecting"); return; }
+    // An initial failed snapshot still gets a bounded next chance.
+    const fallback = setInterval(() => { if (!document.hidden) scheduleRefresh(); }, 30_000);
+    if (!hasSuccessfulRead) {
+      setConnection("connecting");
+      return () => clearInterval(fallback);
+    }
     let events: EventSource | null = null;
     let stopped = false;
     const open = () => {
@@ -206,8 +214,6 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
       events.onerror = () => { if (!stopped) { setConnection("reconnecting"); scheduleRefresh(); } };
     };
     open();
-    // EventSource reconnects itself. This bounded fallback also works behind buffering proxies.
-    const fallback = setInterval(() => { if (!document.hidden) scheduleRefresh(); }, 30_000);
     return () => { stopped = true; events?.close(); clearInterval(fallback); };
   }, [blocked, live, foreground, hasSuccessfulRead, scheduleRefresh]);
   useEffect(() => () => { flight.current?.abort(); if (timer.current) clearTimeout(timer.current); }, []);
@@ -262,7 +268,7 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
       <div className="rq-actions">
         {standalone && <ThemeToggle />}
         <button type="button" className="rq-live rq-control" aria-pressed={live} disabled={blocked} onClick={() => setLive(!live)} title={live ? "暂停实时刷新" : "开启实时刷新"}>
-          {live ? <><i className={`rq-live-dot ${connection === "live" ? "is-live" : ""}`} /><IconPlayerPause size={13} /></> : <IconPlayerPlay size={14} />}{!live || connection === "paused" ? "已暂停" : connection === "connecting" ? "连接中" : connection === "reconnecting" ? "重连中" : "实时"}
+          {live ? <><i className={`rq-live-dot ${connection === "live" ? "is-live" : ""}`} /><IconPlayerPause size={13} /></> : <IconPlayerPlay size={14} />}{!live || connection === "paused" ? "已暂停" : connection === "connecting" ? (error ? "重连中" : "连接中") : connection === "reconnecting" ? "重连中" : "实时"}
         </button>
         <button type="button" className="rq-icon-button" aria-label="刷新请求日志" title="刷新" disabled={refreshing} onClick={() => scheduleRefresh(0, true)}><IconRefresh size={17} className={refreshing ? "rq-spinning" : ""} /></button>
         <Link className="rq-icon-button" href={standalone ? `/activities?${filterParams(filters)}` : `/api-requests?${filterParams(filters)}`} aria-label={standalone ? "返回日志" : "打开 API 请求页"} title={standalone ? "返回日志" : "独立页面"}>{standalone ? <IconArrowLeft size={17} /> : <IconArrowUpRight size={17} />}</Link>

@@ -10,6 +10,8 @@ import {createRoot} from 'react-dom/client';
 import BackupRecoveryView from '@/components/views/BackupRecoveryView';
 import PersonalHome from '@/components/PersonalHome';
 import ApiRequests from '@/components/ApiRequests';
+import WatchlistView from '@/components/views/WatchlistView';
+import CardLibraryView from '@/components/views/CardLibraryView';
 import {WorkspaceActiveContext} from '@/lib/workspacePanel';
 import PlatformBackups from '@/components/PlatformBackups';
 import SafeAssetImage from '@/components/SafeAssetImage';
@@ -33,8 +35,19 @@ const state=window.fixture={calls:[],holdContext:false,contextReads:0,authStatus
 const originalFetch=window.fetch.bind(window);
 window.fetch=async(input,init={})=>{
  const url=new URL(String(input),location.href),method=init.method||'GET';state.calls.push({path:url.pathname+url.search,method});
+ if(url.pathname==='/api/fire/indices/demand')return new Promise(()=>{});
  if(method!=='GET')throw Error('Fixture forbids writes: '+method+' '+url.pathname);
+ if(url.pathname==='/api/indices')return Response.json({groups:[
+  ['US','美股',['道琼斯','标普500','纳斯达克']],['HK','港股',['恒生']],['CN','A股',['上证','深证']],
+  ['JP','日股',['日经']],['KR','韩股',['KOSPI']],['SG','新加坡',['海峡时报']]
+ ].map(([market,label,names])=>({market,label,flag:'',open:true,indices:names.map(name=>({name,open:1,latest:2,changePct:1,time:'2026-12-11T14:00:00Z'}))}))});
+ if(url.pathname==='/api/cards'){
+  if(!state.cardAsked){state.cardAsked=true;return new Promise(resolve=>{state.releaseCards=()=>resolve(Response.json({error:'temporary'},{status:503}));});}
+  return Response.json({sourceState:'available',regions:[{label:'中国',banks:[{name:'示例银行',englishName:'',country:'中国',folder:'Fixture',cards:[{name:'示例卡面',type:'借记卡',file:'test.svg'}]}]}],holdings:[],typeOrder:['借记卡'],amounts:[],tags:{},details:{},covers:{},customCards:[],firstSeen:{},nowMs:Date.now()});
+ }
+ if(url.pathname==='/api/rates')return Response.json({rates:{USD:1}});
  if(url.pathname==='/api/request-logs') {
+  if(state.logFailures>0){state.logFailures--;return Response.json({code:50301,message:'请求日志暂时繁忙'},{status:503});}
   if(state.logDenied)return Response.json({code:40301,message:'需要管理员权限'},{status:403});
   const row={id:1,at:Date.now(),path:'/api/app/quotes',method:'POST',source:'ios',status:200,duration:350};
   const total=state.logCount||12;
@@ -78,7 +91,7 @@ function LogWorkspace(){
 }
 const mode=new URLSearchParams(location.search).get('view');
 if(mode==='icons-seeded')primeStockIconCache({'US:HOOD':'/fixture-icon.svg?v=1','HK:00700':'/fixture-icon.svg?v=1'});
-createRoot(document.getElementById('root')).render(mode==='logs'?<LogWorkspace/>:mode==='backup'?<PlatformBackups ownerId={user.id} buttonOnly/>:mode==='profile'?<PersonalHome user={user} initial={{profile,activity}}/>:(mode==='icons'||mode==='icons-seeded')?<StockPreview/>:<BackupRecoveryView ownerId={user.id} initial={{identity,connections,backups:{items:[],configured:true,key_fingerprint:'fixture'},preparations:[preparation],preparation}} initialNow={Date.now()}/>);
+createRoot(document.getElementById('root')).render(mode==='watchlist'?<WatchlistView ownerId={user.id} initialNow={0} records={[]} quotes={{}} quoteAt='' refreshing={false} refreshQuotes={()=>{}} onAddMatch={async()=>false} onToggleWatch={async()=>false} groups={[]}/>:mode==='cards'?<CardLibraryView ownerId={user.id}/>:mode==='logs'?<LogWorkspace/>:mode==='backup'?<PlatformBackups ownerId={user.id} buttonOnly/>:mode==='profile'?<PersonalHome user={user} initial={{profile,activity}}/>:(mode==='icons'||mode==='icons-seeded')?<StockPreview/>:<BackupRecoveryView ownerId={user.id} initial={{identity,connections,backups:{items:[],configured:true,key_fingerprint:'fixture'},preparations:[preparation],preparation}} initialNow={Date.now()}/>);
 `;
 const workspaceMock = `import {createContext,useCallback,useContext,useMemo} from 'react';export const WorkspaceActiveContext=createContext(true);export const useWorkspaceActive=()=>useContext(WorkspaceActiveContext);export const useWorkspaceLocationGuard=()=>useCallback(()=>true,[]);export const useWorkspaceSearchParams=()=>useMemo(()=>new URLSearchParams(window.location.search),[]);`;
 (async()=>{
@@ -87,16 +100,16 @@ const workspaceMock = `import {createContext,useCallback,useContext,useMemo} fro
  const css=await postcss([tailwind({...mod.exports.default,content:[path.join(root,'components/**/*.{tsx,ts}')]})]).process(fs.readFileSync(path.join(root,'app/globals.css'),'utf8'),{from:path.join(root,'app/globals.css')});
  const bundledCss=await esbuild.build({stdin:{contents:css.css+fs.readFileSync(path.join(root,'styles/palettes.css'),'utf8')+fs.readFileSync(path.join(root,'styles/capsules.css'),'utf8'),resolveDir:path.join(root,'app'),loader:'css'},bundle:true,write:false,external:['*.woff2','*.woff','*.png','*.jpg','*.svg','*.webp']});
  const aliases={'@':root};if(process.env.UI_BASELINE){for(const name of ['DatabaseMigrationConversion','PersonalHome'])aliases['@/components/'+name]=path.join(process.env.UI_BASELINE,name+'.tsx');}
- const built=await esbuild.build({nodePaths:[path.join(root,'node_modules')],stdin:{contents:fixture,resolveDir:root,loader:'tsx'},bundle:true,write:false,jsx:'automatic',format:'iife',alias:aliases,define:{'process.env.NODE_ENV':'"production"'},plugins:[{name:'isolated-workspace',setup(build){build.onResolve({filter:/^(?:@\/lib\/workspacePanel|.*\/workspacePanel)$/},()=>({path:'workspace',namespace:'mock'}));build.onResolve({filter:/^next\/link$/},()=>({path:'link',namespace:'mock'}));build.onLoad({filter:/.*/,namespace:'mock'},({path})=>({contents:path==='link'?'export default function Link(props){return <a {...props}/>;}':workspaceMock,loader:'jsx',resolveDir:root}));}}]});
+ const built=await esbuild.build({nodePaths:[path.join(root,'node_modules')],stdin:{contents:fixture,resolveDir:root,loader:'tsx'},bundle:true,write:false,jsx:'automatic',format:'iife',alias:aliases,define:{'process.env.NODE_ENV':'"production"'},plugins:[{name:'isolated-workspace',setup(build){build.onResolve({filter:/^(?:@\/lib\/workspacePanel|.*\/workspacePanel)$/},()=>({path:'workspace',namespace:'mock'}));build.onResolve({filter:/^@\/components\/views\/QuotesView$/},()=>({path:'quotes',namespace:'mock'}));build.onResolve({filter:/^next\/dynamic$/},()=>({path:'dynamic',namespace:'mock'}));build.onResolve({filter:/^next\/link$/},()=>({path:'link',namespace:'mock'}));build.onLoad({filter:/.*/,namespace:'mock'},({path})=>({contents:path==='link'?'export default function Link(props){return <a {...props}/>;}':path==='quotes'?'export default function QuotesView(){return null;}':path==='dynamic'?'export default function dynamic(){return ()=>null;}':workspaceMock,loader:'jsx',resolveDir:root}));}}]});
  const palette={exports:{}};new Function('exports',ts.transpileModule(fs.readFileSync(path.join(root,'lib/palettes.ts'),'utf8'),{compilerOptions:{module:1}}).outputText)(palette.exports);
  const vars=Object.entries(palette.exports.paletteVariables('neutral')).map(([k,v])=>k+':'+v).join(';');
  const image='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 400"><rect width="940" height="400" fill="#b6d2de"/><path d="M0 350L350 0 940 370V400H0Z" fill="#496677"/><path d="M350 0L200 150 380 110 510 160Z" fill="#f0f7fa"/><text x="470" y="215" fill="white" text-anchor="middle" font-size="40">BANNER</text></svg>';
- const server=http.createServer((req,res)=>{if(req.url==='/app.js'){res.setHeader('Content-Type','text/javascript');res.end(built.outputFiles[0].contents);}else if(req.url==='/app.css'){res.setHeader('Content-Type','text/css');res.end(bundledCss.outputFiles[0].contents);}else if(req.url.includes('.svg')||req.url.includes('kind=background')){res.setHeader('Content-Type','image/svg+xml');res.end(image);}else{res.setHeader('Content-Type','text/html');res.end('<!doctype html><html lang="zh-CN" data-palette="neutral" style="'+vars+'"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"><body style="background:rgb(var(--site-bg));color:rgb(var(--site-ink))"><main style="max-width:1100px;margin:auto"><div id="root"></div></main><script src="/app.js"></script></body></html>');}});
+ const server=http.createServer((req,res)=>{if(req.url==='/app.js'){res.setHeader('Content-Type','text/javascript');res.end(built.outputFiles[0].contents);}else if(req.url==='/app.css'){res.setHeader('Content-Type','text/css');res.end(bundledCss.outputFiles[0].contents);}else if(req.url.includes('.svg')||req.url.includes('kind=background')){res.setHeader('Content-Type','image/svg+xml');res.end(image);}else{res.setHeader('Content-Type','text/html');res.end('<!doctype html><html lang="zh-CN" data-palette="neutral" style="'+vars+'"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"><body style="background:rgb(var(--site-bg));color:rgb(var(--site-ink))"><main style="max-width:1100px;margin:auto"><div id="root"></div></main><script>globalThis.process={env:{NODE_ENV:"production"},browser:true};</script><script src="/app.js"></script></body></html>');}});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  let browser;
  try{
   const executablePath=process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||(process.platform==='darwin'&&fs.existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':undefined);
-  browser=await chromium.launch({executablePath,headless:true});const page=await browser.newPage({viewport:{width:1280,height:900},reducedMotion:'reduce'});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  browser=await chromium.launch({executablePath,headless:true});const page=await browser.newPage({viewport:{width:1280,height:900},reducedMotion:'reduce'});const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error('Fixture page error:',e.stack);});
   const base='http://127.0.0.1:'+server.address().port;
   await page.goto(base+'/?view=logs&rSource=ios');
   const logRows=page.locator('.rq-records tbody tr:not(.rq-placeholder)');
@@ -111,11 +124,33 @@ const workspaceMock = `import {createContext,useCallback,useContext,useMemo} fro
   assert.equal(await logRows.count(),1,'slow refresh does not replace real rows with placeholders');
   await page.evaluate(()=>{window.fixture.holdLogs=false;window.fixture.releaseLogs();});
   await page.locator('.rq-count').filter({hasText:'13'}).waitFor();
+  await page.evaluate(()=>{window.fixture.logFailures=1;window.fixture.logCount=14;});
+  await refresh.click();
+  assert.equal(await logRows.count(),1,'temporary overload retains existing log rows');
+  await page.locator('.rq-count').filter({hasText:'14'}).waitFor();
   await page.evaluate(()=>{window.fixture.logDenied=true;});
   await refresh.click();
   await page.getByRole('alert').filter({hasText:'需要管理员权限'}).waitFor();
   assert.equal(await logRows.count(),0,'permission revocation clears the saved log');
   console.log('PASS log sidebar return retains rows, refresh replaces them and authorization loss clears them');
+  await page.goto(base+'/?view=watchlist');
+  const cards=page.locator('.watchlist-index-grid > [draggable=true]');
+  await cards.nth(2).waitFor();
+  assert.equal(await cards.count(),3);
+  for(const label of ['美股','港股','A股'])assert.equal(await cards.filter({hasText:label}).count(),1);
+  for(const label of ['日股','韩股','新加坡'])assert.equal(await cards.filter({hasText:label}).count(),0);
+  const frames=await Promise.all([0,1,2].map(index=>cards.nth(index).boundingBox()));
+  assert(frames.every(frame=>frame && frame.y===frames[0].y),'desktop places the three index cards on one row');
+  assert(frames[0].height>frames[1].height,'shorter index cards keep their natural height');
+  console.log('PASS watchlist filters legacy extra markets and renders quotes while demand is pending');
+  await page.goto(base+'/?view=cards');
+  await page.getByText('正在读取卡面',{exact:true}).waitFor();
+  assert.equal(await page.getByText('还没有卡面素材',{exact:true}).count(),0);
+  await page.waitForFunction(()=>Boolean(window.fixture.releaseCards));
+  await page.evaluate(()=>window.fixture.releaseCards());
+  await page.getByRole('button',{name:'全部卡面 1',exact:true}).waitFor();
+  assert.equal(await page.getByRole('alert').count(),0);
+  console.log('PASS card library shows loading and automatically recovers an initial 503');
   const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
   const migrationUrl=base+'/?'+new URLSearchParams({tab:'migration',migrationStep:'conversion',migrationRequest:id(3),conversionRequest:id(5),portfolioRequest:id(7),historyRequest:id(10)});
   await page.goto(base+'/?view=backup&backupRequest='+id(12));

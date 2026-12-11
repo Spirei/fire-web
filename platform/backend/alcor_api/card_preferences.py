@@ -105,12 +105,15 @@ class CardPreferences:
     async def read(self, who):
         async with self.db.connection() as conn, conn.transaction():
             await self.authorize(conn, who)
-            collection = await (await conn.execute('SELECT revision FROM card_preference_collections WHERE owner_id=%s', (who.id,))).fetchone()
-            tags = await (await conn.execute('SELECT card_key,tags FROM card_preference_tags WHERE owner_id=%s ORDER BY created_at,card_key', (who.id,))).fetchall()
-            holdings = await (await conn.execute('SELECT card_key FROM card_preference_holdings WHERE owner_id=%s AND held ORDER BY created_at,card_key', (who.id,))).fetchall()
-            positions = {row['card_key']: index for index, row in enumerate(tags)}
-            tags.sort(key=lambda row: (0, int(row['card_key'])) if re.fullmatch(r'0|[1-9][0-9]{0,9}', row['card_key']) and int(row['card_key']) < 4294967295 else (1, positions[row['card_key']]))
-            return {'tags': {r['card_key']: [restore_json(item) for item in r['tags']] for r in tags if r['tags']}, 'holdings': [r['card_key'] for r in holdings], 'revision': collection['revision'] if collection else 0}
+            return await self.projection(conn, who.id)
+
+    async def projection(self, conn, owner):
+        collection = await (await conn.execute('SELECT revision FROM card_preference_collections WHERE owner_id=%s', (owner,))).fetchone()
+        tags = await (await conn.execute('SELECT card_key,tags FROM card_preference_tags WHERE owner_id=%s ORDER BY created_at,card_key', (owner,))).fetchall()
+        holdings = await (await conn.execute('SELECT card_key FROM card_preference_holdings WHERE owner_id=%s AND held ORDER BY created_at,card_key', (owner,))).fetchall()
+        positions = {row['card_key']: index for index, row in enumerate(tags)}
+        tags.sort(key=lambda row: (0, int(row['card_key'])) if re.fullmatch(r'0|[1-9][0-9]{0,9}', row['card_key']) and int(row['card_key']) < 4294967295 else (1, positions[row['card_key']]))
+        return {'tags': {r['card_key']: [restore_json(item) for item in r['tags']] for r in tags if r['tags']}, 'holdings': [r['card_key'] for r in holdings], 'revision': collection['revision'] if collection else 0}
 
     async def mutate(self, who, kind, key, value, request_id, expected=None):
         if kind not in ('tags', 'holdings'):

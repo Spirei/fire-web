@@ -1190,7 +1190,7 @@ export default function RecordsApp({
           {activeTab === "library" && (user?.role === "admin" ? <AssetLibraryView initialListing={initialWorkspace.material} ownerId={user.id} initialCdnEnabled={initialSettings.stockIconCdn} initialAssets={initialAssetLibrary?.assets} initialTotal={initialAssetLibrary?.total} /> : <NoPermission />)}
           {(['system-overview','background-tasks','api-migration'] as string[]).includes(activeTab) && (user?.role==='admin'?<SystemView initial={initialWorkspace.system} ownerId={initialUser.id} mode={activeTab==='system-overview'?'overview':activeTab==='background-tasks'?'tasks':'migration'} onNavigate={navigateWorkspace}/>:<NoPermission/>)}
           {activeTab==='backup-recovery' && (user?.role==='admin'?<BackupRecoveryView initial={initialWorkspace.backupRecovery} ownerId={initialUser.id} initialNow={initialNow}/>:<NoPermission/>)}
-          {activeTab === "cards" && <CardLibraryView initial={initialCardLibrary} />}
+          {activeTab === "cards" && <CardLibraryView key={`${user.id}:${sessionCsrf}`} ownerId={user.id} initial={initialCardLibrary} />}
           {activeTab === "settings" && (
             settingsSub === "palette" || settingsSub === "profile-home" ? settingsPanel : <SettingsWindow version={initialVersion}>{settingsPanel}</SettingsWindow>
           )}

@@ -8604,6 +8604,12 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   version: "v0.1.101", date: "2026-12-11", summary: "优化行情、账户、素材与发布状态查询",
   software: V0_1_100_ENTRY.software.map(item => ({ ...item, version: "v0.1.101" })),
   changes: [
+    { title: "卡面库读取", desc: "减少重复授权和查询，加载时不显示零卡面，临时失败后可重新读取。", kind: "fix" },
+    { title: "日志读取恢复", desc: "减少汇总查询；数据库繁忙后自动恢复日志读取并保留上次结果。", kind: "fix" },
+    { title: "自选股指数布局", desc: "自选股首页展示美股、港股和 A 股指数，宽屏三列，卡片高度随内容。", kind: "fix" },
+    { title: "网页报价 JSON", desc: "登录网页后可直接查询单只证券的报价，显示真实来源、源时间和新鲜度。", kind: "feature" },
+    { title: "日终分析读取", desc: "一次核对整个查询区间的资金流水变更，保留逐日快照的原有失效判定。", kind: "fix" },
+    { title: "App 直连行情估值", desc: "账户资产按需提供持仓、成本和原币余额，让 App 用直连行情完成估值。", kind: "fix" },
     { title: "日终估值汇率补录", desc: "支持按日期补录欧洲央行参考汇率，保留原件、已锁定汇率和日终历史版本。", kind: "fix" },
     { title: "组合历史与账户资产读取", desc: "组合历史已有近期数据时减少重复登记，组合和账户资产读取减少只读事务结束等待及重复账本解析。", kind: "fix" },
     { title: "资产分析与数据管理分页", desc: "数据管理复用账户资产分页。订单操作列靠左对齐，账户资产与资金系统读取 App 原币余额，趋势与盈亏日历说明历史依据缺项。", kind: "fix" },

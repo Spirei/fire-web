@@ -116,12 +116,26 @@ def mount(app, db, authority):
             raise HTTPException(429, "请求过于频繁")
         async with db.connection() as conn, locked_read_snapshot(conn):
             await lock_read_identity(conn, who)
+            # For each valuation day, only the most recently added eligible cash entry
+            # matters. Compute that cutoff across days in one pass through the owner's ledger.
             rows = await (await conn.execute("""
-                WITH latest AS (
+                WITH latest AS MATERIALIZED (
                     SELECT DISTINCT ON (valuation_day) valuation_day,revision,captured_at,result
                     FROM portfolio_daily_results
                     WHERE owner_id=%s AND account_kind='real' AND valuation_day<%s
                     ORDER BY valuation_day DESC,revision DESC LIMIT %s
+                ), cash_frontier AS (
+                    SELECT day,max(max(created_at)) OVER (ORDER BY day) AS latest_created_at
+                    FROM (
+                        SELECT (occurred_at AT TIME ZONE 'UTC')::date AS day,created_at
+                        FROM cash_ledger_entries
+                        WHERE owner_id=%s AND account_kind='real'
+                            AND occurred_at<((SELECT max(valuation_day)+1 FROM latest)::timestamp AT TIME ZONE 'UTC')
+                            AND created_at>(SELECT min(captured_at) FROM latest)
+                        UNION ALL
+                        SELECT valuation_day,NULL::timestamptz FROM latest
+                    ) writes
+                    GROUP BY day
                 )
                 SELECT l.valuation_day AS day,l.revision,l.result->>'equity' AS equity,
                     l.result->>'priorEquity' AS prior,l.result->>'priorRevision' AS "priorRevision",
@@ -135,16 +149,15 @@ def mount(app, db, authority):
                         FROM jsonb_array_elements(l.result->'positions') v WHERE v->'close'->>'sourceRevision' IS NOT NULL) AS sources,
                     ARRAY(SELECT DISTINCT v->'close'->>'marketCalendarRevision'
                         FROM jsonb_array_elements(l.result->'positions') v WHERE v->'close'->>'marketCalendarRevision' IS NOT NULL) AS calendars,
-                    EXISTS(SELECT 1 FROM cash_ledger_entries e WHERE e.owner_id=%s AND e.account_kind='real'
-                        AND e.occurred_at<((l.valuation_day+1)::timestamp AT TIME ZONE 'UTC') AND e.created_at>l.captured_at)
+                    COALESCE(w.latest_created_at>l.captured_at,false)
                         OR (NOT l.result ? 'nativeLedgerRevision' AND EXISTS(
                             SELECT 1 FROM native_ledger_transactions t WHERE t.owner_id=%s AND t.revision=1
                             AND t.created_at<((l.valuation_day+1)::timestamp AT TIME ZONE 'UTC')
                         )) AS changed,
                     (SELECT revision FROM market_calendar_active WHERE singleton) AS "activeCalendar"
-                FROM latest l ORDER BY l.valuation_day DESC
+                FROM latest l JOIN cash_frontier w ON w.day=l.valuation_day ORDER BY l.valuation_day DESC
             """, (who.id, day + DAY if day is not None else before or date.max, 2 if day else MAX_DAYS + 1,
-                  web, day is not None, web, who.id, who.id))).fetchall()
+                  who.id, web, day is not None, web, who.id))).fetchall()
             if day is not None and (not rows or rows[0]["day"] != day):
                 rows = []
             allowed = set()

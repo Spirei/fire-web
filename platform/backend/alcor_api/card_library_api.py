@@ -7,12 +7,14 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from .card_catalog import CardCatalog
-from .card_preferences import CardPreferences
+from .card_catalog_contract import public_manifest
+from .card_preferences import CardPreferences, restore_json
 from .card_preferences_protocol import card_member
 from .card_wallet import CardWallet
+from .db import locked_read_snapshot
 from .market_contract import canonical
 from .market_worker import Bound
-from .security import COOKIE, identity, lock_mutation_identity
+from .security import COOKIE, assert_expected_account, identity, lock_read_identity
 
 
 def mount_card_library(app, db):
@@ -27,14 +29,18 @@ def mount_card_library(app, db):
                 who = await identity(request)
             else:
                 who = await card_member(request, db)
-            async with db.connection() as conn, conn.transaction():
+            assert_expected_account(request, who.id)
+            async with db.connection() as conn, locked_read_snapshot(conn):
                 await conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
-                await conn.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',
+                await conn.execute('SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))',
                                    ('identity-management:' + who.id,))
-                await lock_mutation_identity(conn, who, require_admin=False)
+                await lock_read_identity(conn, who)
+                await conn.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended('card-catalog',0))")
                 bound = Bound(conn, db.settings)
-                catalog = await CardCatalog(bound).snapshot(who)
-                preferences = await CardPreferences(bound).read(who)
+                catalog = CardCatalog(bound)
+                source = await catalog.source(conn)
+                custom = await catalog.custom_cards(conn, who.id)
+                preferences = await CardPreferences(bound).projection(conn, who.id)
                 accounts = await (await conn.execute(
                     'SELECT card_key,amount,currency,note,updated_at FROM card_wallet_accounts '
                     'WHERE owner_id=%s ORDER BY updated_at DESC,card_key LIMIT 5001', (who.id,),
@@ -44,11 +50,12 @@ def mount_card_library(app, db):
                 # Read metadata directly; wallet snapshot's legacy initialization is
                 # unnecessary here. This GET never creates a financial collection.
                 details = await CardWallet(bound).details(conn, who.id)
-                source = catalog['source']
-                manifest = source['manifest'] if source else {'regions': [], 'typeOrder': []}
+                registered = source['id'] is not None
+                manifest = (public_manifest(restore_json(source['manifest'])) if registered
+                            else {'regions': [], 'typeOrder': []})
                 runtime = None
                 directory = getattr(app.state, 'legacy_card_directory', None)
-                if source is None and directory is not None:
+                if not registered and directory is not None:
                     runtime = await asyncio.to_thread(directory.manifest)
                     if runtime is not None:
                         manifest = runtime
@@ -82,11 +89,11 @@ def mount_card_library(app, db):
                                 visible.append(card)
                             bank['cards'] = visible
                 value = {
-                    **manifest, 'updatedAt': source['importedAt'] if source else None,
-                    'source': 'registered_card_manifest' if source else 'runtime_public_card_manifest' if runtime is not None else '',
-                    'sourceRevision': catalog['sourceRevision'],
-                    'sourceState': 'available' if source or runtime is not None else 'unavailable',
-                    **({'error': '卡面清单暂时无法读取，请检查原有卡面目录挂载'} if source is None and runtime is None else {}),
+                    **manifest, 'updatedAt': source['imported_at'].isoformat() if registered else None,
+                    'source': 'registered_card_manifest' if registered else 'runtime_public_card_manifest' if runtime is not None else '',
+                    'sourceRevision': source['revision'],
+                    'sourceState': 'available' if registered or runtime is not None else 'unavailable',
+                    **({'error': '卡面清单暂时无法读取，请检查原有卡面目录挂载'} if not registered and runtime is None else {}),
                     'preferenceRevision': preferences['revision'],
                     'amounts': [{'cardKey': row['card_key'], 'amount': row['amount'],
                                  'currency': row['currency'], 'note': row['note'],
@@ -94,11 +101,11 @@ def mount_card_library(app, db):
                                  'amountKnown': row['amount'] is not None} for row in accounts],
                     'tags': preferences['tags'], 'holdings': preferences['holdings'],
                     'nowMs': int(datetime.now(UTC).timestamp() * 1000),
-                    'firstSeen': {row['image']: row['createdAt'] for row in catalog['customCards']
+                    'firstSeen': {row['image']: row['createdAt'] for row in custom
                                   if row.get('image') and row.get('createdAt')},
                     'firstSeenCoverage': 'owner_custom_cards_only',
                     'details': details, 'secretFields': 'masked', 'covers': covers,
-                    'customCards': catalog['customCards'], 'collectionOnRead': False,
+                    'customCards': custom, 'collectionOnRead': False,
                 }
             encoded = canonical(value).encode('utf-8', 'backslashreplace')
             if len(encoded) > 8 * 1024 * 1024:

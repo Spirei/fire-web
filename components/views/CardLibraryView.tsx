@@ -9,7 +9,9 @@ import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import CardThumbnail from "@/components/CardThumbnail";
 import { wanderWarmupImages, warmWanderOriginals } from "@/lib/cardWander";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useWorkspaceForeground } from "@/lib/useWorkspaceForeground";
+import { platformRequest, PlatformRequestError } from "@/lib/platformRequest";
 import { showToast } from "@/lib/toast";
 import { appConfirm } from "@/lib/appDialog";
 import AppSelect from "@/components/AppSelect";
@@ -446,7 +448,8 @@ function MultiSelect({
   );
 }
 
-export default function CardLibraryView({ initial = null }: { initial?: CardLibraryPayload | null }) {
+export default function CardLibraryView({ ownerId, initial = null }: { ownerId: string; initial?: CardLibraryPayload | null }) {
+  const foreground = useWorkspaceForeground();
   const canUseWorkspaceUrl = useWorkspaceLocationGuard();
   const searchParams = useWorkspaceSearchParams();
   // 首帧直接用服务端注入的清单与个人数据（无注入时才回落到骨架屏 + 客户端请求）
@@ -473,8 +476,11 @@ export default function CardLibraryView({ initial = null }: { initial?: CardLibr
   const mode: "mine" | "all" = storedMode === "all" ? "all" : "mine";
   const cardModeSwipe = useMobileHorizontalSwipe((direction) => setMode(direction === "left" ? "all" : "mine"));
   const [updatedAt, setUpdatedAt] = useState<string | null>(() => initial?.updatedAt ?? null);
+  const seeded = Boolean(initial && initial.sourceState !== "unavailable");
+  const hasRead = useRef(seeded);
   const [hint, setHint] = useState("");
-  const [loading, setLoading] = useState(!initial);
+  const [loading, setLoading] = useState(!seeded);
+  const [attempt, setAttempt] = useState(0);
 
   // 各维度都是多选：空数组 = 全部；同一维度内 OR，跨维度 AND
   const [region, setRegion] = useState<string[]>([]);
@@ -565,20 +571,7 @@ export default function CardLibraryView({ initial = null }: { initial?: CardLibr
   const rates = useRates();
 
   /** 同一份 payload 既用于服务端注入，也用于挂载后的静默刷新 */
-  const applyPayload = (data: {
-    regions?: unknown;
-    typeOrder?: unknown;
-    updatedAt?: unknown;
-    error?: unknown;
-    amounts?: unknown;
-    tags?: unknown;
-    holdings?: unknown;
-    firstSeen?: unknown;
-    details?: unknown;
-    covers?: unknown;
-    customCards?: unknown;
-  } | null) => {
-    if (!data) return;
+  const applyPayload = useCallback((data: CardLibraryPayload) => {
     setRegions(Array.isArray(data.regions) ? (data.regions as RegionEntry[]) : []);
     setTypeOrder(Array.isArray(data.typeOrder) ? (data.typeOrder as string[]) : []);
     setUpdatedAt(typeof data.updatedAt === "string" ? data.updatedAt : null);
@@ -599,29 +592,39 @@ export default function CardLibraryView({ initial = null }: { initial?: CardLibr
     setDetails(data.details && typeof data.details === "object" ? (data.details as Record<string, CardDetails>) : {});
     setCovers(data.covers && typeof data.covers === "object" ? (data.covers as Record<string, string>) : {});
     setCustomCards(Array.isArray(data.customCards) ? (data.customCards as CustomCard[]) : []);
-  };
+  }, []);
 
   useEffect(() => {
-    if (initial) return;
-    let cancelled = false;
-    fetch("/api/cards")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled) applyPayload(data);
-      })
-      .catch(() => {
-        // 有首屏注入时不打扰用户；没有注入才提示失败
-        if (!cancelled && !initial) setHint("卡面库加载失败，稍后重试");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // 只在挂载后刷新一次：注入数据变化由服务端重新渲染处理
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (!foreground || hasRead.current) return;
+    const controller = new AbortController();
+    const read = () => platformRequest<CardLibraryPayload>("/api/cards", {
+      signal: controller.signal, headers: { "X-Alcor-Expected-Account": ownerId },
+    }, 10_000);
+    setLoading(true);
+    setHint("");
+    void (async () => {
+      let value: CardLibraryPayload;
+      try {
+        value = await read();
+      } catch (error) {
+        if (controller.signal.aborted || !(error instanceof PlatformRequestError && error.transient)) throw error;
+        await new Promise<void>(resolve => window.setTimeout(resolve, 600));
+        if (controller.signal.aborted) return;
+        value = await read();
+      }
+      if (controller.signal.aborted) return;
+      if (!value || !Array.isArray(value.regions) || value.sourceState === "unavailable") {
+        throw new Error(value?.error || "卡面清单暂时无法读取");
+      }
+      applyPayload(value);
+      hasRead.current = true;
+    })().catch(error => {
+      if (!controller.signal.aborted) setHint(error instanceof Error ? error.message : "卡面库加载失败");
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [applyPayload, attempt, foreground, ownerId]);
 
   /**
    * 把用户自建的卡并进清单（同一个地区 / 银行下合并），之后所有筛选、卡片详情、
@@ -1579,7 +1582,7 @@ export default function CardLibraryView({ initial = null }: { initial?: CardLibr
         <div>
           <h2 className="text-lg font-extrabold">卡面库</h2>
           <p className="mt-1 text-xs text-muted">
-            {flat.length === 0
+            {loading ? "正在读取卡面" : hint ? "卡面暂时无法读取" : flat.length === 0
               ? "还没有卡面素材"
               : mode === "mine"
                 ? `我的卡 ${heldCount} 张${filledCount > 0 ? ` · 已录入金额 ${filledCount} 张` : ""}`
@@ -1600,7 +1603,7 @@ export default function CardLibraryView({ initial = null }: { initial?: CardLibr
                   : "text-ink-2 hover:bg-brand-hover dark:text-white/80 dark:hover:bg-white/10"
               }`}
             >
-              我的卡 {heldCount}
+              我的卡 {hasRead.current ? heldCount : ""}
             </button>
             <button
               type="button"
@@ -1612,7 +1615,7 @@ export default function CardLibraryView({ initial = null }: { initial?: CardLibr
                   : "text-ink-2 hover:bg-brand-hover dark:text-white/80 dark:hover:bg-white/10"
               }`}
             >
-              <span className="sm:hidden">全部</span><span className="hidden sm:inline">全部卡面</span> {flat.length}
+              <span className="sm:hidden">全部</span><span className="hidden sm:inline">全部卡面</span> {hasRead.current ? flat.length : ""}
             </button>
           </div>
           <div className="flex flex-none items-center gap-2">
@@ -1825,13 +1828,13 @@ export default function CardLibraryView({ initial = null }: { initial?: CardLibr
         {/* 类型胶囊 + 显示方式同一行：胶囊横向滑动，显示方式钉在右边（这一行本来右边就是空的） */}
         <div className="flex items-center gap-2">
           <div className="ticker-scroll -mx-3 min-w-0 flex-1 overflow-x-auto overscroll-x-contain px-3 max-sm:[mask-image:linear-gradient(to_right,#000_92%,transparent)] sm:mx-0 sm:overflow-visible sm:px-0">
-            <PillGroup
+            {hasRead.current && <PillGroup
               label="类型"
               options={typeOptions}
               values={type ? [type] : []}
               onToggle={(key) => setType((prev) => (prev === key ? "" : key))}
               onClear={() => setType("")}
-            />
+            />}
           </div>
           {/* 显示方式（原文 / 简体 / 繁體 / 英文）：四个档位收进这个小菜单，按钮上只显示当前档位 */}
           <div className="relative flex-none">
@@ -1996,7 +1999,13 @@ export default function CardLibraryView({ initial = null }: { initial?: CardLibr
           ))}
         </div>
       ) : hint ? (
-        <div className="card py-16 text-center text-sm text-muted">{hint}</div>
+        <div className="card flex flex-col items-center gap-3 py-16 text-center" role="alert">
+          <p className="text-sm text-muted">{hint}</p>
+          <button type="button" onClick={() => setAttempt(value => value + 1)}
+            className="h-9 rounded-full border border-edge-strong px-4 text-xs font-semibold hover:bg-brand-hover">
+            重新读取
+          </button>
+        </div>
       ) : mode === "mine" && heldCount === 0 ? (
         <div className="card flex flex-col items-center gap-3 py-16 text-center">
           <p className="text-sm text-muted">还没有添加卡片 —— 卡面库默认只显示你持有的卡</p>

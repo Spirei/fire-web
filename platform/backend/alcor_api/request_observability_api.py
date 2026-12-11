@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg import Error as PostgresError
-from psycopg.errors import SerializationFailure
+from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
 from psycopg_pool import PoolTimeout, TooManyRequests
 
 from .api_documents import legacy_docs_user
@@ -29,6 +29,7 @@ LEGACY_SNAPSHOT_KEYS = (
     "heatmap",
     "detailFrom",
 )
+READ_UNAVAILABLE = (PoolTimeout, TooManyRequests, LockNotAvailable, QueryCanceled, SerializationFailure)
 READ_FAILURES = (PostgresError, PoolTimeout, TooManyRequests, TargetMismatch)
 
 
@@ -110,16 +111,27 @@ async def snapshot(conn, params, now=None, *, include_timing=False, include_impo
     suffix = " AND " + " AND ".join(parts) if parts else ""
     where = "unit='day' AND bucket>=%s AND bucket<%s" + suffix
     range_args = [from_at, until, *args]
-    by_source = await (
+    groups = await (
         await conn.execute(
-            """SELECT source, sum(count)::bigint AS total,
-                      coalesce(sum(count) FILTER (WHERE status>=400),0)::bigint AS errors,
-                      coalesce(sum(count) FILTER (WHERE status>=500),0)::bigint AS server_errors,
-                      sum(total_ms) AS total_ms
-               FROM request_rollups WHERE """ + where + " GROUP BY source",
+            """WITH grouped AS MATERIALIZED (
+                    SELECT source,path,method,sum(count)::bigint AS total,
+                        coalesce(sum(count) FILTER (WHERE status>=400),0)::bigint AS errors,
+                        coalesce(sum(count) FILTER (WHERE status>=500),0)::bigint AS server_errors,
+                        sum(total_ms) AS total_ms
+                    FROM request_rollups WHERE """
+            + where
+            + """
+                    GROUP BY GROUPING SETS ((source),(path,method))
+                )
+                SELECT * FROM grouped WHERE source IS NOT NULL OR (path,method) IN (
+                    SELECT path,method FROM grouped WHERE source IS NULL ORDER BY total DESC,path,method LIMIT 8
+                )
+                ORDER BY total DESC,path,method
+            """,
             range_args,
         )
     ).fetchall()
+    by_source = [row for row in groups if row["source"] is not None]
     total_requests = sum(row["total"] for row in by_source)
     sources = dict.fromkeys(("web", "ios", "app", "other"), 0)
     sources.update({row["source"]: row["total"] for row in by_source})
@@ -129,14 +141,11 @@ async def snapshot(conn, params, now=None, *, include_timing=False, include_impo
         "averageMs": sum(row["total_ms"] for row in by_source) / total_requests if total_requests else 0,
         "sources": sources,
     }
-    endpoints = await (
-        await conn.execute(
-            'SELECT path,method,sum(count)::bigint AS count,sum(CASE WHEN status>=400 THEN count ELSE 0 END)::bigint AS errors,(sum(total_ms)/sum(count))::float8 AS "averageMs" FROM request_rollups WHERE '
-            + where
-            + " GROUP BY path,method ORDER BY count DESC,path,method LIMIT 8",
-            range_args,
-        )
-    ).fetchall()
+    endpoints = [
+        {"path": row["path"], "method": row["method"], "count": row["total"], "errors": row["errors"],
+         "averageMs": row["total_ms"] / row["total"]}
+        for row in groups if row["source"] is None
+    ]
     anchor = min(f["anchor"], state["revision"]) if f["anchor"] else state["revision"]
     detail_where = "imported_source IS NULL AND at>=%s AND at<%s AND id<=%s" + suffix
     detail_args = [from_at, until, anchor, *args]
@@ -314,6 +323,10 @@ def mount_request_observability(app, settings, db):
                 if exc.status_code == 401:
                     return legacy_fail(40101, "未登录", 401)
                 return legacy_fail(50001, "请求日志读取失败", 500)
+            except READ_UNAVAILABLE:
+                unavailable = legacy_fail(50301, "请求日志暂时繁忙", 503)
+                unavailable.headers["Retry-After"] = "2"
+                return unavailable
             except READ_FAILURES:
                 return legacy_fail(50001, "请求日志读取失败", 500)
             return legacy_ok(legacy_snapshot(value, include_timing=include_timing))

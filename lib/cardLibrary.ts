@@ -7,6 +7,8 @@ export interface CardManifest {
   typeOrder: string[];
   updatedAt: string | null;
   source: string;
+  sourceState?: "available" | "unavailable";
+  error?: string;
 }
 export interface CardLibraryPayload extends CardManifest {
   amounts: CardAmount[];

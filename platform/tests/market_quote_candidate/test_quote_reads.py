@@ -120,6 +120,36 @@ async def test_request_is_not_collection_and_missing_security_has_no_placeholder
     assert await hashes(app)==before and transport.calls==0
 
 
+async def test_logged_in_browser_can_open_one_quote_as_json(quoted):
+    client, app, authority, transport, _revision, app_headers, _source = quoted
+    path = "/api/quotes?market=US&code=AAPL"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as anonymous:
+        assert (await anonymous.get(path)).status_code == 401
+    assert (await client.get(path, headers=app_headers)).status_code == 403
+    await old_login(client)
+
+    before = await hashes(app)
+    navigation = {"sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document"}
+    result = await client.get(path, headers=navigation)
+    assert result.status_code == 200, result.text
+    assert "no-store" in result.headers["cache-control"]
+    data = result.json()["data"]
+    assert (data["market"], data["code"], data["currency"], data["state"]) == ("US", "AAPL", "USD", "observed")
+    assert data["quote"]["priceExact"] == "120"
+    assert data["quote"]["source"] == "controlled_market"
+    assert data["quote"]["time"] == AT.isoformat()
+    assert data["quote"]["displayStale"] is False
+    assert (await client.get(path, headers={"sec-fetch-site": "cross-site"})).status_code == 403
+    assert (await client.get(path, headers={**navigation, "sec-fetch-dest": "iframe"})).status_code == 403
+    assert (await client.get(path + "&code=NVDA")).status_code == 400
+    missing = await client.get("/api/quotes?market=US&code=NVDA")
+    assert missing.status_code == 200 and missing.json()["data"]["quote"] is None
+    authority.clock = lambda: AT + timedelta(seconds=120)
+    stale = (await client.get(path)).json()["data"]
+    assert stale["state"] == "stale" and stale["quote"]["time"] == AT.isoformat()
+    assert await hashes(app) == before and transport.calls == 1
+
+
 async def test_stale_and_future_source_times_are_not_replaced_by_request_time(quoted):
     client,app,authority,transport,_revision,headers,_source=quoted
     authority.clock=lambda:AT+timedelta(seconds=120)

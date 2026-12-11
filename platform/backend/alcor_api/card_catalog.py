@@ -40,11 +40,19 @@ class CardCatalog:
     async def source(self, conn):
         return await (await conn.execute('SELECT c.revision,s.* FROM card_catalog_scope c LEFT JOIN card_catalog_sources s ON s.id=c.current_source WHERE c.singleton')).fetchone()
 
+    async def custom_cards(self, conn, owner):
+        rows = await (await conn.execute(
+            'SELECT * FROM card_custom_records WHERE owner_id=%s AND deleted_at IS NULL ORDER BY created_at,id',
+            (owner,),
+        )).fetchall()
+        return [dict(card_value(row), materialState='registered-shared-image' if row['image_version'] else 'unverified-reference')
+                for row in rows]
+
     async def snapshot(self, who):
         async with self.context(who) as conn:
             source = await self.source(conn)
             administrative = await can_publish_cards(conn,who)
-            rows = await (await conn.execute('SELECT * FROM card_custom_records WHERE owner_id=%s AND deleted_at IS NULL ORDER BY created_at,id', (who.id,))).fetchall()
+            custom = await self.custom_cards(conn, who.id)
             own = await (await conn.execute('SELECT revision FROM card_preference_collections WHERE owner_id=%s', (who.id,))).fetchone()
             # Actual shared image registry only; source manifests never prove byte availability.
             images = await (await conn.execute("SELECT p.public_path,v.served_sha256,v.id FROM system_asset_paths p JOIN system_asset_versions v ON v.id=p.current_version WHERE v.kind='asset' AND v.folder='card' ORDER BY p.public_path LIMIT 1001")).fetchall()
@@ -53,7 +61,7 @@ class CardCatalog:
                 'id': str(source['id']), 'sha256': source['sha256'], 'sourceLabel': source['source_label'] if administrative else None,
                 'cardCount': source['card_count'], 'importedAt': source['imported_at'].isoformat(),
                 'manifest': public_manifest(restore_json(source['manifest'])), 'coverage': 'captured-metadata-only',
-            }, 'customCards': [dict(card_value(row), materialState='registered-shared-image' if row['image_version'] else 'unverified-reference') for row in rows],
+            }, 'customCards': custom,
                 'preferenceRevision': own['revision'] if own else 0,
                 'availableImages': [{'path': row['public_path'], 'sha256': row['served_sha256'], 'version': str(row['id'])} for row in images[:1000]],
                 'availableImagesPartial': len(images) > 1000}
