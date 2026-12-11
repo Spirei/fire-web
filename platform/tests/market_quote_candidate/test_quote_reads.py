@@ -293,7 +293,7 @@ async def test_live_api_selects_authorized_provider_and_switches_per_market(quot
         calls.append((query.market, policy.source))
         at = datetime.now(UTC)
         if policy.source == "eastmoney":
-            if query.market == "HK":
+            if query.market in {"US", "HK"}:
                 raise OSError("controlled provider outage")
             return canonical({"data": {"diff": [{"f13": 1, "f12": "600519", "f2": "20.125",
                                                    "f124": int(at.timestamp())}]}}).encode(), "http_response_body"
@@ -320,9 +320,30 @@ async def test_live_api_selects_authorized_provider_and_switches_per_market(quot
         assert (data["market"], data["code"], data["currency"]) == (market, code, currency)
         assert (data["quote"]["source"], data["quote"]["delivery"]) == (provider, delivery)
         if delivery == "SNAPSHOT":
-            assert data["state"] == "fallback" and data["reason"] == "source_not_approved"
+            assert data["state"] == "fallback" and data["reason"] == "no_fresh_trade"
             assert data["freshness"] in ("observed", "stale") and "sequence" not in data["quote"]
     assert calls == [("US", "futu"), ("HK", "eastmoney"), ("HK", "tencent"), ("CN", "eastmoney")]
+    calls.clear()
+    app.state.db.settings._legacy_quote_order = ["tencent", "eastmoney", "yahoo", "futu"]
+    response = await client.get(path.format("HK", "02314"), headers=headers)
+    assert response.json()["data"]["quote"]["source"] == "tencent"
+    assert calls == [("HK", "tencent")]
+    calls.clear()
+    pinned = {**headers, "x-alcor-market-source": str(alternatives[2][0])}
+    response = await client.get(path.format("HK", "02314"), headers=pinned)
+    assert response.json()["data"]["quote"]["source"] == "tencent"
+    assert calls == [("HK", "tencent")]
+
+    async def no_trade(self, policy, query, cursor):
+        calls.append((query.market, policy.source))
+        return b'{}', "http_response_body"
+
+    calls.clear()
+    monkeypatch.setattr(Transport, "read", no_trade)
+    response = await client.get(path.format("HK", "02314"), headers=headers)
+    assert response.json()["data"]["state"] == "unavailable"
+    assert calls == [("HK", "tencent")]
+
 
 
 async def test_stale_and_future_source_times_are_not_replaced_by_request_time(quoted):
