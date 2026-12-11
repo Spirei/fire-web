@@ -9,6 +9,7 @@ import { validObservedDate } from "./observedDate";
 
 export interface SeriesClose { d: string; c: number }
 export interface PortfolioBundle { closes: Record<string, SeriesClose[]>; orders: TradeOrder[]; days: number; at: number; pending?: boolean }
+type PortfolioMaterial = Partial<PortfolioBundle> & { migration?: { coverage?: { missing?: { domain: string }[] } } };
 export interface PortfolioReadScope { ownerId?: string; signature?: string; signal?: AbortSignal; force?: boolean }
 const TTL = 5 * 60 * 1000;
 type Entry<T> = { value: T; at: number; epoch: number };
@@ -93,18 +94,28 @@ export function peekPortfolioBundle(days = 330, scope: PortfolioReadScope = {}):
 /** One bounded, account-bound material read; never a reconstructed historical NAV. */
 export async function fetchPortfolioBundle({days = 330, ...scope}: PortfolioReadScope & {days?: number} = {}): Promise<PortfolioBundle | null> {
   return readScoped("bundle",String(days),scope,bundles,null,async signal => {
-    const read = () => platformRequest<Partial<PortfolioBundle>>(`/api/v1/portfolio-series?${new URLSearchParams({days:String(days)})}`,{headers:accountReadHeaders(scope.ownerId),signal},20000);
+    const read = () => platformRequest<PortfolioMaterial>(`/api/v1/portfolio-series?${new URLSearchParams({days:String(days)})}`,{headers:accountReadHeaders(scope.ownerId),signal},20000);
     const closesPresent = (value: Partial<PortfolioBundle> | null | undefined) => Boolean(value?.closes && typeof value.closes === "object" && !Array.isArray(value.closes)
       && Object.values(value.closes).some(rows => Array.isArray(rows) && rows.length > 0));
-    // Preparation only schedules new collection. Reads of already observed
-    // history must not wait for it, so start both and keep the first result.
-    const preparation = platformRequest("/api/v1/portfolio-series/prepare",{method:"POST",signal,headers:{"Content-Type":"application/json",...accountReadHeaders(scope.ownerId)},body:JSON.stringify({requestId:clientRequestId(),days})},20000).catch(() => undefined);
     let data = await read();
     let hasCloses = closesPresent(data);
-    if (!hasCloses) {
-      await preparation;
-      data = await read();
-      hasCloses = closesPresent(data);
+    const requiredDay = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+    const coverage = data.migration?.coverage?.missing;
+    const fresh = hasCloses && Array.isArray(coverage) && !coverage.some(gap => gap.domain === "closes")
+      && Object.values(data.closes ?? {}).every(rows => normalizeCloses(rows).some(row => row.d >= requiredDay));
+    if (scope.force || !hasCloses || (!data.pending && !fresh)) {
+      // Registration writes are useful only for missing or older evidence.
+      // Existing observations render without waiting for background collection.
+      const preparation = platformRequest("/api/v1/portfolio-series/prepare", {
+        method: "POST", signal,
+        headers: { "Content-Type": "application/json", ...accountReadHeaders(scope.ownerId) },
+        body: JSON.stringify({ requestId: clientRequestId(), days }),
+      }, 20_000).catch(() => undefined);
+      if (!hasCloses) {
+        await preparation;
+        data = await read();
+        hasCloses = closesPresent(data);
+      }
     }
     // Existing observations render immediately; only an empty first read keeps
     // polling the bounded collection window.
@@ -114,7 +125,7 @@ export async function fetchPortfolioBundle({days = 330, ...scope}: PortfolioRead
         const timer=setTimeout(()=>{signal.removeEventListener("abort",stop);resolve();},2000);
         if(signal.aborted)stop();else signal.addEventListener("abort",stop,{once:true});
       });
-      data=await platformRequest<Partial<PortfolioBundle>>(`/api/v1/portfolio-series?${new URLSearchParams({days:String(days)})}`,{headers:accountReadHeaders(scope.ownerId),signal},20000);
+      data = await read();
       hasCloses = closesPresent(data);
     }
     if (!data?.closes || typeof data.closes !== "object" || Array.isArray(data.closes) || !Array.isArray(data.orders)) throw Error("组合历史格式无效");

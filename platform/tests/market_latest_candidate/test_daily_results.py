@@ -265,3 +265,66 @@ async def test_old_snapshot_uses_frozen_account_market(admin, db):
         assert await stock_connect_positions(conn, admin, original) == ["connect"]
         assert await stock_connect_positions(conn, admin, {**original, "nativeLedgerRevision": 30}) == []
         assert all("accountMarket" not in row for row in original["positions"])
+
+
+async def test_ecb_backfill_keeps_live_configuration_frozen_rates_and_original_versions(market):  # noqa: F811
+    from hashlib import sha256
+
+    from alcor_api.ecb_reference_backfill import import_reference
+
+    client, _, authority, _, _ = market
+    db = authority.db
+    account, record = await setup(client, currency="HKD", market="HK", code="00700", amount="780")
+    funding = datetime(2026, 11, 16, tzinfo=UTC)
+    prior, missing = date(2026, 11, 17), date(2026, 11, 18)
+    now = datetime(2026, 11, 19, 2, tzinfo=UTC)
+    async with db.connection() as conn, conn.transaction():
+        owner = (await (await conn.execute(
+            "SELECT owner_id FROM broker_accounts WHERE id=%s", (account,)
+        )).fetchone())["owner_id"]
+        await conn.execute("UPDATE broker_accounts SET created_at=%s WHERE id=%s", (funding, account))
+        await conn.execute("UPDATE portfolio_records SET created_at=%s,updated_at=%s WHERE owner_id=%s AND id=%s",
+                           (funding, funding, owner, record["id"]))
+        # An owned, adopted scope is required to queue a backfill for that account.
+        await conn.execute("INSERT INTO native_ledger_heads(owner_id,revision,snapshot) VALUES(%s,1,%s)",
+                           (owner, Jsonb({"positions": [], "cash": []})))
+        original_fx = await store_fx(
+            conn, b'{"amount":1,"base":"USD","date":"2026-11-17","rates":{"HKD":7.8,"CNY":7}}',
+            datetime(2026, 11, 17, 16, tzinfo=UTC), uuid4(),
+        )
+        original_config = await (await conn.execute("SELECT * FROM fx_config")).fetchone()
+    history = LicensedHistory(authority, automatic=True)
+    first = await capture_day(db, history, owner, "real", prior, now=now)
+    old = await capture_day(db, history, owner, "real", missing, now=now)
+    assert Decimal(first["equity"]) == 100
+    assert old["equity"] is None and old["revision"] == 1
+    raw = b"""<g:Envelope xmlns:g="http://www.gesmes.org/xml/2002-08-01"
+                         xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref">
+        <g:Sender><g:name>European Central Bank</g:name></g:Sender>
+        <Cube>
+          <Cube time="2026-11-17"><Cube currency="USD" rate="1"/><Cube currency="HKD" rate="8"/><Cube currency="CNY" rate="7"/></Cube>
+          <Cube time="2026-11-18"><Cube currency="USD" rate="1.04"/><Cube currency="HKD" rate="7.8"/><Cube currency="CNY" rate="7"/></Cube>
+        </Cube></g:Envelope>"""
+    sha = sha256(raw).hexdigest()
+    parameters = dict(expected_sha=sha, owner=owner, first=prior, last=missing, now=now)
+    assert (await import_reference(db, raw, **parameters))["addedObservationDays"] == 1
+    async with db.connection() as conn:
+        untouched = await (await conn.execute("SELECT count(*) AS n FROM fx_provider_revisions")).fetchone()
+        assert untouched["n"] == 0
+    applied = await import_reference(db, raw, apply=True, **parameters)
+    assert applied["addedCurrencyRates"] == 2
+    second = await capture_day(db, history, owner, "real", missing, now=now)
+    assert second["revision"] == 2 and Decimal(second["pnl"]) == 4
+    assert second["fx"]["HKD"]["originalSha256"] == sha
+    assert (await import_reference(db, raw, apply=True, **parameters))["addedObservationDays"] == 0
+    async with db.connection() as conn:
+        assert await (await conn.execute("SELECT * FROM fx_config")).fetchone() == original_config
+        frozen = await (await conn.execute("""
+            SELECT observation_id FROM portfolio_daily_fx_fixings WHERE valuation_day=%s AND currency='HKD'
+        """, (prior,))).fetchone()
+        assert frozen["observation_id"] == original_fx
+        retained = await (await conn.execute("""
+            SELECT revision,result FROM portfolio_daily_results WHERE owner_id=%s AND valuation_day=%s ORDER BY revision
+        """, (owner, missing))).fetchall()
+        assert [row["revision"] for row in retained] == [1, 2]
+        assert "missing_historical_fx" == retained[0]["result"]["missing"][0]["reason"]

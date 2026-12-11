@@ -9,6 +9,7 @@ from decimal import Decimal, localcontext
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from .db import locked_read_snapshot
 from .legacy_portfolio import portfolio_member
 from .legacy_optional_credentials import credentials_present
 from .legacy_trading_snapshot import snapshot_in_transaction
@@ -84,7 +85,7 @@ def mount_legacy_portfolio_analysis(app,db,authority):
                 result=await PortfolioOverview(db,authority).read(who,currency=currency)
                 return JSONResponse({'code':0,'message':'ok','data':overview_dto(result)},headers=headers)
             days=legacy_days(request.query_params.get('days'))
-            async with db.connection() as conn,conn.transaction():
+            async with db.connection() as conn,locked_read_snapshot(conn):
                 await conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
                 bound=Bound(conn,db.settings)
                 # Both material views use one snapshot; neither registers collection.
@@ -118,7 +119,7 @@ def mount_legacy_portfolio_analysis(app,db,authority):
     async def prepare_series(request:Request):
         from .legacy_identity import body,native_identity
         from .market_history_demands import prepare
-        from .security import lock_mutation_identity
+        from .security import lock_read_identity
         from uuid import UUID
         who=await portfolio_member(request,db.settings,db)
         if getattr(who,'native_client',False):who,_=await native_identity(request,db,'portfolio.write')
@@ -127,8 +128,8 @@ def mount_legacy_portfolio_analysis(app,db,authority):
         try:rid=UUID(str(raw['requestId']))
         except (ValueError,TypeError):raise HTTPException(400,'请求编号无效') from None
         if type(raw['days']) is not int or not 1<=raw['days']<=1200:raise HTTPException(400,'组合历史期间无效')
-        async with db.connection() as conn,conn.transaction():
-            await lock_mutation_identity(conn,who,require_admin=False)
+        async with db.connection() as conn,locked_read_snapshot(conn):
+            await lock_read_identity(conn,who)
             records=await (await conn.execute("SELECT DISTINCT market,code FROM portfolio_records WHERE owner_id=%s AND deleted_at IS NULL AND qty>0 AND market IN ('US','HK','CN','JP','KR','SG') ORDER BY market,code LIMIT 101",(who.id,))).fetchall()
         if len(records)>100:raise HTTPException(409,'组合历史证券超过单次范围')
         if not records:return JSONResponse({'code':0,'message':'ok','data':{'requestId':str(rid),'state':'empty'}},headers={'Cache-Control':'private, no-store'})

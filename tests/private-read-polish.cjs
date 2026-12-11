@@ -1,13 +1,23 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),ts=require('typescript');
-let network=async()=>{throw Error('Unexpected request')},proofCalls=0,now=Date.now();const events=new EventTarget(), modules=new Map();
+let network=async()=>{throw Error('Unexpected request')},proofCalls=0,preparationCalls=0,now=Date.now();const events=new EventTarget(), modules=new Map();
 class Clock extends Date {static now(){return now}}
-function load(name){if(modules.has(name))return modules.get(name);const exports={};modules.set(name,exports);const code=ts.transpileModule(fs.readFileSync('lib/'+name+'.ts','utf8'),{compilerOptions:{module:1,target:ts.ScriptTarget.ES2022}}).outputText;vm.runInNewContext(code,{exports,require:id=>id.endsWith('/adminProof')?{requestAdminProof:async()=>{proofCalls++;return{password:'synthetic-proof',code:''}}}:load(id.replace(/^@\/lib\//,'').replace(/^\.\//,'')),fetch:(url,init)=>url.includes('/kline/preparations/')?Response.json({requestId:url.split('/').pop(),pending:false,failed:false,unavailable:[]}):url.endsWith('/prepare')?(assert.equal(init.method,'POST'),assert.match(JSON.parse(init.body).requestId,/^[0-9a-f-]{36}$/),Response.json({state:'accepted'})):network(url,init),URLSearchParams,crypto:require("node:crypto").webcrypto,Headers,Response,AbortController,DOMException,setTimeout,clearTimeout,Date:Clock,Event,CustomEvent,window:events});return exports;}
+function load(name){if(modules.has(name))return modules.get(name);const exports={};modules.set(name,exports);const code=ts.transpileModule(fs.readFileSync('lib/'+name+'.ts','utf8'),{compilerOptions:{module:1,target:ts.ScriptTarget.ES2022}}).outputText;vm.runInNewContext(code,{exports,require:id=>id.endsWith('/adminProof')?{requestAdminProof:async()=>{proofCalls++;return{password:'synthetic-proof',code:''}}}:load(id.replace(/^@\/lib\//,'').replace(/^\.\//,'')),fetch:(url,init)=>url.includes('/kline/preparations/')?Response.json({requestId:url.split('/').pop(),pending:false,failed:false,unavailable:[]}):url.endsWith('/prepare')?(preparationCalls++,assert.equal(init.method,'POST'),assert.match(JSON.parse(init.body).requestId,/^[0-9a-f-]{36}$/),Response.json({state:'accepted'})):network(url,init),URLSearchParams,crypto:require("node:crypto").webcrypto,Headers,Response,AbortController,DOMException,setTimeout,clearTimeout,Date:Clock,Event,CustomEvent,window:events});return exports;}
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const fixture=(n=10)=>({closes:{row:[{d:'2026-10-01',c:n},{d:'2026-10-02',c:n+1}]},orders:[],days:330,at:now});
 (async()=>{
  const {fetchPortfolioBundle,peekPortfolioBundle,fetchBenchmarkKline,normalizeCloses}=load('portfolioSeries');let calls=0;
  network=async(url,init)=>{calls++;assert.equal(init.headers.get('X-Alcor-Expected-Account'),'42');return Response.json(fixture())};
  const scope={ownerId:'42',signature:'US:AAPL'};assert.equal((await fetchPortfolioBundle(scope)).closes.row[0].c,10);await fetchPortfolioBundle(scope);assert.equal(calls,1);
+ const firstPreparations=preparationCalls;
+ network=async()=>Response.json({ ...fixture(), closes:{row:[{d:new Date(now).toISOString().slice(0,10),c:10}]}, migration:{coverage:{missing:[]}} });
+ const freshScope={...scope,signature:"recent observation"};
+ await fetchPortfolioBundle(freshScope);
+ assert.equal(preparationCalls,firstPreparations,"current authorized observations do not submit duplicate collection");
+ await fetchPortfolioBundle({...freshScope,force:true});
+ assert.equal(preparationCalls,firstPreparations+1,"an explicit refresh can request collection");
+ network=async()=>Response.json({...fixture(),pending:true});
+ await fetchPortfolioBundle({...scope,signature:"pending observation"});
+ assert.equal(preparationCalls,firstPreparations+1,"existing observations render while collection is already pending");
  assert.equal(peekPortfolioBundle(330,{...scope,ownerId:'some-uuid'}),null);assert.equal(peekPortfolioBundle(330,{...scope,signature:'US:MSFT'}),null);assert.equal(peekPortfolioBundle(),null);
  events.dispatchEvent(new Event('fire:records-updated'));assert.equal(peekPortfolioBundle(330,scope),null);
  let release;network=()=>{calls++;return new Promise(resolve=>release=resolve)};const controller=new AbortController(),first=fetchPortfolioBundle({...scope,signal:controller.signal}),second=fetchPortfolioBundle(scope);await tick();controller.abort();await assert.rejects(first,/Abort/);release(Response.json(fixture(20)));assert.equal((await second).closes.row[0].c,20,'one leaving observer cannot cancel another');

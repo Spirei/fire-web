@@ -153,9 +153,16 @@ async def snapshot(service,who,options):
         rows=await (await conn.execute('SELECT * FROM portfolio_records WHERE owner_id=%s AND deleted_at IS NULL ORDER BY id LIMIT 10001',(who.id,))).fetchall()
         if [(row['id'],row['market'],row['code'],row['revision']) for row in rows]!=[(row['id'],row['market'],row['code'],row['revision']) for row in original]:
             raise HTTPException(409,'持仓在读取报价期间已变化，请重新读取')
-        native = await ledger_head(conn, who.id)
-        if (native and native['revision']) != (initial_native and initial_native['revision']):
+        native_head = await (await conn.execute(
+            "SELECT revision,updated_at FROM native_ledger_heads WHERE owner_id=%s", (who.id,),
+        )).fetchone()
+        expected_head = ({key: initial_native[key] for key in ("revision", "updated_at")}
+                         if initial_native is not None else None)
+        if native_head != expected_head:
             raise HTTPException(409,'原生账本在读取报价期间已变化，请重新读取')
+        # The ledger writes update both version and timestamp with the snapshot.
+        # Reuse the already decoded snapshot after checking the same head.
+        native = initial_native
         policies = {}
         for state in quoted['quoteStates'].values():
             revision = state.get('sourceRevision')
