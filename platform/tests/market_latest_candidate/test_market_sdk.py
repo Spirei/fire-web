@@ -107,6 +107,12 @@ def test_closed_market_returns_latest_provider_trade_without_waiting(monkeypatch
             return at.astimezone(tz)
 
     class ClosedContext(Context):
+        def get_market_snapshot(self, symbols):
+            self.calls.append(("snapshot", symbols))
+            return 0, SimpleNamespace(to_dict=lambda _: [{"code": symbol, "update_time": clock,
+                "prev_close_price": 400, "high_price": 420, "low_price": 399, "open_price": 401,
+                "turnover_rate": 2.5, "turnover": 12345}])
+
         def get_market_state(self, symbols):
             assert symbols == [symbol]
             return 0, SimpleNamespace(to_dict=lambda _: [{"code": symbol, "market_state": state}])
@@ -130,8 +136,9 @@ def test_closed_market_returns_latest_provider_trade_without_waiting(monkeypatch
     data = collect(lambda **_: context, 0, {"action": "futu.live_trade", "host": "controlled", "port": 1234, "symbol": symbol},
                    {"Session": SimpleNamespace(ALL="all", NONE="none"), "SubType": SimpleNamespace(TICKER="ticker")})
     assert data == {"symbol": symbol, "delivery": "LAST_TRADE", "marketState": state, "marketClosed": True,
-                    "priceExact": "417.4", "sourceTime": expected}
-    assert context.closed and not context.calls
+                    "priceExact": "417.4", "sourceTime": expected, "prevClose": 400, "change": 17.4,
+                    "changePct": 4.35, "high": 420, "low": 399, "open": 401, "turnover": 2.5, "amount": 12345}
+    assert context.closed and context.calls == [("snapshot", [symbol])]
 
 
 @pytest.mark.parametrize("time,market_state,wanted", [

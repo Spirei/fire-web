@@ -108,11 +108,21 @@ async def live_trade(transport, query, route):
             if delivery == "LAST_SNAPSHOT" else "provider_clock_market_timezone",
         "delivery": "REALTIME" if realtime else "SNAPSHOT",
     }
+    for field in ("change", "changePct", "open", "high", "low", "prevClose", "turnover", "pe", "peTtm", "marketCap", "amount"):
+        quote[field] = tick.get(field)
+    attach_detail_metrics(quote, query.market)
     if realtime:
         quote["sequence"] = str(tick["sequence"])
         return revision, policy, {"state": "observed", "quote": quote}
     reason = "market_closed" if tick.get("marketClosed") is True else "no_fresh_trade"
     return revision, policy, {"state": "fallback", "reason": reason, "freshness": "stale", "quote": quote}
+
+
+def attach_detail_metrics(quote, market):
+    quote["detailMetrics"] = {
+        "currency": CURRENCIES[market], "turnoverRate": quote.get("turnover"),
+        "pe": quote.get("pe"), "peTtm": quote.get("peTtm"), "marketCap": quote.get("marketCap"),
+    }
 
 
 async def direct_snapshot(transport, query, routes, *, wait_for_primary):
@@ -137,11 +147,12 @@ async def direct_snapshot(transport, query, routes, *, wait_for_primary):
         except (TimeoutError, OSError, ValueError, KeyError, TypeError,
                 httpcore.NetworkError, httpcore.TimeoutException, httpcore.ProtocolError):
             continue
-        fields = ("price", "source", "time", "session", "displayStale", "cached", "sourceTimestampAuthority")
+        fields = ("price", "change", "changePct", "open", "high", "low", "prevClose", "turnover", "pe", "peTtm", "marketCap", "amount", "source", "time", "session", "displayStale", "cached", "sourceTimestampAuthority")
         result = (revision, policy, {"state": "fallback", "freshness": freshness, "quote": {
             **{field: quote.get(field) for field in fields}, "priceExact": str(number(fact["price"], positive=True)),
             "delivery": "SNAPSHOT",
         }})
+        attach_detail_metrics(result[2]["quote"], query.market)
         if now - at <= MAX_QUOTE_AGE and quote["cached"] is not True:
             return result
         if newest is None or at > newest[0]:

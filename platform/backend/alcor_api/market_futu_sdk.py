@@ -218,6 +218,48 @@ def live_trade(factory, ret_ok, payload, enums):
             return None
         return stamp, row["sequence"], price
 
+    def details(stamp, price, delivery, snapshot=None):
+        from zoneinfo import ZoneInfo
+        from alcor_api.market_contract import snapshot_metrics
+        from alcor_api.market_sessions import us_trade_session
+
+        fields = {}
+        with contextlib.suppress(AttributeError, OSError, ValueError, TypeError):
+            if snapshot is None:
+                status, frame = context.get_market_snapshot([symbol])
+                rows = records(frame, limit=1) if status == ret_ok else []
+                if len(rows) != 1 or rows[0].get("code") != symbol:
+                    return fields
+                snapshot = rows[0]
+            updated = source_time(snapshot.get("update_time"), ZONES[market])
+            zone = ZoneInfo(ZONES[market])
+            if updated.astimezone(zone).date() != stamp.astimezone(zone).date():
+                return fields
+            session = "REGULAR"
+            if market == "US" and delivery != "LAST_SNAPSHOT":
+                session, _ = us_trade_session(stamp, market_state if delivery == "REALTIME" else None)
+            prefix = {"PRE": "pre_", "AFTER": "after_", "OVERNIGHT": "overnight_"}.get(session, "")
+            if prefix and us_trade_session(updated)[0] != session:
+                return fields
+            for field in ("open", "high", "low"):
+                with contextlib.suppress(ValueError, TypeError):
+                    fields[field] = float(number(snapshot.get(prefix + field + "_price"), positive=True))
+            metrics = snapshot_metrics(snapshot)
+            for field in ("turnover", "pe", "peTtm", "marketCap"):
+                if field in metrics:
+                    fields[field] = float(metrics[field])
+            with contextlib.suppress(ValueError, TypeError):
+                fields["amount"] = float(number(snapshot.get(prefix + "turnover")))
+            if prefix:
+                previous = number(snapshot.get(prefix + "price"), positive=True) - number(
+                    snapshot.get(prefix + "change_val"), signed=True)
+            else:
+                previous = number(snapshot.get("prev_close_price"), positive=True)
+            if previous > 0:
+                change = price - previous
+                fields.update(prevClose=float(previous), change=float(change), changePct=float(change / previous * 100))
+        return fields
+
     class FreshTradeHandler(TickerHandlerBase):
         def on_recv_rsp(self, response):
             status, frame = super().on_recv_rsp(response)
@@ -256,7 +298,8 @@ def live_trade(factory, ret_ok, payload, enums):
                 if observed and acknowledged <= observed[0] <= datetime.now(UTC):
                     at, sequence, price = observed
                     return {"symbol": symbol, "priceExact": str(price), "sourceTime": at.isoformat(),
-                            "sequence": sequence, "delivery": "REALTIME", "marketState": market_state}
+                            "sequence": sequence, "delivery": "REALTIME", "marketState": market_state,
+                            **details(at, price, "REALTIME")}
 
         if subscribed:
             with contextlib.suppress(AttributeError, OSError, ValueError, TypeError):
@@ -268,8 +311,10 @@ def live_trade(factory, ret_ok, payload, enums):
                     last = max(trade[:2] for trade in candidates)
                     prices = {trade[2] for trade in candidates if trade[:2] == last}
                     if len(prices) == 1:
-                        return {"symbol": symbol, "priceExact": str(prices.pop()), "sourceTime": last[0].isoformat(),
-                                "delivery": "LAST_TRADE", "marketState": market_state, "marketClosed": closed}
+                        price = prices.pop()
+                        return {"symbol": symbol, "priceExact": str(price), "sourceTime": last[0].isoformat(),
+                                "delivery": "LAST_TRADE", "marketState": market_state, "marketClosed": closed,
+                                **details(last[0], price, "LAST_TRADE")}
 
         # Some entitlements provide snapshots without ticker access. Preserve
         # the provider's time and do not attach an invented trade sequence.
@@ -281,7 +326,8 @@ def live_trade(factory, ret_ok, payload, enums):
                 price = number(rows[0].get("last_price"), positive=True)
                 if stamp <= datetime.now(UTC):
                     return {"symbol": symbol, "priceExact": str(price), "sourceTime": stamp.isoformat(),
-                            "delivery": "LAST_SNAPSHOT", "marketState": market_state, "marketClosed": closed}
+                            "delivery": "LAST_SNAPSHOT", "marketState": market_state, "marketClosed": closed,
+                            **details(stamp, price, "LAST_SNAPSHOT", rows[0])}
         return {"symbol": symbol, "delivery": "unavailable"}
     finally:
         context.close()
