@@ -9,6 +9,7 @@ from fastapi import HTTPException, Request, Response
 
 from .database_migration_history import registered_orders
 from .fee_repair_model import effective_projection
+from .db import locked_read_snapshot
 from .legacy_identity import assert_native_origin, envelope, native_identity
 from .legacy_order_projection import READ_MODEL
 from .legacy_trading_snapshot import require_order_coverage, scalar
@@ -217,7 +218,7 @@ def mount(app, db, authority):
             raise HTTPException(400, "交易周期查询参数无效")
         if not await app.state.read_rate_limit(db, "native-trading-cycle:" + who.id, 120, window_seconds=60):
             raise HTTPException(429, "交易周期读取过于频繁")
-        async with db.connection() as conn, conn.transaction():
+        async with db.connection() as conn, locked_read_snapshot(conn):
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             await lock_read_identity(conn, who, require_admin=False)
             now = (await (await conn.execute("SELECT transaction_timestamp() AS at")).fetchone())["at"]

@@ -95,8 +95,9 @@ async def require_global(conn,owner):
     return state
 
 
-async def scope_status(conn,owner,kind,currency):
-    state=await status(conn,owner);wanted=domain(kind,currency)
+async def scope_status(conn,owner,kind,currency,*,coverage=None):
+    state = coverage if coverage is not None else await status(conn, owner)
+    wanted=domain(kind,currency)
     if state['complete']:return True
     if state.get('unresolvedFamilies'):return False
     relevant=[item for item in state['scopes'] if intersects(wanted,item['scope'])]
@@ -124,11 +125,11 @@ async def require_record(conn,owner,record):
     if not await record_status(conn,owner,record):limited({'recordId':record,'complete':False})
 
 
-async def account_status(conn,owner,account,currency=None):
+async def account_status(conn,owner,account,currency=None,*,coverage=None):
     from .registered_account_coverage import RegisteredCoverage
     registered=await RegisteredCoverage.load(conn,owner,account)
     if registered is not None:return registered.currency_known(currency) if currency is not None else registered.records_known()
-    state=await status(conn,owner)
+    state = coverage if coverage is not None else await status(conn, owner)
     if state['complete']:return True
     if account in state.get('knownAccountIds',[]) or any(item['complete'] and account in item['accountIds'] for item in state['scopes']):return True
     imported=await(await conn.execute("SELECT 1 FROM financial_import_links l JOIN portfolio_records r ON r.owner_id=l.owner_id AND r.id=l.target_id WHERE l.owner_id=%s AND l.object_kind='record' AND r.broker_account_id=%s",(owner,account))).fetchone()

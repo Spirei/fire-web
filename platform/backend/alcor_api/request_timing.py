@@ -13,6 +13,7 @@ PHASES = {'pool_wait', 'db_guard', 'sql_execute', 'catalogue', 'json_encode',
           'assets_averages', 'assets_cash', 'assets_profile', 'assets_assemble', 'assets_main',
           'ledger_auth', 'ledger_admission', 'ledger_body', 'ledger_tx_open', 'ledger_owner_lock',
           'ledger_grant_lock', 'ledger_validate', 'ledger_receipt_probe',
+          'quote_streams', 'quote_facts', 'quote_cooldown', 'quote_originals',
           'transaction_end', 'quote_intent_id', 'quote_registration', 'quote_projection',
           'ledger_prepare', 'ledger_write', 'ledger_write_flush', 'ledger_commit'}
 

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException, Request
 from psycopg.types.json import Jsonb
 
+from .db import locked_read_snapshot
 from .card_preferences_protocol import wire_response
 from .market_contract import CURRENCIES, ZONES
 from .market_history_evidence import verify_history_rows
@@ -454,7 +455,7 @@ def mount_portfolio_daily(app, db, authority):
                     or (month is not None and (year is None or not 1 <= month <= 12 or folders))
                     or (folders and before) or (year is not None and not folders and month is None)):
                 raise HTTPException(400, "日终记录查询参数无效")
-            async with db.connection() as conn, conn.transaction():
+            async with db.connection() as conn, locked_read_snapshot(conn):
                 await lock_read_identity(conn, who)
                 if folders and year is None:
                     rows = await (await conn.execute("""

@@ -4,6 +4,8 @@ from copy import deepcopy
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
+from .db import locked_read_snapshot
+
 CURRENCIES = frozenset(("USD", "HKD", "CNY", "SGD", "JPY", "KRW", "EUR"))
 MAX_AMOUNT = Decimal(1000000000000000)
 
@@ -94,8 +96,8 @@ class FirePlanning:
     async def read(self, who, *, metadata=False):
         from .account_signals import guard
 
-        async with self.db.connection() as conn, conn.transaction():
-            await guard(conn, who, "portfolio.read", allow_fire_web=True)
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
+            await guard(conn, who, "portfolio.read", allow_fire_web=True, read_only=True)
             row = await (
                 await conn.execute(
                     "SELECT value,revision FROM fire_planning_settings WHERE owner_id=%s", (who.id,)

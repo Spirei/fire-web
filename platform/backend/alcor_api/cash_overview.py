@@ -8,7 +8,7 @@ from fastapi.encoders import jsonable_encoder
 
 from .broker_metadata import BrokerMetadata, fingerprint
 from .cash_ledger import CashLedger, book_reservations, cash_balance_totals
-from .scope_coverage import scope_status
+from .scope_coverage import scope_status, status as coverage_status
 
 
 class CashOverview(BrokerMetadata):
@@ -50,6 +50,7 @@ class CashOverview(BrokerMetadata):
         scope_proofs = {}
         scope_reservations = {}
         account_ids = [account['id'] for account in accounts if account['account_kind'] in currencies]
+        coverage = await coverage_status(conn, who.id) if account_ids or postings else None
         openings_by_account = defaultdict(list)
         if account_ids:
             rows = await (await conn.execute(
@@ -65,6 +66,7 @@ class CashOverview(BrokerMetadata):
                 snapshot = await self.cash.snapshot_on_connection(
                     conn, who, account['id'], revision, account=account, evidence=evidence,
                     scope_balances=balances, scope_proofs=scope_proofs, openings=openings_by_account[account['id']],
+                    coverage=coverage,
                 )
             else:
                 snapshot = {'accountId': account['id'], 'revision': revision,
@@ -100,7 +102,7 @@ class CashOverview(BrokerMetadata):
                 proof = scope_proofs.get(key)
                 if proof is None:
                     scope_complete = (
-                        await scope_status(conn, who.id, kind, currency)
+                        await scope_status(conn, who.id, kind, currency, coverage=coverage)
                         and await self.cash.actual_known(conn, who.id, kind, currency)
                     )
                 else:

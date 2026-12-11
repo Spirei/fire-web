@@ -98,9 +98,9 @@ def sample_points(points, target=60):
     return out + [points[-1]]
 
 
-async def read_minute_rows(history, who, market, symbol, *, session, source_revision, trading_day=None):
+async def read_minute_rows(history, who, market, symbol, *, session, source_revision, trading_day=None, fact_window=None):
     """Read OHLC closes or independently licensed RT observations; never convert RT to bars."""
-    options = {}
+    options = {"fact_window": fact_window} if fact_window else {}
     if trading_day:
         close = datetime.fromisoformat(trading_day).replace(hour=20, tzinfo=ZoneInfo(ZONES["US"]))
         options["minute_window"] = (close - timedelta(days=1), close)
@@ -116,6 +116,28 @@ def mount_legacy_chart_series(app, settings, authority):
     async def observed(request, who, market, symbol, days, *, sessions=False, minimum_points=2, trading_day=None):
         session = "ALL" if market == "US" and (days == 1 or sessions) else "REGULAR"
         source_revision = request.headers.get("x-alcor-market-source")
+        if not trading_day:
+            # Verify the recent originals first. Use the complete read below if the
+            # window lacks requested days or intersects the first displayed day.
+            now = authority.clock() if authority.clock else datetime.now(UTC)
+            local = now.astimezone(ZoneInfo(ZONES[market]))
+            start = local.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days + 1)
+            try:
+                rows, policy, query, revision = await read_minute_rows(
+                    history, who, market, symbol, session=session, source_revision=source_revision,
+                    fact_window=(start, now + timedelta(seconds=5, microseconds=1)),
+                )
+            except HistoryUnavailable:
+                pass
+            else:
+                with measure("history_assemble"):
+                    points = minute_points(rows, policy, query, days, now, session_day=sessions)
+                # One-day US series may include the previous evening. Requiring
+                # all displayed dates to follow the boundary covers that case too.
+                if (len(rows) <= 16000 and len(points) >= minimum_points
+                        and len({p["date"] for p in points}) >= days
+                        and points[0]["date"] > start.date().isoformat()):
+                    return points, policy.source, revision
         try:
             rows, policy, query, revision = await read_minute_rows(
                 history, who, market, symbol, session=session, source_revision=source_revision, **({"trading_day": trading_day} if trading_day else {}),

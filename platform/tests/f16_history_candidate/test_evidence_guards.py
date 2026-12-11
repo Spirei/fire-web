@@ -31,7 +31,9 @@ async def test_evidence_time_and_complete_original_guards(failure):
     if failure == 'http_failure':page['issues'] = [{'reason':'source_http_or_size_error','httpStatus':503,'complete':True}]
     if failure == 'incomplete':page['complete'] = False
     class Connection:
-        async def execute(self,*args):return self
+        async def execute(self,*args,binary=False):
+            assert binary
+            return self
         async def fetchone(self):return page
     with pytest.raises(HTTPException) as rejected:
         await verify_history_rows(Connection(),owner,revision,[fact],policy)
@@ -60,7 +62,8 @@ async def test_32_pages_share_bounded_original_reads_without_skipping_any_proof(
     if failure=='wrong_owner':pages[-1]['task_owner']='other-owner'
     class Connection:
         calls=0
-        async def execute(self,statement,parameters):
+        async def execute(self,statement,parameters,*,binary=False):
+            assert binary == ("SELECT p.*" in statement)
             self.calls+=1
             assert owner in parameters and revision in parameters
             return self
@@ -93,7 +96,9 @@ async def test_warm_decoded_index_never_authorizes_changed_original_or_reference
     page={'task_owner':owner,'stream_revision':revision,'raw_bytes':raw,'raw_sha256':sha256(raw).hexdigest(),
         'source_query':asdict(query),'source_stream_id':stream,'cursor_in':None,'issues':[]}
     class Connection:
-        async def execute(self,*args):return self
+        async def execute(self,*args,binary=False):
+            assert binary
+            return self
         async def fetchone(self):return page
     await verify_history_rows(Connection(),owner,revision,[fact],policy)
     if change=='body':page['raw_bytes']=raw+b' '

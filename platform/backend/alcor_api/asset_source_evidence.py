@@ -171,6 +171,7 @@ async def preload_creation_origins(conn, asset_ids):
         if (
             not result
             or result != event['result']
+            or result.get('asset') != event['after_snapshot']
             or not event['after_snapshot']
             or event['after_snapshot'].get('id') != aid
         ):

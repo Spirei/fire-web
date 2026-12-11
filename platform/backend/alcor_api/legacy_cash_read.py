@@ -14,6 +14,7 @@ from psycopg_pool import PoolTimeout, TooManyRequests
 
 from .broker_accounts import broker_account
 from .cash_ledger import CashLedger, add
+from .db import locked_read_snapshot
 from .legacy_broker_read import LEGACY_CURRENCIES, iso
 from .legacy_financing import js_number
 from .legacy_identity import assert_native_origin, native_identity
@@ -348,7 +349,7 @@ def mount_legacy_cash_reads(app):
             if history:
                 value = await history_read(db, who, accountId, request.query_params)
                 return JSONResponse({"code": 0, "message": "ok", "data": value}, headers=headers)
-            async with db.connection() as conn, conn.transaction():
+            async with db.connection() as conn, locked_read_snapshot(conn):
                 await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 await source_read_lock(conn, who)
                 account = await broker_account(conn, who.id, accountId)

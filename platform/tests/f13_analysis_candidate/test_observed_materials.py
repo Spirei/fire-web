@@ -21,6 +21,20 @@ async def test_actual_retained_closes_gaps_and_revoked_license(market):  # noqa:
     assert value['orders'] == []
     assert value['migration']['coverage']['historyCoverageKnown'] is False
     assert value['migration']['periodAnalysis']['completePeriodReturn']['value'] is None
+    # The market-local through day is inclusive; a continuation date is exclusive.
+    params = {'accountKind': 'real', 'recordId': record['id'], 'sourceRevision': revision,
+              'start': '2026-10-01', 'through': '2026-10-21'}
+    full = await client.get('/api/app/portfolio/series', params=params, headers=headers)
+    assert full.status_code == 200, full.text
+    facts = full.json()['closes'][record['id']]
+    assert [item['d'] for item in facts] == ['2026-10-20', '2026-10-21']
+    token = full.json()['revision']
+    for cursor, expected in [('2026-10-21', facts[:1]), ('2026-10-20', [])]:
+        page = await client.get('/api/app/portfolio/series', params={
+            **params, 'before': cursor, 'expectedRevision': token,
+        }, headers=headers)
+        assert page.status_code == 200 and page.json()['revision'] == token, page.text
+        assert page.json()['closes'].get(record['id'], []) == expected
     # A second source selection with no bars cannot be silently replaced with
     # the retained first source, nor trigger a remote read on this GET.
     changed = await client.post('/api/market/sources', json={'request_id':str(uuid4()),'policy_id':'fixture'})

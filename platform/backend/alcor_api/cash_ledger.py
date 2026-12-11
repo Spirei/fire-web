@@ -298,7 +298,7 @@ class CashLedger:
 
     async def snapshot_on_connection(
         self, conn, who, account_id, revision, *, account=None, evidence=None,
-        scope_balances=None, scope_proofs=None, openings=None,
+        scope_balances=None, scope_proofs=None, openings=None, coverage=None,
     ):
         """Caller holds the owner/session and broker locks in one read transaction.
 
@@ -330,12 +330,13 @@ class CashLedger:
                 balance = accounts.get(account_id, Decimal(0))
             # Without a registered opening both the account balance and
             # withdrawal capacity are unknown regardless of further evidence.
-            account_complete = bool(opening) and await account_status(conn, who.id, account_id, currency)
+            coverage_options = {} if coverage is None else {"coverage": coverage}
+            account_complete = bool(opening) and await account_status(conn, who.id, account_id, currency, **coverage_options)
             actual_account = account_complete and await self.actual_known(conn, who.id, kind, currency, account_id)
             if scope_proofs is not None and key in scope_proofs:
                 scope_ok, actual_owner = scope_proofs[key]
             else:
-                scope_ok = await scope_status(conn, who.id, kind, currency)
+                scope_ok = await scope_status(conn, who.id, kind, currency, **coverage_options)
                 actual_owner = await self.actual_known(conn, who.id, kind, currency)
                 if scope_proofs is not None:
                     scope_proofs[key] = (scope_ok, actual_owner)
@@ -358,7 +359,7 @@ class CashLedger:
                 }
         from .broker_statement_projection import official_cash
 
-        official = await official_cash(conn, who.id, account_id)
+        official = await official_cash(conn, who.id, account_id) if account["holding_source"] == "official" else None
         if official is not None:
             by_currency = {row["currency"]: row for row in values}
             for currency in sorted(set(by_currency) | set(official["cash"])):

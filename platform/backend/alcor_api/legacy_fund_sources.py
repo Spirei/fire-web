@@ -8,7 +8,8 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
-from psycopg.errors import UniqueViolation
+from psycopg.errors import LockNotAvailable, QueryCanceled, UniqueViolation
+from psycopg_pool import PoolTimeout, TooManyRequests
 
 from .actual_projection import PENDING_FEE_SQL
 from .broker_accounts import CURRENCIES
@@ -398,7 +399,9 @@ def mount_legacy_fund_sources(app, rate_limit):
             if exc.status_code in (401, 403):
                 headers['X-Alcor-Retire-Context'] = 'true'
             return JSONResponse({'code': getattr(exc, 'business_code', exc.status_code * 100 + 1), 'message': str(exc.detail)}, status_code=exc.status_code, headers=headers)
-        except Exception:  # noqa: BLE001 -- legacy boundary never exposes credentials, SQL or source data
+        except Exception as exc:  # noqa: BLE001 -- keep unconfirmed writes opaque
+            if request.method == 'GET' and isinstance(exc, (PoolTimeout, TooManyRequests, LockNotAvailable, QueryCanceled)):
+                raise
             message = '资金暂时无法读取，请重试' if request.method == 'GET' else '资金结果未确认，请查询原UUID回执'
             return JSONResponse({'code': 50001, 'message': message}, status_code=500, headers=headers)
 

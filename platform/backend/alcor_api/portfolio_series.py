@@ -9,13 +9,14 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from .actual_projection import PENDING_FEE_SQL
+from .db import locked_read_snapshot
 from .fee_repair_model import effective_projection
 from .fee_repairs import hashed
 from .market_contract import ZONES
 from .market_history_reads import LicensedHistory
-from .native_app_auth import CLIENT, authenticate
+from .native_app_auth import CLIENT
 from .position_transfer_checkpoint import attach_openings
-from .security import lock_mutation_identity
+from .security import lock_read_identity
 from .trade_amendment_history import attach_amendments, effective_rows
 
 
@@ -29,13 +30,19 @@ def packed(value):
 
 
 async def authorize(conn,who):
-    await lock_mutation_identity(conn,who,require_admin=False)
-    user=await(await conn.execute('SELECT role FROM users WHERE id=%s',(who.id,))).fetchone()
-    if not user or user['role']!=who.role:raise HTTPException(403,'账号权限已变化')
-    if getattr(who,'native_client',False):
-        grant=await authenticate(conn,who.native_access_token,'portfolio.read')
-        if grant['id']!=who.grant_id or grant['user_id']!=who.id or grant['client_id']!=CLIENT:
-            raise HTTPException(401,'客户端连接已变化')
+    proof = await lock_read_identity(conn, who, require_admin=False)
+    if getattr(who, 'native_client', False):
+        # The locked grant includes the current owner, grant, role, and scopes.
+        if proof['client_id'] != CLIENT:
+            raise HTTPException(401, '客户端连接已变化')
+        if 'portfolio.read' not in proof['scope'].split():
+            raise HTTPException(403, '连接缺少此操作的授权范围')
+        role = proof['role']
+    else:
+        user = await (await conn.execute('SELECT role FROM users WHERE id=%s', (who.id,))).fetchone()
+        role = user['role'] if user else None
+    if role != who.role:
+        raise HTTPException(403, '账号权限已变化')
 
 
 def period_analysis(orders,closes,coverage,start,through):
@@ -106,7 +113,7 @@ class PortfolioSeries:
             cursor=date.fromisoformat(before).isoformat() if before else None
             if begin>end or (end-begin).days>365*20:raise ValueError()
         except (ValueError,TypeError):raise HTTPException(400,'期间日期或来源版本无效') from None
-        async with self.db.connection() as conn,conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             if not _snapshot_started:await conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
             await authorize(conn,who)
             accounts=await(await conn.execute('SELECT id,account_kind FROM broker_accounts WHERE owner_id=%s AND deleted_at IS NULL ORDER BY id LIMIT 1001',(who.id,))).fetchall()
@@ -172,12 +179,26 @@ class PortfolioSeries:
                 if len(choices)!=1:
                     missing.append({'recordId':rid,'domain':'closes','state':'ambiguous_source_or_adjustment' if choices else 'retained_unavailable' if retained else 'missing_observations'});continue
                 (source,series),(policy,query)=next(iter(choices.items()))
-                head=await(await conn.execute('SELECT max(sequence) AS head,count(*) AS n FROM market_facts WHERE owner_id=%s AND source_revision=%s AND series_fingerprint=%s',(who.id,source,series))).fetchone()
-                heads.append((rid,str(source),series,policy.fingerprint,head['head'],head['n']))
                 point_limit=min(days,24000-sum(len(value) for value in closes.values()))
-                rows=await(await conn.execute('''SELECT * FROM(SELECT DISTINCT ON(source_time) * FROM market_facts WHERE owner_id=%s AND source_revision=%s AND series_fingerprint=%s
-                    AND (source_time AT TIME ZONE %s)::date<=%s::date AND (%s::date IS NULL OR (source_time AT TIME ZONE %s)::date<%s::date) ORDER BY source_time DESC,sequence DESC) latest ORDER BY source_time DESC LIMIT %s''',
-                    (who.id,source,series,ZONES[record['market']],end.isoformat(),cursor,ZONES[record['market']],cursor,point_limit+1))).fetchall()
+                rows = await (await conn.execute("""
+                    SELECT head.sequence_head,head.fact_count,p.id,p.page_id,p.source_time,p.contents
+                    FROM (
+                        SELECT max(sequence) AS sequence_head,count(*) AS fact_count
+                        FROM market_facts WHERE owner_id=%s AND source_revision=%s AND series_fingerprint=%s
+                    ) head
+                    LEFT JOIN (
+                        SELECT DISTINCT ON (source_time) id,page_id,source_time,contents
+                        FROM market_facts WHERE owner_id=%s AND source_revision=%s AND series_fingerprint=%s
+                          AND source_time < (LEAST(%s::date + 1,%s::date)::timestamp AT TIME ZONE %s)
+                        ORDER BY source_time DESC,sequence DESC LIMIT %s
+                    ) p ON true
+                    ORDER BY p.source_time DESC
+                """, (who.id,source,series,who.id,source,series,end,cursor,ZONES[record['market']],point_limit))).fetchall()
+                # The aggregate contributes one row even when the page is empty.
+                head = rows[0]
+                heads.append((rid,str(source),series,policy.fingerprint,head['sequence_head'],head['fact_count']))
+                if head['id'] is None:
+                    rows = []
                 if not rows:
                     missing.append({'recordId':rid,'domain':'closes','state':'missing_observations'});continue
                 values=[]

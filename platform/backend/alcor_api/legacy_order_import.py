@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse, Response
 from psycopg.types.json import Jsonb
 from starlette.datastructures import UploadFile
 
+from .db import locked_read_snapshot
 from .fx_provider_parser import unique
 from .legacy_flat_orders import FlatOrders, TransactionDB, order_identity, packed, request_uuid, snapshot
 from .legacy_order_workbooks import MAX_BYTES, read_sheet
@@ -802,7 +803,7 @@ def mount_order_import(app, db):
         income = request.url.path.endswith("/reviewed-income-archive-current")
         filename = REVIEWED_INCOME_ARCHIVE if income else LONG_BRIDGE_ARCHIVE
         headers = {"Cache-Control": "no-store, private"}
-        async with db.connection() as conn, conn.transaction():
+        async with db.connection() as conn, locked_read_snapshot(conn):
             await lock_read_identity(conn, who)
             row = await latest_archive(conn, db.settings.instance_id, who.id, filename)
             if not row:

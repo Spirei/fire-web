@@ -273,11 +273,25 @@ class Subscriptions:
                     batch_cooldowns = {}
                     for market, code, failed_revision in failed:
                         batch_cooldowns.setdefault((market, code), set()).add(failed_revision)
+                targets = []
                 for item in items:
                     revisions = plan[item["market"], item["code"]] if fastest else [
                         revision or await self.source(conn, who, [item], None, source_preference, instrument, session, configs=configs, batch_cooldowns=batch_cooldowns)
                     ]
-                    for item_revision in revisions:
+                    targets.extend((item, r) for r in revisions)
+                registered = None
+                if observe and len(targets) > 1:
+                    from .market_observation_batch import observe_batch
+                    policies = dict(configs or ())
+                    for _, r in targets:
+                        if r not in policies:
+                            _, policies[r] = await self.authority.config(conn,who.id,r)
+                    desired = [(r,self.query(item,instrument,session,policies[r])) for item,r in targets]
+                    registered = await observe_batch(conn,self.authority,who,request_id,desired,session)
+                if registered is not None:
+                    streams.update(registered)
+                else:
+                    for item,item_revision in targets:
                         _, selected_policy = await self.authority.config(conn,who.id,item_revision)
                         desired = self.query(item,instrument,session,selected_policy)
                         rows = await (await conn.execute(

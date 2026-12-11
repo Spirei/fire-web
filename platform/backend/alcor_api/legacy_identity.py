@@ -12,6 +12,7 @@ from fastapi import HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 from .app_api import APP_PREFIX, app_discovery
+from .db import locked_read_snapshot
 from .models import LoginInput
 from .fx_provider_parser import unique
 from .passwords import DUMMY_HASH, verify_password
@@ -431,13 +432,13 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
         authorization = request.headers.get('authorization', '')
         if version == 1 and (not authorization.startswith('Bearer fat_')):
             who, user, token = await web_identity(request, db, allow_v1_bearer=True)
-            async with db.connection() as conn, conn.transaction():
+            async with db.connection() as conn, locked_read_snapshot(conn):
                 from .security import lock_read_identity
                 await lock_read_identity(conn, who, require_admin=False)
                 value = await public_profile(conn, who.id)
         else:
             who, grant = await native_identity(request, db)
-            async with db.connection() as conn, conn.transaction():
+            async with db.connection() as conn, locked_read_snapshot(conn):
                 from .security import lock_read_identity
                 current = await lock_read_identity(conn, who, require_admin=False)
                 value = await public_profile(conn, who.id, scope=current['scope'], settings=settings)

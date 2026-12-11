@@ -554,32 +554,60 @@ class AssetCatalog:
             cache = {}
             budget = {"bytes": 0, "verified": set()}
             missing = []
-            for key in keys:
-                codes = lookup_codes(key)
-                if key["type"] == "stock":
-                    clause = "upper(market)=%s AND upper(code)=ANY(%s)"
-                    params = (key["market"], codes)
-                elif key["type"] == "market":
-                    clause = "(upper(market)=%s OR upper(code)=%s)"
-                    params = (key["code"], key["code"])
-                else:
-                    clause = "upper(code)=%s"
-                    params = (key["code"],)
-                rows = await (
-                    await conn.execute(
-                        "SELECT * FROM asset_catalog_entries e WHERE NOT EXISTS(SELECT 1 FROM asset_catalog_tombstones t WHERE t.asset_id=e.id AND t.restored_at IS NULL) AND type=%s AND "
-                        + clause
-                        + " ORDER BY created_at,id LIMIT 201",
-                        (key["type"], *params),
-                    )
-                ).fetchall()
-                if len(rows) > 200 or len(results) + len(rows) > 500:
+            # Each key keeps its own ordered 201-row probe. Sort live rows
+            # first so deleted variants cannot displace a live candidate, yet
+            # a wholly deleted identity still suppresses directory fallback.
+            grouped = [[] for _ in keys]
+            known_keys = set()
+            requested = [
+                {"position": position, **key, "codes": lookup_codes(key)}
+                for position, key in enumerate(keys)
+            ]
+            matched = await (await conn.execute(
+                """SELECT k.position, hit.* FROM jsonb_to_recordset(%s) AS
+                      k(position int,type text,market text,code text,codes text[])
+                   CROSS JOIN LATERAL (
+                       SELECT e.*, EXISTS (
+                           SELECT 1 FROM asset_catalog_tombstones t
+                           WHERE t.asset_id=e.id AND t.restored_at IS NULL
+                       ) AS removed
+                       FROM asset_catalog_entries e WHERE e.type=k.type AND (
+                           (k.type='stock' AND upper(e.market)=k.market AND upper(e.code)=ANY(k.codes)) OR
+                           (k.type='market' AND (upper(e.market)=k.code OR upper(e.code)=k.code)) OR
+                           (k.type NOT IN ('stock','market') AND upper(e.code)=k.code)
+                       )
+                       ORDER BY removed, e.created_at, e.id LIMIT 201
+                   ) hit ORDER BY k.position,hit.removed,hit.created_at,hit.id""",
+                (Jsonb(requested),),
+            )).fetchall()
+            by_id = {}
+            for row in matched:
+                position = row["position"]
+                known_keys.add(position)
+                if not row["removed"]:
+                    grouped[position].append(row)
+                    by_id[row["id"]] = row
+            if any(len(rows) > 200 for rows in grouped) or len(by_id) > 500:
+                raise HTTPException(503, "素材查询超过读取预算")
+            if by_id:
+                from .asset_source_evidence import preload_creation_origins
+                from .asset_source_metadata import preload as preload_metadata
+                budget["origins"] = await preload_creation_origins(conn, list(by_id))
+                budget["metadata"] = await preload_metadata(conn, list(by_id))
+                versions = {row[field] for row in by_id.values()
+                            for field in ("light_version", "dark_version") if row[field]}
+                if versions:
+                    budget["versions"] = {
+                        str(version["id"]): version for version in await (await conn.execute(
+                            "SELECT * FROM system_asset_versions WHERE id=ANY(%s)", (list(versions),)
+                        )).fetchall()
+                    }
+            for position, (key, rows) in enumerate(zip(keys, grouped)):
+                if len(results) + len(rows) > 500:
                     raise HTTPException(503, "素材查询超过读取预算")
                 if not rows:
-                    known = await (await conn.execute(
-                        "SELECT 1 FROM asset_catalog_entries WHERE type=%s AND " + clause + " LIMIT 1",
-                        (key["type"], *params),
-                    )).fetchone()
+                    codes = requested[position]["codes"]
+                    known = position in known_keys
                     candidates = await self.legacy_directory.matching(key["type"], key.get("market", ""), codes) if self.legacy_directory is not None and not known else []
                     candidates = [r for r in candidates if r["id"] not in removed]
                     for entry in candidates[:1]:

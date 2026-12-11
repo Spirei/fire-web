@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request, Response
 
+from .db import locked_read_snapshot
 from .fire_web import bound_member
 from .legacy_identity import assert_native_origin, envelope, native_identity
 from .market_contract import CURRENCIES, ZONES
@@ -113,7 +114,7 @@ def mount(app, db, authority):
         budget = "web-analysis-days:" if web else "native-analysis-days:"
         if not await app.state.read_rate_limit(db, budget + who.id, 30, window_seconds=60):
             raise HTTPException(429, "请求过于频繁")
-        async with db.connection() as conn, conn.transaction():
+        async with db.connection() as conn, locked_read_snapshot(conn):
             await lock_read_identity(conn, who)
             rows = await (await conn.execute("""
                 WITH latest AS (

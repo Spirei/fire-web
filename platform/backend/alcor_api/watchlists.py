@@ -8,6 +8,8 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
+from .db import locked_read_snapshot
+
 MARKETS = (("US", "美股"), ("HK", "港股"), ("CN", "A股"), ("SG", "新加坡"), ("JP", "日股"), ("KR", "韩股"))
 
 
@@ -54,7 +56,7 @@ class WatchGroups:
         return revision
 
     async def list(self, owner, *, authorization=None):
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             if authorization is not None:
                 from .security import lock_read_identity

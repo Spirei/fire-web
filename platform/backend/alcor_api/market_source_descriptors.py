@@ -2,6 +2,8 @@
 
 from fastapi import HTTPException
 
+from .db import locked_read_snapshot
+
 
 def public_policy(policy):
     futu = policy.source == 'futu' and policy.source_version == 'futu-sdk-records-v1'
@@ -92,7 +94,7 @@ def public_policy(policy):
 
 
 async def describe_sources(authority, who):
-    async with authority.db.connection() as conn, conn.transaction():
+    async with authority.db.connection() as conn, locked_read_snapshot(conn):
         await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         from .security import lock_read_identity
 
@@ -121,16 +123,11 @@ async def describe_sources(authority, who):
         ).fetchall()
         if len(rows) > 1000:
             raise HTTPException(503, "行情来源记录超过读取范围")
+        approved = dict(await authority.approved_sources(conn, who.id)) if rows else {}
         versions = []
         for row in rows:
-            usable = False
-            policy = None
-            if not row["revoked"]:
-                try:
-                    _, policy = await authority.config(conn, who.id, row["revision"])
-                    usable = True
-                except HTTPException:
-                    pass
+            policy = approved.get(row["revision"])
+            usable = policy is not None
             versions.append(
                 {
                     "revision": str(row["revision"]),

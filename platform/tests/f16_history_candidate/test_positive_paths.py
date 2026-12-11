@@ -177,3 +177,80 @@ async def test_long_automatic_history_selects_single_fullest_observed_series(mar
     data = complete.json()['data']
     assert data['sourceRevision'] == revisions['full']
     assert [row['d'] for row in data['kline']] == ['2026-10-20', '2026-10-21']
+
+
+async def test_detail_and_explicit_preparation_recover_exact_history_after_empty_origin(market):
+    client, app, authority, transport, _ = market
+    primary = replace(authority.policies[0], id='primary', source='eastmoney')
+    authority.policies = (primary,)
+    configured = await client.post('/api/market/sources', json={'request_id': str(uuid4()), 'policy_id':'primary'})
+    revision = configured.json()['revision']
+    async with app.state.db.connection() as conn:
+        user = await (await conn.execute("SELECT * FROM users WHERE username='MarketReader'")).fetchone()
+        writer = await issue_grant(conn, user, 'portfolio.read portfolio.write', 'Controlled preparation')
+        reader = await issue_grant(conn, user, 'portfolio.read', 'Controlled detail')
+    write = {'authorization':'Bearer ' + writer['access_token']}
+    read = {'authorization':'Bearer ' + reader['access_token']}
+    await demand(client, revision, Query('latest','US','AAPL'))
+    assert await schedule(authority) == 1
+    assert await execute(authority,await claim(authority.db,uuid4(),kind='market.latest'),transport) == 'observed'
+    path = '/api/app/stock-detail?market=US&code=AAPL'
+    before = await client.get(path,headers=read)
+    data = before.json()['data']
+    assert before.status_code == 200 and data['quote']['price'] == float(transport.price)
+    assert data['kline'] == [] and data['migration']['klineState'] == 'unavailable'
+    only = path + '&view=history&adjust=qfq'
+    assert (await client.get(only,headers=read)).status_code == 503
+
+    prepare = '/api/app/kline/prepare'
+    item = {'market':'US','code':'AAPL'}
+    def command():
+        return {'requestId':str(uuid4()),'items':[item],'days':3300,'adjust':'qfq'}
+    assert (await client.post(prepare,headers=read,json=command())).status_code == 403
+
+    class Original:
+        fixture = True
+        async def read(self, policy, query, cursor):
+            assert query.code == 'AAPL' and query.adjust == 'qfq'
+            facts = [] if policy.id == 'primary' else [{
+                'at':'2026-10-20T14:00:00+00:00','o':'15','h':'19','l':'14','c':'18',
+                'currency':'USD','session':'REGULAR'}]
+            return canonical({'query':asdict(query),'licenseRevision':policy.license_revision,
+                              'facts':facts}).encode(), 'controlled_original'
+
+    async def collect():
+        op = command()
+        accepted = await client.post(prepare,headers=write,json=op)
+        assert accepted.status_code == 200, accepted.text
+        assert len(accepted.json()['data']['streams']) == 1
+        assert await schedule(authority) == 1
+        job = await claim(authority.db,uuid4(),kind='market.history')
+        assert await execute(authority,job,Original()) == 'complete'
+        status = await client.get('/api/app/kline/preparations/'+op['requestId'],headers=read)
+        assert status.status_code == 200, status.text
+        return status.json()['data']
+
+    empty = await collect()
+    assert not empty['pending'] and empty['failed']
+    assert empty['streams'][0]['state'] == 'succeeded'
+    assert [(v['market'],v['code']) for v in empty['unavailable']] == [('US','AAPL')]
+    assert (await client.get(only,headers=read)).status_code == 503
+    unavailable = await client.post(prepare,headers=write,json=command())
+    assert unavailable.status_code == 200
+    assert unavailable.json()['data']['streams'] == [] and unavailable.json()['data']['unavailable']
+    exhausted = await client.get('/api/app/kline/preparations/'+unavailable.json()['data']['requestId'],headers=read)
+    assert not exhausted.json()['data']['failed'] and exhausted.json()['data']['unavailable']
+    assert await schedule(authority) == 0
+
+    alternate = replace(primary, id='alternate', license_revision='independent-approved-source')
+    authority.policies = (primary,alternate)
+    source = await client.post('/api/market/sources',json={'request_id':str(uuid4()),'policy_id':'alternate'})
+    assert source.status_code == 200
+    completed = await collect()
+    assert not completed['pending'] and not completed['failed'] and completed['unavailable'] == []
+    restored = await client.get(only,headers=read)
+    assert restored.status_code == 200, restored.text
+    result = restored.json()['data']
+    assert result['sourceRevision'] == source.json()['revision'] and result['adjust'] == 'qfq'
+    assert [bar['c'] for bar in result['kline']] == [18]
+    assert (await client.get(path+'&view=history&adjust=none',headers=read)).status_code == 503

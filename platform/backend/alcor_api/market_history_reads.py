@@ -46,6 +46,7 @@ class LicensedHistory:
         kind="bars",
         minute_series_fallback=False,
         minute_window=None,
+        fact_window=None,
         source_revision=None,
         limit=3300,
     ):
@@ -108,9 +109,10 @@ class LicensedHistory:
             # symbols may retain more than 16,000 minutes across unrelated days.
             window_clause = ""
             arguments = [who.id, revision, fingerprint]
-            if minute_window is not None:
+            read_window = minute_window or fact_window
+            if read_window is not None:
                 window_clause = " AND source_time >= %s AND source_time < %s"
-                arguments.extend(minute_window)
+                arguments.extend(read_window)
             rows = await (
                 await conn.execute(
                     """SELECT * FROM (SELECT DISTINCT ON(source_time) * FROM market_facts

@@ -15,8 +15,10 @@ from .card_preferences import JS_WHITESPACE
 from .db import locked_read_snapshot
 from .market_authority import query_from
 from .market_contract import CURRENCIES, code, number
+from .market_quote_facts import latest_facts_for
 from .market_snapshot_metrics import SnapshotMetricMismatch, prefetch_snapshot_pages, with_snapshot_metrics
 from .native_app_auth import CLIENT
+from .request_timing import elapsed, start
 from .security import lock_read_identity
 
 
@@ -426,11 +428,11 @@ class BatchQuotes:
             if len(pairs)>100:
                 raise HTTPException(400, "单次最多查询 100 只")
             grouped_streams = {}
-            latest_facts = {}
             all_streams = []
             if pairs:
                 # Include current source authorization in the existing stream
                 # lookup. Retained revisions still carry their original policy_id.
+                phase_started = start()
                 all_streams = await (await conn.execute("""SELECT s.*,c.policy_id,
                     approved.revision AS current_revision,approved.policy_fingerprint,approved.native_grant_id,
                     t.status AS task_status,t.finished_at AS task_finished_at
@@ -448,55 +450,13 @@ class BatchQuotes:
                     ORDER BY s.source_revision,s.id LIMIT 10001""",
                     (who.id,self.db.settings.instance_id,[p[0] for p in pairs],[p[1] for p in pairs],who.id,source_revision,source_revision,
                      session,session,instrument,instrument,legacy_instruments and instrument is None))).fetchall()
+                elapsed("quote_streams", phase_started)
                 if len(all_streams)>10000:
                     raise HTTPException(503, "行情来源目录超过完整读取预算")
                 for stream in all_streams:
                     grouped_streams.setdefault((stream['query']['market'],stream['query']['code']),[]).append(stream)
-                if all_streams:
-                    facts = await (await conn.execute("""
-                        SELECT (COALESCE(trade.fact, latest.fact)).*
-                        FROM unnest(%s::uuid[],%s::uuid[]) requested(id,revision)
-                        CROSS JOIN LATERAL (
-                            SELECT f AS fact FROM market_facts f
-                            WHERE owner_id=%s AND stream_id=requested.id AND source_revision=requested.revision
-                            ORDER BY source_time DESC,sequence DESC LIMIT 1
-                        ) latest
-                        LEFT JOIN LATERAL (
-                            SELECT f AS fact FROM market_facts f
-                            WHERE f.owner_id=(latest.fact).owner_id AND f.stream_id=requested.id
-                              AND f.source_revision=requested.revision
-                              AND (latest.fact).contents->>'sourceTimestampAuthority'='provider_real_time_minute_clock'
-                              AND f.contents->>'sourceTimestampAuthority'='provider_individual_trade_clock'
-                              AND f.source_time >= (latest.fact).source_time-interval '8 hours'
-                              AND (
-                                  f.source_time AT TIME ZONE 'America/New_York' +
-                                  CASE WHEN f.contents->>'requestedSession'='OVERNIGHT' THEN interval '4 hours' ELSE interval '0' END
-                              )::date = (
-                                  (latest.fact).source_time AT TIME ZONE 'America/New_York' +
-                                  CASE WHEN (latest.fact).contents->>'requestedSession'='OVERNIGHT' THEN interval '4 hours' ELSE interval '0' END
-                              )::date
-                            ORDER BY f.source_time DESC,f.sequence DESC LIMIT 1
-                        ) trade ON true
-                        """, ([s['id'] for s in all_streams], [s['source_revision'] for s in all_streams], who.id))).fetchall()
-                    latest_facts = {fact['stream_id']:fact for fact in facts}
-            from .market_source_speed import choose_manual_quote, choose_quote, read_samples
-            samples = await read_samples(conn, who.id) if fastest and all_streams else {}
-            failures_by_security = defaultdict(set)
-            if all_streams and source_revision is None and source_preference in ("auto", "fastest"):
-                from .market_source_failures import recent_failed_sources_by_pair
-
-                def instrument_for(market):
-                    value = instrument
-                    if legacy_instruments and value is None:
-                        value = 'asset' if market == 'ASSET' else 'equity'
-                    return value or 'equity'
-
-                recent_failures = await recent_failed_sources_by_pair(
-                    conn, who.id, {stream['source_revision'] for stream in all_streams}, pairs, instrument_for,
-                )
-                for market, symbol, revision in recent_failures:
-                    failures_by_security[market, symbol].add(revision)
             authorized_streams = {}
+            readable_streams = []
             for stream in all_streams:
                 try:
                     approved = await policy(stream["source_revision"], stream)
@@ -510,12 +470,38 @@ class BatchQuotes:
                 query = query_from(stream["query"])
                 self.authority.validate_query(approved, query)
                 authorized_streams[stream["id"]] = (query, approved)
+                readable_streams.append(stream)
 
+            phase_started = start()
+            latest_facts = await latest_facts_for(conn, who.id, readable_streams, self.authority.quote_facts)
+            elapsed("quote_facts", phase_started)
+            from .market_source_speed import choose_manual_quote, choose_quote, read_samples
+            samples = await read_samples(conn, who.id) if fastest and readable_streams else {}
+            failures_by_security = defaultdict(set)
+            if readable_streams and source_revision is None and source_preference in ("auto", "fastest"):
+                from .market_source_failures import recent_failed_sources_by_pair
+
+                def instrument_for(market):
+                    value = instrument
+                    if legacy_instruments and value is None:
+                        value = 'asset' if market == 'ASSET' else 'equity'
+                    return value or 'equity'
+
+                phase_started = start()
+                recent_failures = await recent_failed_sources_by_pair(
+                    conn, who.id, {stream['source_revision'] for stream in readable_streams},
+                    sorted({(s['query']['market'], s['query']['code']) for s in readable_streams}), instrument_for,
+                )
+                elapsed("quote_cooldown", phase_started)
+                for market, symbol, revision in recent_failures:
+                    failures_by_security[market, symbol].add(revision)
+            phase_started = start()
             snapshot_pages = await prefetch_snapshot_pages(conn, who, (
                 (*authorized_streams[stream_id], fact)
                 for stream_id, fact in latest_facts.items()
                 if stream_id in authorized_streams
             ))
+            elapsed("quote_originals", phase_started)
             resolved = {}
             for identifier, (market, symbol) in normalized.items():
                 if identifier in ambiguous:

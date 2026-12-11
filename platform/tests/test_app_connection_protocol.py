@@ -352,3 +352,52 @@ async def test_market_readers_share_proof_and_reject_committed_revocation(client
         await conn.execute("UPDATE identity_app_grants SET revoked_at=clock_timestamp() WHERE id=%s", (pair["grant_id"],))
     denied = await client.get(path, headers=headers)
     assert denied.status_code == 401, denied.text
+
+@pytest.mark.parametrize("path", ["/api/app/broker-accounts", "/api/app/funds"])
+async def test_financial_reads_recover_from_lock_and_pool_pressure(client, admin, app, monkeypatch, path):
+    from contextlib import asynccontextmanager
+    from psycopg_pool import PoolTimeout
+
+    _, headers = await connect(client)
+    db = app.state.db
+
+    def check_busy(response):
+        assert response.status_code == 503, response.text
+        assert response.headers["retry-after"] == "3"
+        assert response.json()["code"] != 0
+        assert "x-alcor-retire-context" not in response.headers
+        assert "x-alcor-reauthentication" not in response.headers
+
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (admin,))
+        check_busy(await client.get(path, headers=headers))
+
+    @asynccontextmanager
+    async def unavailable():
+        raise PoolTimeout("private pool error")
+        yield
+
+    with monkeypatch.context() as fault:
+        fault.setattr(db, "connection", unavailable)
+        response = await client.get(path, headers=headers)
+        check_busy(response)
+        assert "private pool error" not in response.text
+
+    recovered = await client.get(path, headers=headers)
+    assert recovered.status_code == 200 and recovered.json()["code"] == 0
+
+
+async def test_portfolio_series_shares_current_grant_and_still_rejects_revocation(client, admin, db):
+    pair, headers = await connect(client)
+    path = "/api/app/portfolio/series"
+    async with db.connection() as conn, conn.transaction():
+        token = pair["access_token"]
+        who = identity_from_grant(await authenticate(conn, token), token, "portfolio.read")
+        await lock_read_identity(conn, who)
+        response = await asyncio.wait_for(client.get(path, headers=headers), 1)
+        assert response.status_code == 200, response.text
+        assert response.json()["financialWrites"] is False
+        assert response.json()["sourceCollection"] is False
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute("UPDATE identity_app_grants SET revoked_at=clock_timestamp() WHERE id=%s", (pair["grant_id"],))
+    assert (await client.get(path, headers=headers)).status_code == 401

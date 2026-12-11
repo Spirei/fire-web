@@ -7,8 +7,11 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
+from psycopg.errors import LockNotAvailable, QueryCanceled
+from psycopg_pool import PoolTimeout, TooManyRequests
 
 from .broker_accounts import CURRENCIES, broker_account, broker_collection
+from .db import locked_read_snapshot
 from .legacy_identity import assert_native_origin, native_identity
 from .native_app_auth import CLIENT
 from .source_read_access import source_read_lock
@@ -188,7 +191,7 @@ def mount_legacy_broker_reads(app):
             if identifier is not None and not re.fullmatch(r"ba-[a-f0-9]{24}", identifier):
                 raise HTTPException(404, "账户不存在")
             values = await presets(app.state.asset_lookup_catalog)
-            async with db.connection() as conn, conn.transaction():
+            async with db.connection() as conn, locked_read_snapshot(conn):
                 await source_read_lock(conn, who)
                 if action == "presets":
                     value = {"items": values}
@@ -215,6 +218,8 @@ def mount_legacy_broker_reads(app):
                 status_code=exc.status_code,
                 headers=headers,
             )
+        except (PoolTimeout, TooManyRequests, LockNotAvailable, QueryCanceled):
+            raise
         except Exception:  # noqa: BLE001 -- legacy boundary must not expose database/input details
             # The old stable failure is intentionally opaque; no input or PG error is logged.
             return JSONResponse(

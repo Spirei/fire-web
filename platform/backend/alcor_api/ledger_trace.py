@@ -11,6 +11,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import Response
 from psycopg import sql
 
+from .db import locked_read_snapshot
 from .card_preferences_protocol import wire_response
 from .native_ledger import ledger_head
 from .native_ledger_projection import changed_position_ids, position_rows
@@ -351,7 +352,7 @@ def mount_ledger_trace(app, db):
                     or (market is not None and (section != "positions" or not market or len(market) > 64))
                     or (revision is not None and (type != "position" or revision < 1))):
                 raise HTTPException(400, "记录或分页参数无效")
-            async with db.connection() as conn, conn.transaction():
+            async with db.connection() as conn, locked_read_snapshot(conn):
                 await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 await lock_read_identity(conn, who)
                 head = await ledger_head(conn, who.id) if section in {"positions", "trades"} or type in {"position", NATIVE_ORDER} else None

@@ -9,6 +9,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 
+from .db import locked_read_snapshot
 from .fx_provider_parser import unique
 from .internal_orders import InternalOrders, fingerprint, order_dto
 from .legacy_identity import assert_native_origin, native_identity, native_identity_on_connection
@@ -23,7 +24,7 @@ from .security import lock_mutation_identity, lock_read_identity
 
 class NativeOrders(InternalOrders):
     async def listing(self, conn, who, *, scope='today', status='all', record_id=None, financial=False):
-        async with conn.transaction():
+        async with locked_read_snapshot(conn):
             await conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
             await lock_read_identity(conn,who,require_admin=False)
             head = await ledger_head(conn, who.id)

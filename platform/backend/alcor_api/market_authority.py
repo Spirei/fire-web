@@ -1,5 +1,6 @@
 """One owner/license/instance-bound PG authority for demands, source pages and facts."""
 
+from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
@@ -99,6 +100,7 @@ class Authority:
         if clock is not None and db.settings.environment != "test":
             raise ValueError("fixture_clock_outside_test")
         self.clock = clock
+        self.quote_facts = OrderedDict()
 
     def policy(self, identifier, owner, fingerprint=None):
         current = tuple(self.policy_provider()) if self.policy_provider else self.policies

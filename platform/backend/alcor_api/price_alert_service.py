@@ -8,6 +8,8 @@ from uuid import UUID, uuid4, uuid5
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
+from .db import locked_read_snapshot
+
 from .business_notifications import append, inbox
 from .native_app_auth import active_grant, authenticate
 from .price_alert_contract import ACTIONS, CHANNELS, millis, rule, uuid
@@ -61,7 +63,7 @@ class Alerts:
             raise HTTPException(401, "读取授权已变化")
 
     async def snapshot(self, who):
-        async with self.db.connection() as conn, conn.transaction():
+        async with self.db.connection() as conn, locked_read_snapshot(conn):
             await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             await self.authorize_read(conn, who)
             return await self._snapshot(conn, who.id)

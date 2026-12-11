@@ -259,7 +259,10 @@ async def test_full_100_security_poll_does_not_rewrite_or_depend_on_display_ids(
     def statements(response):
         return int(re.search(r'desc="(\d+) statements"', response.headers['server-timing'])[1])
     counts = [statements(response) for response in repeats]
-    assert max(counts) < statements(first) / 4
+    # Bound each path independently: speeding up the first poll must not
+    # require replay to get four times cheaper as well.
+    assert statements(first) <= 45
+    assert max(counts) <= 24 and max(counts) < statements(first)
     print(json.dumps({'scope':'isolated_100_security_http_intent_not_live_provider_latency',
         'initialSqlStatements':statements(first),'repeatedSqlStatements':counts,
         'repeatedBusinessAndSourceWrites':0,'sourceIO':False}))
@@ -310,3 +313,92 @@ async def test_source_revoked_after_id_generation_cannot_restore_original_quote(
     assert retired.status_code == 403 and retired.headers['x-alcor-retire-context'] == 'true'
     assert 'quotes' not in retired.json()
 
+
+
+async def test_parallel_cold_native_quotes_return_proven_facts_and_exact_child_receipts(quoted, monkeypatch):
+    import asyncio
+    from dataclasses import asdict
+    from time import monotonic
+    from uuid import UUID, uuid5
+
+    from alcor_api.market_contract import Query, canonical, digest
+    from alcor_api.market_worker import schedule, claim_batch, execute
+    from alcor_api.request_timing import TimedConnection
+    from market_subscription_candidate.test_subscriptions import native
+
+    client, app, authority, transport, revision, _, original = quoted
+    monkeypatch.setattr('alcor_api.legacy_quote_api.requested_session', lambda: 'REGULAR')
+    quotes = [{'id':str(i),'market':'US','code':f'COLD{i}'} for i in range(24)]
+    seed, _ = await native(app)
+    subset = [{'market':item['market'],'code':item['code']} for item in quotes]
+    response = await client.post('/api/v2/quote-subscriptions',headers={**seed,'x-alcor-market-source':revision},
+                                 json={'items':subset})
+    assert response.status_code == 200, response.text
+    for _ in range(4):
+        await schedule(authority)
+        jobs = await claim_batch(app.state.db, uuid4(), maximum=24)
+        if not jobs:
+            break
+        for job in jobs:
+            assert await execute(authority,job,transport) == 'observed'
+        async with app.state.db.connection() as conn:
+            await conn.execute("UPDATE market_streams SET next_due=clock_timestamp()+interval '1 day' WHERE current_task_id IS NOT NULL")
+    cold, _ = await native(app)
+    path = '/api/app/quotes'
+    headers = {**cold,'x-alcor-market-source':revision,'x-alcor-market-session':'REGULAR'}
+    # Add repeatable, local SQL round-trip latency to the HTTP requests only.
+    # This exercises the cost of the old serial 400+ statements per batch.
+    dispatch = TimedConnection.execute
+    async def delayed(conn, query, *args, **kw):
+        await asyncio.sleep(.008)
+        return await dispatch(conn,query,*args,**kw)
+    with monkeypatch.context() as patch:
+        patch.setattr(TimedConnection,'execute',delayed)
+        async def poll():
+            start = monotonic()
+            result = await client.post(path,headers=headers,json=body(*quotes))
+            return result,monotonic()-start
+        results = await asyncio.gather(*(poll() for _ in range(3)))
+    for result, elapsed in results:
+        assert result.status_code == 200, result.text
+        values = result.json()['data']['quotes']
+        assert len(values)==len(quotes)
+        assert all(row['price']==120 and row['time']==original['at'] for row in values.values())
+        assert elapsed < 1, (elapsed,result.headers['server-timing'])
+    tracked = next(result for result,_ in results if result.headers['x-alcor-quote-tracked']=='true')
+    root = UUID(tracked.headers['x-alcor-request-id'])
+    async with app.state.db.connection() as conn:
+        for item in quotes:
+            query = asdict(Query('latest','US',item['code']))
+            child = uuid5(root,'subscription:'+revision+':'+canonical(query))
+            stored = await (await conn.execute('SELECT fingerprint,result FROM market_data_operations WHERE request_id=%s',
+                                               (child,))).fetchone()
+            assert stored['fingerprint'] == digest({'action':'demand.register','sourceRevision':revision,
+                'query':query,'expectedRevision':0,'observation':True})
+            assert stored['result']['revision'] == 1 and stored['result']['observation']
+    print('24-symbol cold concurrent quote HTTP ms', [round(ms*1000,1) for _,ms in results],
+          'accepted request timing', tracked.headers['server-timing'])
+
+
+async def test_cold_batch_rolls_back_earlier_items_on_conflicting_child_receipt(market):
+    from dataclasses import asdict
+    from uuid import uuid5
+    from psycopg.types.json import Jsonb
+    from alcor_api.market_contract import Query, canonical
+    from market_subscription_candidate.test_subscriptions import native
+
+    client, app, _, _, revision = market
+    headers, grant = await native(app)
+    parent = uuid4()
+    wanted = [{'id':s,'code':s,'market':'US'} for s in ('EARLIER','LATER')]
+    child = uuid5(parent,'subscription:'+revision+':'+canonical(asdict(Query('latest','US','LATER'))))
+    async with app.state.db.connection() as conn:
+        owner = (await (await conn.execute('SELECT user_id FROM identity_app_grants WHERE id=%s',
+                                           (grant['grant_id'],))).fetchone())['user_id']
+        await conn.execute('INSERT INTO market_data_operations(owner_id,request_id,fingerprint,result) VALUES(%s,%s,%s,%s)',
+                           (owner,child,'different-operation',Jsonb({'requestId':str(child)})))
+    before = await hashes(app)
+    response = await client.post('/api/app/quotes',headers={**headers,'x-alcor-market-source':revision,
+        'x-alcor-market-session':'REGULAR','x-alcor-request-id':str(parent)},json=body(*wanted))
+    assert response.status_code == 200 and response.headers['x-alcor-quote-tracked']=='false'
+    assert await hashes(app) == before

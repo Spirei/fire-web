@@ -407,3 +407,26 @@ async def test_v2_public_credential_needs_no_extra_scope_and_is_rechecked_after_
     monkeypatch.setattr(app.state.asset_lookup_catalog, "lookup", revoked)
     failed = await client.get("/api/v2/assets/lookup", params={"keys": "[]"}, headers=headers)
     assert failed.status_code == 401 and failed.json()["code"] == 40102
+
+
+async def test_fifty_lookup_keys_share_catalog_and_evidence_reads(client, admin, db, monkeypatch):
+    from psycopg import AsyncConnection
+    from alcor_api.asset_lookup_catalog import AssetCatalog
+    created = [entry(f"stock:US:S{i}", code=f"S{i}.OQ") for i in range(25)]
+    saved, _, _ = await capture(client, created)
+    assert saved.status_code == 200, saved.text
+    keys = [{"type": "stock", "market": "US", "code": f"S{i}"} for i in reversed(range(50))]
+    statements = []
+    execute = AsyncConnection.execute
+
+    async def record(conn, query, *args, **kwargs):
+        if isinstance(query, str):
+            statements.append(query)
+        return await execute(conn, query, *args, **kwargs)
+    monkeypatch.setattr(AsyncConnection, "execute", record)
+    result = await AssetCatalog(db).lookup(keys)
+    assert [row["id"] for row in result["assets"]] == [e["id"] for e in reversed(created)]
+    assert result["missingKeys"] == keys[:25]
+    assert len([s for s in statements if "FROM asset_catalog_entries" in s]) == 1
+    assert len([s for s in statements if "FROM asset_metadata_observations" in s]) == 1
+    assert len([s for s in statements if "FROM asset_catalog_management_events" in s]) == 1

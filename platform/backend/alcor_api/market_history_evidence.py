@@ -118,7 +118,7 @@ async def load_history_evidence(conn, owner, revision, rows):
             JOIN market_streams s ON s.id=j.stream_id AND s.owner_id=j.owner_id
             JOIN tasks t ON t.id=p.task_id AND t.owner_id=p.owner_id
             WHERE p.id=ANY(%s) AND p.owner_id=%s AND p.source_revision=%s''',
-            (identifiers, owner, revision))).fetchall()
+            (identifiers, owner, revision), binary=True)).fetchall()
         pages = {page['id']: page for page in retained}
     evidence = []
     for page_id, facts in grouped.items():
@@ -127,7 +127,7 @@ async def load_history_evidence(conn, owner, revision, rows):
             FROM market_source_pages p JOIN market_data_jobs j ON j.task_id=p.task_id AND j.owner_id=p.owner_id
             JOIN market_streams s ON s.id=j.stream_id AND s.owner_id=j.owner_id
             JOIN tasks t ON t.id=p.task_id AND t.owner_id=p.owner_id
-            WHERE p.id=%s AND p.owner_id=%s AND p.source_revision=%s''', (page_id, owner, revision))).fetchone()
+            WHERE p.id=%s AND p.owner_id=%s AND p.source_revision=%s''', (page_id, owner, revision), binary=True)).fetchone()
         evidence.append((page, facts))
     return evidence
 

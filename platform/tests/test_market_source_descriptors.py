@@ -125,16 +125,16 @@ async def test_descriptor_rechecks_owner_and_returns_no_peer_or_target_configura
 
     authority = Authority(DB(), (policy(), policy("peer", "peer-license")))
 
-    async def config(conn, owner, revision):
-        assert owner == "owner" and revision == version
-        return {}, policy()
+    async def approved_sources(conn, owner):
+        assert owner == "owner"
+        return [(version, policy())]
 
-    authority.config = config
+    authority.approved_sources = approved_sources
 
     async def lock(conn, who, *, require_admin):
         assert who.id == "owner" and require_admin is False
 
-    monkeypatch.setattr(security, "lock_mutation_identity", lock)
+    monkeypatch.setattr(security, "lock_read_identity", lock)
     who = SimpleNamespace(id="owner", role="user")
     result = await describe_sources(authority, who)
     assert result["automaticCollection"] is False
