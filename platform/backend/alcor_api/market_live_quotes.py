@@ -8,6 +8,7 @@ from uuid import UUID
 import httpcore
 from fastapi import HTTPException
 
+from .confirmed_stock_listings import stock_display_name
 from .db import locked_read_snapshot
 from .market_contract import CURRENCIES, Query, code, number
 from .market_quote_reads import project
@@ -54,10 +55,11 @@ async def approved_routes(authority, settings, who, query, selected):
         if len(futu) > 1:
             raise HTTPException(409, "存在多个富途行情来源，请指定已授权来源")
         primary = next(iter(futu.values()), None)
+        if selected is not None and primary is None:
+            raise HTTPException(403, "指定的来源未获准读取该市场的富途逐笔")
+        name = await stock_display_name(conn, query.market, query.code)
         if selected is not None:
-            if primary is None:
-                raise HTTPException(403, "指定的来源未获准读取该市场的富途逐笔")
-            return primary, []
+            return primary, [], name
 
         alternatives = [next(iter(variants.values())) for variants in eligible.values() if len(variants) == 1]
         order = getattr(settings, "_legacy_quote_order", None)
@@ -72,7 +74,7 @@ async def approved_routes(authority, settings, who, query, selected):
                 return recent is None, recent or (0, 0), PROVIDERS.index(item[1].source)
 
             alternatives.sort(key=rank)
-        return primary, alternatives
+        return primary, alternatives, name
 
 
 async def live_trade(transport, query, route):
@@ -149,9 +151,9 @@ async def direct_snapshot(transport, query, routes, *, wait_for_primary):
 
 async def routed_live_quote(authority, settings, transport, who, market, symbol, selected):
     query = Query("latest", market, symbol)
-    primary, routes = await approved_routes(authority, settings, who, query, selected)
+    primary, routes, name = await approved_routes(authority, settings, who, query, selected)
     reason = "no_fresh_trade" if primary else "source_not_approved"
-    data = {"market": market, "code": symbol, "currency": CURRENCIES[market]}
+    data = {"market": market, "name": name, "code": symbol, "currency": CURRENCIES[market]}
     alternative = asyncio.create_task(direct_snapshot(transport, query, routes, wait_for_primary=bool(primary))) if routes else None
     try:
         result = await live_trade(transport, query, primary)

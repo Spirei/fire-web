@@ -150,18 +150,37 @@ async def test_logged_in_browser_can_open_one_quote_as_json(quoted):
     assert await hashes(app) == before and transport.calls == 1
 
 
-@pytest.mark.parametrize("market_code,symbol,currency", [("US", "AAPL", "USD"), ("HK", "02314", "HKD"), ("CN", "600519", "CNY")])
-async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick(quoted, monkeypatch, market_code, symbol, currency):
+@pytest.mark.parametrize("market_code,symbol,currency,registered,display", [
+    ("US", "NVDA", "USD", [("NVDA", "NVIDIA Corp."), ("NVDA.OQ", "英伟达")], "英伟达"),
+    ("HK", "02314", "HKD", [("2314", "Lee & Man Paper")], "Lee & Man Paper"),
+    ("CN", "600519", "CNY", [], None),
+])
+async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick(
+    quoted, monkeypatch, market_code, symbol, currency, registered, display
+):
     from alcor_api.market_transport import Transport
 
     client, app, authority, existing, revision, app_headers, _source = quoted
     path = f"/api/quotes?market={market_code}&code={symbol}&live=1"
+    if registered:
+        source_id = uuid4()
+        async with app.state.db.connection() as conn, conn.transaction():
+            await conn.execute("""INSERT INTO asset_catalog_sources
+                (id,actor_id,source_label,sha256,original_text,manifest,result)
+                SELECT %s,id,'Synthetic stock catalog',repeat('a',64),'{}','{}','{}'
+                FROM users WHERE username='MarketReader'""", (source_id,))
+            for asset_code, name in registered:
+                await conn.execute("""INSERT INTO asset_catalog_entries
+                    (id,type,market,code,name,source_id,material_state)
+                    VALUES (%s,'stock',%s,%s,%s,%s,'{}')""",
+                    (f"stock:{market_code}:{asset_code}", market_code, asset_code, name, source_id))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as anonymous:
         assert (await anonymous.get(path)).status_code == 401
     assert (await client.get(path, headers=app_headers)).status_code == 403
     await old_login(client)
     limited = (await client.get(path)).json()["data"]
     assert limited["reason"] == "source_not_approved" and limited["currency"] == currency
+    assert limited["name"] == display and list(limited)[:3] == ["market", "name", "code"]
     native_path = path.replace("/api/quotes", "/api/v2/quotes")
     assert (await client.get(native_path)).status_code == 401
     no_license = await client.get(native_path, headers=app_headers)
@@ -213,6 +232,7 @@ async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick
     data = response.json()["data"]
     assert data["state"] == "observed" and data["market"] == market_code
     assert data["currency"] == currency and data["code"] == symbol
+    assert data["name"] == display and list(data)[:3] == ["market", "name", "code"]
     assert data["quote"]["priceExact"] == "120.0100" and data["quote"]["source"] == "futu"
     assert data["quote"]["sequence"] == "123456789012345678" and data["quote"]["cached"] is False
     native = await client.get(native_path, headers=app_headers)
@@ -221,6 +241,7 @@ async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick
     assert "Authorization" in native.headers["vary"] and "no-store" in native.headers["cache-control"]
     native_data = native.json()["data"]
     assert native_data["state"] == "observed" and native_data["quote"]["delivery"] == "REALTIME"
+    assert native_data["name"] == display and list(native_data)[:3] == ["market", "name", "code"]
     assert native_data["quote"]["priceExact"] == data["quote"]["priceExact"]
     assert (await client.get(native_path, headers={**app_headers, "x-alcor-expected-account": "different"})).status_code == 403
     for delivery in ("old", "CACHE", "unavailable"):
@@ -230,6 +251,7 @@ async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick
     mode = "closed"
     closed = (await client.get(native_path, headers=app_headers)).json()["data"]
     assert closed["state"] == "fallback" and closed["reason"] == "market_closed"
+    assert closed["name"] == display
     assert closed["quote"]["delivery"] == "SNAPSHOT" and "sequence" not in closed["quote"]
     assert closed["quote"]["time"] == AT.isoformat() and closed["quote"]["priceExact"] == "120.0100"
     assert closed["quote"]["displayStale"] is True
