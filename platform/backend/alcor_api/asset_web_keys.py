@@ -5,6 +5,7 @@ import re
 from importlib.resources import files
 
 from .asset_lookup_contract import normalize, trim
+from .legacy_asset_directory import REGION_NAMES
 
 _DIRECTORY = json.loads(files("alcor_api").joinpath("data/discovery-related-etfs.json").read_text())
 RELATED_PRODUCTS = _DIRECTORY["products"]
@@ -104,7 +105,7 @@ def icon_rows(kind, mapping):
                 "type": kind,
                 "market": market,
                 "code": code,
-                "name": code,
+                "name": REGION_NAMES.get(code, code) if kind == "flag" else code,
                 "url": url,
                 "urlDark": "",
                 "marketCap": None,

@@ -8624,7 +8624,7 @@ const V0_1_101_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_102_ENTRY: VersionEntry = {
   ...V0_1_101_ENTRY,
   version: "v0.1.102", date: "2026-12-12", summary: "修复富途报价选源并支持网页实时逐笔",
   software: V0_1_101_ENTRY.software.map(item => ({ ...item, version: "v0.1.102" })),
@@ -8639,10 +8639,21 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_102_ENTRY,
+  version: "v0.1.103", date: "2026-12-13", summary: "扩充券商和市场图标，显示旗帜中文名",
+  software: V0_1_102_ENTRY.software.map(item => ({ ...item, version: "v0.1.103" })),
+  changes: [
+    { title: "素材库图标", desc: "新增 41 家国内券商的高清图标，9 个市场可复用对应旗帜。", kind: "feature" },
+    { title: "旗帜中文名", desc: "国家和地区旗帜显示中文名称，保留原代码并支持中文搜索。", kind: "fix" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_102_ENTRY,
   V0_1_101_ENTRY,
   V0_1_100_ENTRY,
   V0_1_99_ENTRY,

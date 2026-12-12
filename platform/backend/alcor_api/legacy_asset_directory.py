@@ -320,6 +320,17 @@ class LegacyAssetDirectory:
             )
             identity = primary['id'] if kind == 'card' else 'legacy-file:' + hashlib.sha256(('logical:' + kind + '\0' + market + '\0' + code).encode()).hexdigest()[:32]
             entries.append({**primary, "id": identity, "code": code, "name": name, "fileVariants": variants})
+        # A market may share flag bytes, but has its own identity for edits and removal.
+        flags = {row["code"]: row for row in entries if row["type"] == "flag"}
+        markets = {row["market"] for row in entries if row["type"] == "market"}
+        for code, name in MARKET_NAMES.items():
+            flag = flags.get("GB" if code == "UK" else code)
+            if flag and code not in markets and code != "SPX":
+                entries.append({**flag, "type": "market", "market": code, "code": code,
+                                "name": name, "id": "market:" + code})
+        for row in entries:
+            if row["type"] == "broker" and row["market"] == "CN":
+                row["brokerMarkets"] = ["CN"]
         entries.sort(key=lambda r: (r["type"], r["market"], r["code"]))
         by_code = {}
         for index, row in enumerate(entries):

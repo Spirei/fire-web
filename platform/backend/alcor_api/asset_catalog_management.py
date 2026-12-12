@@ -760,6 +760,14 @@ class AssetManagement:
                     if (entry["id"] in removed) == deleted and key not in known and (kind is None or entry["type"] == kind) and (market is None or entry["market"] == market):
                         records.append((entry, "legacy-file"))
                         known.add(key)
+            if kind in (None, "flag"):
+                from .legacy_asset_directory import REGION_NAMES
+                records = [
+                    ({**row, "name": REGION_NAMES.get(row["code"].upper(), row["name"])}, source)
+                    if row["type"] == "flag" and (row["name"] or "").strip().upper() in ("", row["code"].upper())
+                    else (row, source)
+                    for row, source in records
+                ]
             if directory is not None and kind == "stock":
                 existing = {
                     stock_identity(row["market"], row["code"])

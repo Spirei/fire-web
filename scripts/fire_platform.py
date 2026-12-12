@@ -21,6 +21,9 @@ def create_app():
     from alcor_api.main import create_app as platform_app
 
     settings = load_fire_settings()
+    from alcor_api.catalog_defaults import seed_brokers
+
+    seed_brokers(settings.public_upload_root, Path(__file__).resolve().parents[1] / "public/broker-presets")
     app = platform_app(settings)
     app.state.fire_version = os.environ.get("FIRE_SOFTWARE_VERSION", "")
     public = urlsplit(settings.public_origin)
