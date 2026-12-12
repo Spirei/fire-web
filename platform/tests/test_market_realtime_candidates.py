@@ -90,5 +90,8 @@ def test_after_hours_uses_observed_minute_when_snapshot_only_has_regular_clock()
     assert not issues and len(facts) == 1
     quote = facts[0]
     assert (quote['session'], quote['at']) == ('AFTER', '2026-11-11T21:06:00+00:00')
-    assert (quote['price'], quote['prevClose'], quote['change']) == ('355.9', '355.63', '0.27')
+    assert (quote['price'], quote['prevClose'], quote['change']) == ('355.9', '348.51', '7.39')
+    assert float(quote['changePct']) == pytest.approx(7.39 / 348.51 * 100)
+    assert (quote['regularSession']['price'], quote['providerSessionChange']) == ('355.63', '0.27')
+    assert float(quote['providerSessionChangePct']) == pytest.approx(0.27 / 355.63 * 100)
     assert quote['priceField'] == 'rt_data.cur_price'
