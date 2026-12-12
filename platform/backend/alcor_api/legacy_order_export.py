@@ -44,7 +44,7 @@ def time_text(value, market):
 def workbook(orders, detail, *, include_fees=False, longbridge_layout=False):
     rows = [HEADERS + ["费用", "券商", "券商账户标识", "原券商订单号"] if include_fees else HEADERS]
     details = [DETAIL]
-    longbridge_orders = [LONGBRIDGE_HEADERS + HEADERS[21:] + ["费用", "成交时间", "来源", "原券商订单号"]]
+    longbridge_orders = [LONGBRIDGE_HEADERS + HEADERS[21:] + ["费用", "成交时间", "来源", "原券商订单号", "券商账户标识"]]
     longbridge_log = [LONGBRIDGE_LOG]
     order_numbers = Counter(str(order["orderNo"]) for order in orders if order.get("orderNo")) if longbridge_layout else {}
     for order in orders:
@@ -112,7 +112,7 @@ def workbook(orders, detail, *, include_fees=False, longbridge_layout=False):
             original = order.get("orderNo")
             broker_row[19] = str(original if original and order_numbers.get(str(original)) == 1 else order["id"])
             longbridge_orders.append(broker_row[:11] + [None] + broker_row[11:] + [
-                fee, order["tradedAt"] if filled else None, "Fire登记历史", order.get("originalOrderNo"),
+                fee, order["tradedAt"] if filled else None, "Fire登记历史", order.get("originalOrderNo"), order.get("brokerAccountId"),
             ])
             if filled and order["side"] in ("buy", "sell") and price is not None and quantity is not None:
                 longbridge_log.append([broker_row[19], market, order["code"], order["name"], broker_row[4],

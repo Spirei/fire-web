@@ -253,8 +253,10 @@ class AccountSignals:
 
                 archive = await (await conn.execute(
                     """WITH archive_heads AS (
-                           SELECT DISTINCT ON (filename) filename,id,created_at FROM legacy_order_import_sources
+                           SELECT DISTINCT ON (filename) filename,id,created_at FROM legacy_order_import_sources AS source
                            WHERE owner_id=%(owner)s AND origin_instance=%(instance)s AND filename=ANY(%(files)s)
+                             AND NOT EXISTS (SELECT 1 FROM legacy_order_import_previews AS p
+                                             WHERE p.owner_id=source.owner_id AND p.source_id=source.id)
                            ORDER BY filename,created_at DESC,id DESC
                        ) SELECT array_agg(id::text ORDER BY filename) AS archives, max(created_at) AS archive_at,
                                 (SELECT max(synced_at) FROM native_synced_orders WHERE owner_id=%(owner)s) AS orders_at,

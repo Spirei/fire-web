@@ -168,6 +168,16 @@ async def snapshot_in_transaction(conn,who,*,allow_uncommitted_amendment=False,s
     intent_contexts=await(await conn.execute('SELECT order_id,order_revision,draft FROM internal_order_contexts WHERE owner_id=%s ORDER BY order_id,order_revision LIMIT 20001',(who.id,))).fetchall()
     if len(intent_contexts)>20000:raise HTTPException(409,'委托声明历史超出本次读取预算')
     intent_contexts={(str(item['order_id']),item['order_revision']):item['draft'] for item in intent_contexts}
+    original_numbers = {}
+    if raw_by_id:
+        links = await (await conn.execute(
+            """SELECT trade_id,min(original_order_no) AS original_number
+               FROM legacy_order_import_links
+               WHERE owner_id=%s AND trade_id=ANY(%s) AND original_order_no NOT IN ('','—','--')
+               GROUP BY trade_id HAVING count(DISTINCT original_order_no)=1""",
+            (who.id, list(raw_by_id)),
+        )).fetchall()
+        original_numbers = {row['trade_id']: row['original_number'] for row in links}
     from .flat_order_notes import current_notes, note_projection
     note_declarations=await current_notes(conn,who.id,[row['id'] for row in state['fills']])
     orders=[]
@@ -188,7 +198,7 @@ async def snapshot_in_transaction(conn,who,*,allow_uncommitted_amendment=False,s
         settlement_currency=parameters.get('settlement_currency',row['settlement_currency'])
         settlement_amount=parameters.get('settlement_amount',row['settlement_amount'])
         settlement_amount=Decimal(settlement_amount) if settlement_amount is not None else None
-        value = {'orderNoSource':'platform_assigned','originalOrderNo':None,'registrationContextSource':'legacy_explicit_record_request' if context else 'unknown','registrationContextKnown':context is not None,'brokerExecution':False,'continuousExecution':False,'executionStatus':None,'id':identifier,'orderNo':display,'recordId':row['record_id'],'market':record['market'],'code':record['code'],'name':record['name'],
+        value = {'orderNoSource':'platform_assigned','originalOrderNo':original_numbers.get(row['id']) if display_kind=='trade' else None,'registrationContextSource':'legacy_explicit_record_request' if context else 'unknown','registrationContextKnown':context is not None,'brokerExecution':False,'continuousExecution':False,'executionStatus':None,'id':identifier,'orderNo':display,'recordId':row['record_id'],'market':record['market'],'code':record['code'],'name':record['name'],
           'side':parameters.get('side',row['side']),'status':status,'revision':revision,'recordRevision':record['revision'],'identityMatches':True,
           'accountMarket':record['account_market'] or record['market'],'accountCurrency':settlement_currency,'settlementCurrency':settlement_currency if settlement_currency!=row['currency'] else None,
           'settlementAmount':settlement_amount if settlement_currency!=row['currency'] else None,

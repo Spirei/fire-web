@@ -6,7 +6,14 @@ from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 
-from .legacy_order_import import LONG_BRIDGE_ARCHIVE, amount, archive_bytes, code, longbridge_events
+from .legacy_order_import import (
+    LONG_BRIDGE_ARCHIVE,
+    amount,
+    archive_bytes,
+    code,
+    latest_archive,
+    longbridge_events,
+)
 from .portfolio_records import symbol
 
 ZONES = {"US": "America/New_York", "HK": "Asia/Hong_Kong", "CN": "Asia/Shanghai",
@@ -37,8 +44,10 @@ def covered_orders(orders, broker_id):
             continue
         market, stock = row["market"], symbol(code(row["code"]), row["market"])
         number = row.get("originalOrderNo")
-        if number and proved_broker:
-            by_number[(market, stock, row["side"], number)].append(row["id"])
+        if number:
+            if proved_broker:
+                by_number[(market, stock, row["side"], str(number))].append(row["id"])
+            continue
         quantity = row.get("filledQty") or row.get("qty")
         price = row.get("executedPrice") or row.get("price")
         if quantity and price:
@@ -48,11 +57,7 @@ def covered_orders(orders, broker_id):
 
 
 async def merge_workbook_orders(conn, settings, owner, orders, *, include_evidence=False):
-    latest = await (await conn.execute(
-        """SELECT id,raw,sha256 FROM legacy_order_import_sources
-           WHERE owner_id=%s AND origin_instance=%s AND filename=%s
-           ORDER BY created_at DESC,id DESC LIMIT 1""", (owner, settings.instance_id, LONG_BRIDGE_ARCHIVE),
-    )).fetchone()
+    latest = await latest_archive(conn, settings.instance_id, owner, LONG_BRIDGE_ARCHIVE)
     if latest is None:
         return orders, None
     archive_bytes(latest, instance=settings.instance_id, owner=owner, kind="longbridge-archive")
@@ -63,6 +68,8 @@ async def merge_workbook_orders(conn, settings, owner, orders, *, include_eviden
            FROM legacy_order_import_sources AS source
            CROSS JOIN LATERAL jsonb_array_elements(source.rows) AS item
            WHERE source.owner_id=%s AND source.origin_instance=%s AND source.filename=%s
+             AND NOT EXISTS (SELECT 1 FROM legacy_order_import_previews AS p
+                             WHERE p.owner_id=source.owner_id AND p.source_id=source.id)
            ORDER BY item->>'订单号',source.created_at DESC,source.id DESC""",
         (owner, settings.instance_id, LONG_BRIDGE_ARCHIVE),
     )).fetchall()

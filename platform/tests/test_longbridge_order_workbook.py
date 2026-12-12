@@ -1,14 +1,13 @@
-from decimal import Decimal
 import asyncio
 import hashlib
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-
 from alcor_api.legacy_order_export import workbook
 from alcor_api.legacy_order_import import OrderImport, longbridge_execution, verified_longbridge_archive
 from alcor_api.legacy_order_workbooks import LONGBRIDGE_HEADERS, LONGBRIDGE_LOG, build_xlsx, read_sheet
@@ -322,6 +321,137 @@ async def test_preview_distinguishes_existing_time_correction_from_a_new_order_w
     existing["tradedAt"] = row["tradedAt"]
     plan = await OrderImport(None).plan(Rows(), SimpleNamespace(id="owner"), rows, {}, {"orders": [existing]})
     assert plan["rows"][0]["state"] == "duplicate"
+    existing["originalOrderNo"] = "1171109569108168705"
+    plan = await OrderImport(None).plan(Rows(), SimpleNamespace(id="owner"), rows, {}, {"orders": [existing]})
+    assert plan["rows"][0]["state"] == "blocked" and "实付费用" in plan["rows"][0]["reason"]
+    assert "existingOrderId" not in plan["rows"][0]
     plan = await OrderImport(None).plan(Rows(), SimpleNamespace(id="owner"), rows, {}, {"orders": []})
     assert plan["rows"][0]["state"] == "blocked" and "实付费用" in plan["rows"][0]["reason"]
     assert plan["rows"][0]["amount"] == "3600" and not plan["rows"][0]["feesKnown"]
+
+
+async def preview_book(client, headers, raw, name="fixture.xlsx", mappings=None):
+    response = await client.post("/api/trading/history/import/preview", headers=headers,
+                                 files={"file": (name, raw)}, data={"mappings": json.dumps(mappings or {})})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def submit_book(client, headers, preview):
+    command = {"requestId": str(uuid4()), "previewId": preview["previewId"], "confirm": True}
+    response = await client.post("/api/trading/history/import/submissions", headers=headers, json=command)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_distinct_broker_numbers_preserve_simultaneous_fills_and_replay(client, admin, db):
+    from test_trading import setup
+
+    await setup(client, code="TEST", amount="20000")
+    headers = await native_headers(db, admin)
+
+    def fills(*numbers):
+        orders, events = [LONGBRIDGE_HEADERS + ["费用"]], [LONGBRIDGE_LOG]
+        for number in numbers:
+            order = order_values() + ["1.83"]
+            trade = event("2026-08-21 09:31:01 ET", "80")
+            order[LONGBRIDGE_HEADERS.index("订单号")] = trade[0] = number
+            order[4] = trade[4] = "买"
+            orders.append(order)
+            events.append(trade)
+        return build_xlsx([("Orders", orders), ("Trade Log", events)])
+
+    numbers = ["1171109569108168704", "1171109569108168705", "1171109569108168706"]
+    pair = await preview_book(client, headers, fills(*numbers[:2]))
+    assert [r["state"] for r in pair["rows"]] == ["ready", "ready"]
+    first = await submit_book(client, headers, pair)
+    assert first["imported"] == 2 and not first["partial"], first
+    combined = await preview_book(client, headers, fills(*numbers))
+    assert [r["state"] for r in combined["rows"]] == ["duplicate", "duplicate", "ready"]
+    second = await submit_book(client, headers, combined)
+    assert second["imported"] == 1 and not second["partial"], second
+    repeat = await preview_book(client, headers, fills(*numbers))
+    assert repeat["duplicated"] == 3
+    snapshot = (await client.get("/api/v2/account-assets/trading", headers=headers)).json()["data"]
+    assert sorted(o["originalOrderNo"] for o in snapshot["orders"]) == numbers
+    assert snapshot["positions"][0]["qty"] == 240
+
+
+@pytest.mark.parametrize("longbridge_layout", [False, True])
+async def test_fire_export_preserves_broker_identity_and_original_number(client, admin, db, longbridge_layout):
+    from test_trading import setup
+
+    account, record = await setup(client, code="TEST")
+    headers = await native_headers(db, admin)
+
+    def book(broker, original="1171109569108168704", stamp="2026-08-21T13:31:01+00:00"):
+        order = {"id": "fire_1", "market": "US", "code": "TEST", "name": "Synthetic", "side": "buy", "status": "filled",
+                 "qty": 5, "price": 45, "amount": 225, "fees": "1.83", "orderNo": "22460001", "originalOrderNo": original,
+                 "brokerAccountId": broker, "tradedAt": stamp}
+        orders = [order]
+        if broker == account and original is None:
+            orders.append({**order, "id": "fire_2", "orderNo": "22460002", "originalOrderNo": "1234"})
+        return workbook(orders, False, include_fees=True, longbridge_layout=longbridge_layout)
+
+    for mapping in ({}, {"1": {"recordId": record["id"]}}):
+        wrong = await preview_book(client, headers, book("other-account"), mappings=mapping)
+        assert wrong["rows"][0]["state"] == "blocked"
+    await setup(client, code="TEST", name="Other brokerage")
+    missing = await preview_book(client, headers, book(account, None))
+    assert not missing["rows"][0]["originalOrderNo"]
+    assert [r["state"] for r in missing["rows"]] == ["blocked", "blocked"]
+    right = await preview_book(client, headers, book(account))
+    assert right["rows"][0]["originalOrderNo"] == "1171109569108168704"
+    assert (await submit_book(client, headers, right))["imported"] == 1
+    snapshot = (await client.get("/api/v2/account-assets/trading", headers=headers)).json()["data"]
+    order, = snapshot["orders"]
+    assert (order["brokerAccountId"], order["originalOrderNo"]) == (account, "1171109569108168704")
+    assert (await preview_book(client, headers, book(account)))["duplicated"] == 1
+    conflicting = await preview_book(client, headers, book(account, stamp="2026-08-21T13:31:02+00:00"))
+    assert conflicting["rows"][0]["state"] == "blocked"
+
+
+async def test_preview_name_is_not_archive_identity(client, admin, db):
+    headers = await native_headers(db, admin)
+    prefix = "/api/trading/history/import/"
+    path = prefix + "longbridge-archive"
+    raw = broker_book([event("2026-08-21 09:31:01 ET", "80")])
+    digest = hashlib.sha256(raw).hexdigest()
+    saved = await client.put(path + "/" + digest, content=raw, headers=headers)
+    assert saved.status_code == 200, saved.text
+    signal = (await client.get("/api/account/changes")).json()["orderHistoryChange"]
+    workbook_preview = broker_book([event("2026-08-21 09:31:01 ET", "80")], "1171109569108168705")
+    for name in ("longbridge-verified.xlsx", "broker-income-v1.json"):
+        preview = await preview_book(client, headers, workbook_preview, name)
+        original = await client.get(prefix + "sources/" + preview["sourceId"] + "/original", headers=headers)
+        assert original.status_code == 200 and original.content == workbook_preview
+    current = await client.get(path + "-current", headers=headers)
+    assert current.status_code == 200 and current.content == raw
+    assert (await client.get(prefix + "reviewed-income-archive-current", headers=headers)).status_code == 204
+
+    assert (await client.get("/api/account/changes")).json()["orderHistoryChange"] == signal
+    history = await client.get("/api/v1/orders?scope=history&includeAppOrders=1&includeOrderHistory=1&includeReviewedHistory=1",
+                               headers=headers)
+    assert history.status_code == 200, history.text
+    assert history.json()["data"]["longbridgeWorkbook"]["orderCount"] == 1
+
+    owner = hashlib.sha256(f"{db.settings.public_origin.rstrip('/')}|{admin}".encode()).hexdigest()
+    income = json.dumps({"schema": 1, "owner": owner, "positions": [
+        {"market": "HK", "code": "00111", "events": [{"id": "fixture"}]},
+    ]}).encode()
+    digest = hashlib.sha256(income).hexdigest()
+    saved = await client.put(prefix + "reviewed-income-archive/" + digest, content=income,
+                             headers={**headers, "X-Fire-Archive-Base": "none"})
+    assert saved.status_code == 200, saved.text
+    assert (await client.get(prefix + "reviewed-income-archive-current", headers=headers)).content == income
+
+
+def test_numbered_orders_are_not_candidates_for_other_workbook_receipts():
+    from alcor_api.longbridge_order_history import covered_orders
+
+    order = {"id": "trade", "brokerAccountId": "account", "market": "US", "code": "TEST", "side": "buy",
+             "status": "filled", "qty": 5, "price": 45, "tradedAt": "2026-08-21T13:31:01+00:00"}
+    numbered, by_terms = covered_orders([{**order, "originalOrderNo": "1234"}], "account")
+    assert numbered == {("US", "TEST", "buy", "1234"): ["trade"]} and not by_terms
+    numbered, by_terms = covered_orders([order], "account")
+    assert not numbered and list(by_terms.values()) == [["trade"]]

@@ -10,7 +10,7 @@ import json
 import re
 from collections import defaultdict
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
@@ -191,8 +191,10 @@ def reviewed_income_archive(raw, expected_owner):
 
 async def latest_archive(conn, instance, owner, filename):
     return await (await conn.execute(
-        """SELECT id,raw,sha256 FROM legacy_order_import_sources
+        """SELECT id,raw,sha256 FROM legacy_order_import_sources AS source
            WHERE owner_id=%s AND origin_instance=%s AND filename=%s
+             AND NOT EXISTS (SELECT 1 FROM legacy_order_import_previews AS p
+                             WHERE p.owner_id=source.owner_id AND p.source_id=source.id)
            ORDER BY created_at DESC,id DESC LIMIT 1""", (owner, instance, filename),
     )).fetchone()
 
@@ -204,6 +206,11 @@ def archive_bytes(row, *, instance, owner, kind):
     if row["id"] != identity or hashlib.sha256(raw).hexdigest() != digest:
         raise HTTPException(409, "保存记录完整性核对失败")
     return raw
+
+
+def workbook_identifier(value):
+    text = str(value).strip() if value is not None else ""
+    return text if text not in ("—", "--") else ""
 
 
 def economic_signature(order):
@@ -234,23 +241,24 @@ class OrderImport:
         known = {row["id"]: row for row in records}
         plans = []
         seen = {}
+        numbered_terms = {}
         order_numbers = {}
         filled = 0
         prior_links = await (
             await conn.execute(
-                "SELECT content_hash FROM legacy_order_import_links WHERE owner_id=%s", (who.id,)
+                "SELECT content_hash,original_order_no FROM legacy_order_import_links WHERE owner_id=%s", (who.id,)
             )
         ).fetchall()
-        prior_hashes = {row["content_hash"] for row in prior_links}
+        prior_hashes = {row["content_hash"]: workbook_identifier(row["original_order_no"]) for row in prior_links}
         original_orders = defaultdict(list)
         economic_orders = defaultdict(list)
         security_records = defaultdict(list)
         for record in records:
             security_records[record["market"], code(record["code"])].append(record)
         for order in view["orders"]:
-            if order.get("originalOrderNo"):
-                original_orders[str(order["originalOrderNo"])].append(order)
-            if (signature := economic_signature(order)) is not None:
+            if number := workbook_identifier(order.get("originalOrderNo")):
+                original_orders[number].append(order)
+            elif (signature := economic_signature(order)) is not None:
                 economic_orders[signature].append(order)
         for index, row in enumerate(rows, 1):
             result = {"rowIndex": index, "raw": row, "state": "ignored", "feesKnown": False, "recordId": None}
@@ -278,7 +286,12 @@ class OrderImport:
                 qty = amount(row.get("成交数量", row.get("M", "")), positive=True)
                 price = amount(row.get("成交均价", row.get("L", "")), positive=True)
                 stated_amount = row.get("成交金额", row.get("N", "")).strip()
-                original = row.get("订单号", row.get("T", ""))
+                # Fire exports carry a platform display number in 订单号. Only
+                # the separate broker field can identify the original execution.
+                number = workbook_identifier(row.get("订单号", row.get("T")))
+                fire_export = not longbridge and ("原券商订单号" in row or row.get("_sourceFormat") == "fire-order-export")
+                original = workbook_identifier(row.get("原券商订单号")) if fire_export else number
+                broker_id = workbook_identifier(row.get("券商账户标识"))
                 if longbridge:
                     booked = Decimal(amount(stated_amount, positive=True))
                     when, price, event_count = longbridge_execution(row, market, symbol, side, qty, booked)
@@ -308,6 +321,10 @@ class OrderImport:
                 else:
                     matched_ids = {o["recordId"] for o in matching}
                     candidates = [r for r in security_records[market, symbol] if not matched_ids or r["id"] in matched_ids]
+                if broker_id:
+                    candidates = [r for r in candidates if r["broker_account_id"] == broker_id]
+                    if not candidates:
+                        raise ValueError("原件券商账户标识与本人证券账户不一致，请核对原件和归属")
                 if len(candidates) != 1:
                     raise ValueError("未找到唯一已登记证券，请明确本人账户下的recordId")
                 record = candidates[0]
@@ -400,17 +417,23 @@ class OrderImport:
                 }
                 if actual_settlement is not None:
                     command["settlementAmount"]=actual_settlement
-                content = hashlib.sha256(
-                    packed([record["broker_account_id"], record["id"], when, side, qty, price]).encode()
-                ).hexdigest()
-                result.update(
-                    contentHash=content, command=command, originalOrderNo=row.get("订单号", row.get("T", ""))
+                terms = [record["broker_account_id"], record["id"], when, side, qty, price]
+                legacy_hash = hashlib.sha256(packed(terms).encode()).hexdigest()
+                # Distinct broker receipts can have identical economic terms to
+                # the second. Keep the old unnumbered hash for existing ledgers.
+                receipt = original if longbridge or fire_export else ""
+                content = hashlib.sha256(packed([*terms, receipt]).encode()).hexdigest() if receipt else legacy_hash
+                prior_number = prior_hashes.get(legacy_hash)
+                legacy_duplicate = prior_number is not None and (
+                    not receipt or not prior_number or prior_number == receipt or (fire_export and prior_number == number)
                 )
+                result.update(contentHash=content, command=command, originalOrderNo=original)
                 identical = next(
                     (
                         o
                         for o in view["orders"]
                         if o["recordId"] == record["id"]
+                        and (not receipt or workbook_identifier(o.get("originalOrderNo")) in ("", receipt))
                         and o["side"] == side
                         and at(o["tradedAt"]) == when
                         and Decimal(str(o["qty"])) == Decimal(qty)
@@ -418,6 +441,11 @@ class OrderImport:
                     ),
                     None,
                 )
+                if fire_export and receipt and not identical and any(
+                    o.get("brokerAccountId") == record["broker_account_id"] and o.get("status") == "filled"
+                    for o in original_orders.get(receipt, ())
+                ):
+                    raise ValueError("同一原订单号已有不同成交，请核对后更正原成交")
                 if identical and (
                     identical.get("fees") is None or Decimal(str(identical["fees"])) != Decimal(fees)
                 ):
@@ -427,17 +455,21 @@ class OrderImport:
                     or Decimal(str(identical["settlementAmount"]))!=Decimal(actual_settlement)
                 ):
                     raise ValueError("相同成交的实际净结算未核实或不同，请走原成交更正")
+                # When only some otherwise identical rows have broker numbers,
+                # there is no evidence that the unnumbered fill is independent.
+                if numbered_terms.setdefault(legacy_hash, bool(receipt)) != bool(receipt):
+                    raise ValueError("同一成交部分缺少原券商订单号，请核对后再导入")
                 observed_terms=(fees,actual_settlement)
                 if content in seen and seen[content]!=observed_terms:
                     raise ValueError("原件相同成交对应不同实付费用或净结算，不能跳过冲突")
-                if content in prior_hashes or content in seen or identical:
+                if legacy_duplicate or content in prior_hashes or content in seen or identical:
                     result.update(state="duplicate", reason="existing_original_fill")
                     continue
-                original = result["originalOrderNo"]
-                if original and original in order_numbers and order_numbers[original] != content:
+                order_key = (record["broker_account_id"], original)
+                if original and order_key in order_numbers and order_numbers[order_key] != content:
                     raise ValueError("同一原订单号对应不同成交内容，请核对分笔成交")
                 if original:
-                    order_numbers[original] = content
+                    order_numbers[order_key] = content
                 seen[content]=observed_terms
                 result["state"] = "ready"
             except (ValueError, TypeError, KeyError) as exc:
@@ -656,6 +688,10 @@ class OrderImport:
                                     row.get("originalOrderNo"),
                                 ),
                             )
+                            # Validate this fill while it is still the position tip.
+                            # A later fill in the same group advances the tip again.
+                            await conn.execute("SET CONSTRAINTS check_trade_posting IMMEDIATE")
+                            await conn.execute("SET CONSTRAINTS check_trade_posting DEFERRED")
                     imported += len(items)
                     completed_children.extend(group_children)
                     outcomes.append(
@@ -854,7 +890,10 @@ def mount_order_import(app, db):
             await Trading(db).lock(conn, who)
             row = await (
                 await conn.execute(
-                    "SELECT raw,sha256 FROM legacy_order_import_sources WHERE owner_id=%s AND id=%s AND filename<>%s",
+                    """SELECT raw,sha256 FROM legacy_order_import_sources AS source
+                       WHERE owner_id=%s AND id=%s AND (filename<>%s OR EXISTS (
+                           SELECT 1 FROM legacy_order_import_previews AS p
+                           WHERE p.owner_id=source.owner_id AND p.source_id=source.id))""",
                     (who.id, source_id, REVIEWED_INCOME_ARCHIVE),
                 )
             ).fetchone()
