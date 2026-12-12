@@ -81,7 +81,7 @@ def test_live_ticker_keeps_market_timezone_and_subscription_session(monkeypatch,
             return 0, None
 
     monkeypatch.setitem(sys.modules, "futu", SimpleNamespace(TickerHandlerBase=Handler))
-    monkeypatch.setattr("datetime.datetime", Clock)
+    monkeypatch.setattr("alcor_api.market_futu_sdk.datetime", Clock)
     context = TickContext()
     result = collect(lambda **_: context, 0,
                      {"action": "futu.live_trade", "host": "controlled", "port": 1234, "symbol": symbol},
@@ -111,7 +111,7 @@ def test_closed_market_returns_latest_provider_trade_without_waiting(monkeypatch
             self.calls.append(("snapshot", symbols))
             return 0, SimpleNamespace(to_dict=lambda _: [{"code": symbol, "update_time": clock,
                 "prev_close_price": 400, "high_price": 420, "low_price": 399, "open_price": 401,
-                "turnover_rate": 2.5, "turnover": 12345}])
+                "turnover_rate": 2.5, "turnover": 12345, "volume": 1500}])
 
         def get_market_state(self, symbols):
             assert symbols == [symbol]
@@ -131,13 +131,14 @@ def test_closed_market_returns_latest_provider_trade_without_waiting(monkeypatch
             ])
 
     monkeypatch.setitem(sys.modules, "futu", SimpleNamespace(TickerHandlerBase=object))
-    monkeypatch.setattr("datetime.datetime", Clock)
+    monkeypatch.setattr("alcor_api.market_futu_sdk.datetime", Clock)
     context = ClosedContext()
     data = collect(lambda **_: context, 0, {"action": "futu.live_trade", "host": "controlled", "port": 1234, "symbol": symbol},
                    {"Session": SimpleNamespace(ALL="all", NONE="none"), "SubType": SimpleNamespace(TICKER="ticker")})
     assert data == {"symbol": symbol, "delivery": "LAST_TRADE", "marketState": state, "marketClosed": True,
                     "priceExact": "417.4", "sourceTime": expected, "prevClose": 400, "change": 17.4,
-                    "changePct": 4.35, "high": 420, "low": 399, "open": 401, "turnover": 2.5, "amount": 12345}
+                    "changePct": 4.35, "high": 420, "low": 399, "open": 401, "turnover": 2.5, "amount": 12345,
+                    "volume": 1500, "snapshotObservedAt": expected, "changeBasis": "last_price_vs_source_prev_close"}
     assert context.closed and context.calls == [("snapshot", [symbol])]
 
 
@@ -152,6 +153,118 @@ def test_us_trade_session_market_clock_and_early_close(time, market_state, wante
     from alcor_api.market_sessions import us_trade_session
 
     assert us_trade_session(datetime.fromisoformat(f"2026-12-11T{time}-05:00"), market_state)[0] == wanted
+
+
+@pytest.mark.parametrize("snapshot_clock", ["16:00:00", "19:59:59"])
+def test_after_trade_keeps_its_price_and_matches_batch_change(monkeypatch, snapshot_clock):
+    import sys
+    from datetime import UTC, datetime
+    from alcor_api.market_contract import Query, futu_rows
+
+    row = {"code": "US.NVDA", "update_time": "2026-12-11 " + snapshot_clock, "last_price": 110,
+           "prev_close_price": 100, "open_price": 104, "high_price": 115, "low_price": 100,
+           "volume": 9999, "turnover": 8888, "turnover_rate": 4, "equity_valid": True,
+           "pe_ratio": 14, "pe_ttm_ratio": 15, "total_market_val": 10000000,
+           "after_price": 109, "after_change_val": -1, "after_volume": 250, "after_turnover": 26750,
+           "after_high_price": 112, "after_low_price": 106}
+    tick = {"code": row["code"], "time": "2026-12-11 19:59:59.666",
+            "sequence": 42, "type": "AUTO_MATCH", "price": 108, "volume": 1}
+
+    class Closed(Context):
+        def get_market_state(self, symbols):
+            return 0, SimpleNamespace(to_dict=lambda _: [{"code": row["code"], "market_state": "CLOSED"}])
+
+        def subscribe(self, *args, **kwargs):
+            return 0, None
+
+        def get_rt_ticker(self, code, num):
+            return 0, SimpleNamespace(to_dict=lambda _: [tick])
+
+        def get_market_snapshot(self, symbols):
+            return 0, SimpleNamespace(to_dict=lambda _: [row])
+
+    now = datetime(2026, 12, 12, 1, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now.astimezone(tz)
+
+    monkeypatch.setitem(sys.modules, "futu", SimpleNamespace(TickerHandlerBase=object))
+    monkeypatch.setattr("alcor_api.market_futu_sdk.datetime", Clock)
+    live = collect(Closed, 0, {"action": "futu.live_trade", "host": "controlled", "port": 1234, "symbol": row["code"]},
+                   {**ENUMS, "SubType": SimpleNamespace(TICKER="ticker")})
+    assert live["priceExact"] == "108" and live["sourceTime"].endswith("00:59:59.666000+00:00")
+    assert (live["high"], live["low"], live["volume"], live["amount"]) == (112, 106, 250, 26750)
+    assert (live["peRatio"], live["peTtm"], live["marketCap"]) == (14, 15, 10000000)
+    assert "open" not in live and "turnover" not in live and live["regularSnapshotMetrics"]["turnover"] == 4
+    assert live["providerSessionChange"] == -2 and live["providerSessionChangePct"] == pytest.approx(-2 / 110 * 100)
+    query = Query("latest", "US", "NVDA", session="AFTER")
+    payload = {"records": [row], "tradeTicks": [tick], "realTimeRecords": [
+        {"time": tick["time"], "code": row["code"], "cur_price": 108, "last_close": 110, "is_blank": False}]}
+    if snapshot_clock == "16:00:00":
+        assert live["regularSession"]["price"] == 110 and live["regularSession"]["previousClose"] == 100
+    for ticks in (True, False):
+        if not ticks:
+            payload.pop("tradeTicks")
+        facts, issues = futu_rows(payload, query, observed_at=now)
+        assert not issues
+        fact, = facts
+        assert float(fact["prevClose"]) == live["prevClose"] == 100
+        assert float(fact["changePct"]) == float(fact["price"]) - 100
+        if ticks:
+            assert float(fact["price"]) == 108 and fact["tradeSequence"] == 42
+            assert float(fact["providerSessionChange"]) == -2
+    assert (live["change"], live["changePct"]) == (8, 8)
+
+
+def test_trade_snapshot_never_borrows_prior_cycle_or_unverified_session_data():
+    from decimal import Decimal
+    from alcor_api.market_contract import futu_tick_details, source_time
+
+    def at(when):
+        return source_time("2026-12-" + when, "America/New_York")
+
+    row = {"last_price": 110, "prev_close_price": 100, "volume": 444, "after_volume": 200,
+           "overnight_price": 112, "overnight_change_val": 2, "overnight_volume": 12,
+           "pre_price": 112, "pre_change_val": 2, "pre_volume": 0}
+    def read(session, time, updated):
+        return futu_tick_details(row, "US", session, at(time), Decimal(110), at(updated))
+
+    assert not read("AFTER", "11 17:15", "10 16:00")
+    assert not read("OVERNIGHT", "11 21:30", "11 03:10")
+    for session, time, updated, volume in [
+        ("PRE", "11 09:20", "10 16:00", "0"), ("OVERNIGHT", "11 02:00", "10 22:00", "12"),
+        ("OVERNIGHT", "11 03:00", "10 16:00", "12"),
+    ]:
+        result = read(session, time, updated)
+        assert result["prevClose"] == "110" and result["changePct"] == "0" and result["volume"] == volume
+    row.pop("pre_change_val")
+    assert "prevClose" not in read("PRE", "11 06:00", "10 16:00")
+    row.pop("prev_close_price")
+    after = read("AFTER", "11 17:15", "11 16:00")
+    assert "changePct" not in after and "volume" not in after and after["providerSessionChange"] == "0"
+
+
+@pytest.mark.parametrize("session, clock", [("PRE", "08:20:00"), ("OVERNIGHT", "02:15:00")])
+def test_matching_extended_volume_on_batch_minutes(session, clock):
+    from datetime import UTC, datetime
+    from alcor_api.market_contract import Query, futu_rows
+
+    prefix = session.lower() + "_"
+    snapshot = {"code": "US.TEST", "update_time": "2026-12-10 16:00:00", "last_price": 100, "volume": 9999,
+                prefix + "price": 101, prefix + "change_val": 1, prefix + "volume": 158, prefix + "turnover": 15958}
+    minute = {"code": "US.TEST", "time": "2026-12-11 " + clock, "cur_price": 101,
+              "is_blank": False, "last_close": 100}
+    query = Query("latest", "US", "TEST", session=session)
+    for baseline in (100, 97):
+        facts, issues = futu_rows({"records": [snapshot], "realTimeRecords": [{**minute, "last_close": baseline}]},
+                                  query, observed_at=datetime(2026, 12, 11, 14, tzinfo=UTC))
+        assert not issues and facts[0]["prevClose"] == str(baseline)
+        if baseline == 100:
+            assert facts[0]["volume"] == "158" and facts[0]["amount"] == "15958"
+        else:
+            assert "volume" not in facts[0] and "amount" not in facts[0]
 
 
 def test_one_shared_snapshot_batch_and_close_unknown_metric_not_zero():

@@ -239,6 +239,27 @@ def snapshot_metrics(row):
 
 
 
+def price_changes(price, previous, basis):
+    with localcontext() as context:
+        context.prec = 160
+        change = price - previous
+        return {"prevClose": str(previous), "change": str(change),
+                "changePct": str(change / previous * 100), "changeBasis": basis}
+
+
+def session_stats(row, session):
+    """Never substitute regular volume, value or OHLC for an extended session."""
+    prefix = {"PRE": "pre_", "AFTER": "after_", "OVERNIGHT": "overnight_"}.get(session, "")
+    result = {}
+    for key, field in (("open_price", "open"), ("high_price", "high"), ("low_price", "low"),
+                       ("volume", "volume"), ("turnover", "amount")):
+        try:
+            result[field] = str(number(row.get(prefix + key), positive=field in ("open", "high", "low")))
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
 def latest_snapshot(row, query, stamp):
     # Derived baselines/ratios must not truncate a provider observation to Decimal's default 28 digits.
     with localcontext() as context:
@@ -273,14 +294,7 @@ def _latest_snapshot(row, query, stamp):
                 result[target] = str(number(row[source],positive=positive,signed=signed))
             except (ValueError,TypeError,OverflowError):
                 pass
-    # Only fields of the selected session populate its volumes/highs/lows.
-    for source,target in ((prefix+'_high_price' if prefix else 'high_price','high'),
-                          (prefix+'_low_price' if prefix else 'low_price','low'),
-                          (prefix+'_volume' if prefix else 'volume','volume'),
-                          (prefix+'_turnover' if prefix else 'turnover','amount')):
-        optional(source,target,positive=target in ('high','low'))
-    if not prefix:
-        optional('open_price','open',positive=True)
+    result.update(session_stats(row, requested))
     optional('prev_close_price','regularPrevClose',positive=True)
     if prefix:
         optional(prefix+'_change_val','providerSessionChange',signed=True)
@@ -297,16 +311,9 @@ def _latest_snapshot(row, query, stamp):
                           changePct=str(Decimal(delta)/previous*100),
                           changeBasis='source_session_price_minus_source_session_change')
         elif 'regularPrevClose' in result:
-            previous = Decimal(result['regularPrevClose'])
-            result.update(prevClose=str(previous),change=str(price-previous),
-                          changePct=str((price-previous)/previous*100),changeBasis='extended_price_vs_regular_previous_close')
-        else:
-            result.update(change=result.get('providerSessionChange'),changePct=result.get('providerSessionChangePct'),
-                          changeBasis='provider_after_hours_change_baseline_unspecified')
+            result.update(price_changes(price, Decimal(result['regularPrevClose']), 'extended_price_vs_regular_previous_close'))
     elif 'regularPrevClose' in result:
-        previous = Decimal(result['regularPrevClose'])
-        result.update(prevClose=str(previous),change=str(price-previous),
-                      changePct=str((price-previous)/previous*100),changeBasis='last_price_vs_source_prev_close')
+        result.update(price_changes(price, Decimal(result['regularPrevClose']), 'last_price_vs_source_prev_close'))
     # Source instrument identity is explicit; OTC/underlying classification is never guessed from ticker.
     for source,target in (('stock_owner','underlyingSymbol'),('sec_status','securityStatus')):
         if isinstance(row.get(source),str) and row[source]:
@@ -361,9 +368,15 @@ def latest_trade(payload, query, symbol, row, snapshot_at, observed_at):
         raise ValueError("source_individual_trade_ambiguous")
     stamp, sequence = key
     price = prices.pop()
-    baseline = number(row.get("last_price"), positive=True)
-    anchor = {"at": stamp.isoformat(), "session": query.session, "prevClose": str(baseline)}
-    if futu_regular_close(row, snapshot_at, anchor) is None:
+    anchor = {"at": stamp.isoformat(), "session": query.session, "prevClose": row.get("last_price")}
+    regular = futu_regular_close(row, snapshot_at, anchor)
+    if regular is not None:
+        baseline = Decimal(regular["price"])
+    elif (query.session == "AFTER" and snapshot_at <= observed_at + timedelta(seconds=5)
+          and futu_extended_clock(snapshot_at, "AFTER")
+          and snapshot_at.astimezone(ZoneInfo(ZONES["US"])).date() == stamp.astimezone(ZoneInfo(ZONES["US"])).date()):
+        baseline = number(row.get("prev_close_price"), positive=True)
+    else:
         # The same provider session's minute data can carry a verified baseline
         # even when the snapshot has moved on to another trading day.
         minute = latest_realtime(payload, query, symbol, observed_at)
@@ -474,6 +487,68 @@ def futu_regular_close(row, snapshot_time, extended):
     return result
 
 
+def futu_tick_details(row, market, session, stamp, price, snapshot_at):
+    """Match a real trade to a snapshot without assigning its clock to the trade."""
+    from .market_sessions import us_trade_session
+
+    zone = ZoneInfo(ZONES[market])
+    local, updated = stamp.astimezone(zone), snapshot_at.astimezone(zone)
+    same_day = local.date() == updated.date()
+    if session == "REGULAR":
+        if not same_day:
+            return {}
+        fields = session_stats(row, session)
+    else:
+        # The main snapshot clock can remain at 16:00 while new trades
+        # arrive. Only a verified close may bridge different sessions.
+        same_window = us_trade_session(snapshot_at)[0] == session and (
+            same_day if session != "OVERNIGHT" else
+            (local - timedelta(hours=4)).date() == (updated - timedelta(hours=4)).date()
+        )
+        anchor = {"at": stamp.isoformat(), "session": session, "prevClose": row.get("last_price")}
+        close = futu_regular_close(row, snapshot_at, anchor)
+        if not same_window and not close:
+            return {}
+        prefix = session.lower() + "_"
+        baseline = None
+        try:
+            with localcontext() as context:
+                context.prec = 160
+                baseline = number(row.get(prefix + "price"), positive=True) - number(
+                    row.get(prefix + "change_val"), signed=True)
+                if baseline <= 0:
+                    baseline = None
+        except (TypeError, ValueError):
+            pass
+        matched = False
+        if close:
+            close_price = Decimal(close["price"])
+            matched = baseline == close_price
+            if session == "AFTER":
+                # The accompanying regular close is authoritative for
+                # sub-session moves, even with no after-hours snapshot.
+                baseline = close_price
+            elif not matched:
+                baseline = None
+        fields = session_stats(row, session) if same_window or matched else {}
+        if close and (session == "AFTER" or matched):
+            fields["regularSession"] = close
+        if baseline is not None:
+            moves = price_changes(price, baseline, "source_session_price_minus_source_session_change")
+            fields.update(providerSessionChange=moves["change"], providerSessionChangePct=moves["changePct"])
+            if session != "AFTER":
+                fields.update(moves)
+    fields["snapshotObservedAt"] = snapshot_at.isoformat()
+    if session in ("REGULAR", "AFTER"):
+        try:
+            previous = number(row.get("prev_close_price"), positive=True)
+            basis = "extended_price_vs_regular_previous_close" if session == "AFTER" else "last_price_vs_source_prev_close"
+            fields.update(price_changes(price, previous, basis))
+        except (TypeError, ValueError):
+            pass
+    return fields
+
+
 def futu_rows(payload, query, *, observed_at=None):
     """Normalize the real SDK records representation; an invalid row never becomes zero."""
     query.validate()
@@ -528,6 +603,21 @@ def futu_rows(payload, query, *, observed_at=None):
                         regular_close = futu_regular_close(row, stamp, fact)
                         if regular_close is not None:
                             fact['regularSession'] = regular_close
+                        verified_time = observed_at is None or stamp <= observed_at + timedelta(seconds=5)
+                        details = futu_tick_details(row, query.market, query.session, datetime.fromisoformat(fact["at"]),
+                                                    Decimal(fact["price"]), stamp) if verified_time else {}
+                        if query.session == "AFTER":
+                            # A minute's last_close may mean today's close. Keep it
+                            # out of the full-day change unless yesterday is known.
+                            for key in ("change", "changePct", "prevClose", "changeBasis", "baselineField"):
+                                fact.pop(key, None)
+                            fact.update(details)
+                        elif details.get("prevClose") and Decimal(details["prevClose"]) == Decimal(fact["prevClose"]):
+                            # Retain the original minute/print baseline and its
+                            # evidence. Only supplement a matching session.
+                            for key in ("open", "high", "low", "volume", "amount"):
+                                if key in details:
+                                    fact[key] = details[key]
                 metrics = snapshot_metrics(row)
                 if query.session != 'REGULAR':
                     fact['regularSnapshotMetrics'] = {key:metrics.pop(key) for key in

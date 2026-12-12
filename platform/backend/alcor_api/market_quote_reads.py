@@ -56,7 +56,8 @@ def historical_after_quote(candidates, primary, friday):
     if trades:
         matches = trades
     latest = max(at for at, _ in matches)
-    keys = ('session', 'price', 'time', 'source', 'change', 'changePct', 'sourceTimestampAuthority')
+    keys = ('session', 'price', 'time', 'source', 'change', 'changePct', 'providerSessionChange',
+            'providerSessionChangePct', 'sourceTimestampAuthority')
     values = [{key: quote[key] for key in keys if quote.get(key) is not None}
               for at, quote in matches if at == latest]
     if any(value != values[0] for value in values):
@@ -258,6 +259,11 @@ def project(row, policy, market, now, *, include_market_cap=True):
             result[field] = metric
         except (ValueError, TypeError, OverflowError):
             continue
+    if "volume" in result:
+        if policy.source in ("tencent", "eastmoney"):
+            result["volumeUnit"] = "provider_native_shares_or_lots_not_normalized"
+        elif policy.source in ("futu", "yahoo"):
+            result["volumeUnit"] = "shares"
     for field in ("change", "changePct", "pe", "peTtm", "peRatio", "pb", "earningPerShare", "providerSessionChange", "providerSessionChangePct"):
         if value.get(field) is None:
             continue

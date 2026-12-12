@@ -8630,6 +8630,7 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   software: V0_1_101_ENTRY.software.map(item => ({ ...item, version: "v0.1.102" })),
   changes: [
     { title: "网页实时逐笔", desc: "登录后可读取富途美股、港股和 A 股新成交，保留成交时间和序号。", kind: "feature" },
+    { title: "实时涨跌和成交量", desc: "美股分开返回全天和盘后涨跌。补齐已核实的成交量、成交额和估值，备用行情源超时不会再误报未授权。", kind: "fix" },
     { title: "实时逐笔证券名称", desc: "网页和 App 的实时逐笔在代码上方返回证券名称，优先使用目录中的中文名称。", kind: "feature" },
     { title: "组合历史读取", desc: "批量读取已核对的日线和行情来源，复用订单投影并减少采集登记锁等待。", kind: "fix" },
     { title: "休市报价和美股交易时段", desc: "休市时显示最后一笔有来源的成交或报价，逐笔标明盘前、常规盘、盘后和夜盘。", kind: "fix" },

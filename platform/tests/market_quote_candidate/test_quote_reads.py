@@ -217,7 +217,8 @@ async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick
             revoked = True
         if mode == "closed":
             return {"delivery": "LAST_TRADE", "sourceTime": AT.isoformat(),
-                    "priceExact": "120.0100", "marketClosed": True}
+                    "priceExact": "120.0100", "marketClosed": True, "volume": 20301,
+                    "prevClose": 100, "change": 20.01, "changePct": 20.01, "peRatio": 21, "peTtm": 23}
         at = AT if mode == "old" else datetime.now(UTC)
         return {"delivery": mode if mode not in {"old", "revoked"} else "REALTIME",
                 "sourceTime": at.isoformat(), "sequence": 123456789012345678, "priceExact": "120.0100"}
@@ -255,6 +256,9 @@ async def test_web_live_quote_requires_current_futu_authorization_and_a_new_tick
     assert closed["quote"]["delivery"] == "SNAPSHOT" and "sequence" not in closed["quote"]
     assert closed["quote"]["time"] == AT.isoformat() and closed["quote"]["priceExact"] == "120.0100"
     assert closed["quote"]["displayStale"] is True
+    assert (closed["quote"]["volume"], closed["quote"]["volumeUnit"]) == (20301, "shares")
+    assert closed["quote"]["changePct"] == 20.01
+    assert closed["quote"]["detailMetrics"]["pe"] == 21 and closed["quote"]["detailMetrics"]["peTtm"] == 23
     if market_code == "US":
         assert closed["quote"]["session"] == "REGULAR"
     mode = "revoked"
@@ -300,6 +304,7 @@ async def test_live_api_selects_authorized_provider_and_switches_per_market(quot
         fields = [""] * 68
         fields[1], fields[3], fields[4] = "Synthetic HK", "5.25", "5.20"
         fields[30] = at.astimezone(ZoneInfo("Asia/Hong_Kong")).strftime("%Y%m%d%H%M%S")
+        fields[36] = "627"
         return ('v_hk02314="' + "~".join(fields) + '";').encode("gbk"), "http_response_body_gbk"
 
     monkeypatch.setattr(authority, "approved_sources", current_sources)
@@ -320,9 +325,19 @@ async def test_live_api_selects_authorized_provider_and_switches_per_market(quot
         assert (data["market"], data["code"], data["currency"]) == (market, code, currency)
         assert (data["quote"]["source"], data["quote"]["delivery"]) == (provider, delivery)
         if delivery == "SNAPSHOT":
-            assert data["state"] == "fallback" and data["reason"] == "source_not_approved"
+            assert data["state"] == "fallback" and data["reason"] == "no_fresh_trade"
+            if provider == "tencent":
+                assert data["quote"]["volume"] == 627
+                assert data["quote"]["volumeUnit"] == "provider_native_shares_or_lots_not_normalized"
             assert data["freshness"] in ("observed", "stale") and "sequence" not in data["quote"]
     assert calls == [("US", "futu"), ("HK", "eastmoney"), ("HK", "tencent"), ("CN", "eastmoney")]
+
+    async def timed_out(self, policy, query, cursor):
+        raise TimeoutError
+
+    monkeypatch.setattr(Transport, "read", timed_out)
+    unavailable = (await client.get(path.format("HK", "02314"), headers=headers)).json()["data"]
+    assert unavailable["state"] == "unavailable" and unavailable["reason"] == "no_fresh_trade"
 
 
 async def test_stale_and_future_source_times_are_not_replaced_by_request_time(quoted):

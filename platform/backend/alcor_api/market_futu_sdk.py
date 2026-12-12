@@ -6,6 +6,7 @@ import json
 import math
 import sys
 import time
+from datetime import UTC, datetime
 
 
 def records(frame, limit=1000):
@@ -187,7 +188,6 @@ def trade_tails(context, ret_ok, symbols, subtype, session_enum, session):
 def live_trade(factory, ret_ok, payload, enums):
     """New pushes and the provider's retained trades are distinct observations."""
     import re
-    from datetime import UTC, datetime
     from queue import Empty, Full, Queue
     from alcor_api.market_contract import ZONES, number, source_time
     from futu import TickerHandlerBase
@@ -219,8 +219,7 @@ def live_trade(factory, ret_ok, payload, enums):
         return stamp, row["sequence"], price
 
     def details(stamp, price, delivery, snapshot=None):
-        from zoneinfo import ZoneInfo
-        from alcor_api.market_contract import snapshot_metrics
+        from alcor_api.market_contract import futu_tick_details, snapshot_metrics
         from alcor_api.market_sessions import us_trade_session
 
         fields = {}
@@ -232,32 +231,29 @@ def live_trade(factory, ret_ok, payload, enums):
                     return fields
                 snapshot = rows[0]
             updated = source_time(snapshot.get("update_time"), ZONES[market])
-            zone = ZoneInfo(ZONES[market])
-            if updated.astimezone(zone).date() != stamp.astimezone(zone).date():
-                return fields
             session = "REGULAR"
             if market == "US" and delivery != "LAST_SNAPSHOT":
                 session, _ = us_trade_session(stamp, market_state if delivery == "REALTIME" else None)
-            prefix = {"PRE": "pre_", "AFTER": "after_", "OVERNIGHT": "overnight_"}.get(session, "")
-            if prefix and us_trade_session(updated)[0] != session:
+            details = futu_tick_details(snapshot, market, session, stamp, price, updated)
+            if not details:
                 return fields
-            for field in ("open", "high", "low"):
-                with contextlib.suppress(ValueError, TypeError):
-                    fields[field] = float(number(snapshot.get(prefix + field + "_price"), positive=True))
+            for key, value in details.items():
+                if key == "regularSession":
+                    fields[key] = {k: v if k == "time" else float(v) for k, v in value.items()}
+                    fields[key]["authority"] = "futu_snapshot_close_matches_extended_baseline"
+                elif key in ("snapshotObservedAt", "changeBasis"):
+                    fields[key] = value
+                else:
+                    fields[key] = float(value)
             metrics = snapshot_metrics(snapshot)
-            for field in ("turnover", "pe", "peTtm", "marketCap"):
+            for field in ("pe", "peTtm", "peRatio", "marketCap", "dividendYieldTtm"):
                 if field in metrics:
                     fields[field] = float(metrics[field])
-            with contextlib.suppress(ValueError, TypeError):
-                fields["amount"] = float(number(snapshot.get(prefix + "turnover")))
-            if prefix:
-                previous = number(snapshot.get(prefix + "price"), positive=True) - number(
-                    snapshot.get(prefix + "change_val"), signed=True)
-            else:
-                previous = number(snapshot.get("prev_close_price"), positive=True)
-            if previous > 0:
-                change = price - previous
-                fields.update(prevClose=float(previous), change=float(change), changePct=float(change / previous * 100))
+            if "turnover" in metrics:
+                if session == "REGULAR":
+                    fields["turnover"] = float(metrics["turnover"])
+                else:
+                    fields["regularSnapshotMetrics"] = {"turnover": float(metrics["turnover"])}
         return fields
 
     class FreshTradeHandler(TickerHandlerBase):

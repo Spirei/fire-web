@@ -18,6 +18,12 @@ from .market_worker import decode
 from .security import lock_read_identity
 
 
+QUOTE_FIELDS = ("change", "changePct", "open", "high", "low", "prevClose", "turnover", "pe",
+                "peTtm", "marketCap", "volume", "amount")
+SESSION_FIELDS = ("changeBasis", "providerSessionChange", "providerSessionChangePct", "regularSession",
+                  "regularSnapshotMetrics", "snapshotObservedAt")
+
+
 def live_quote_code(market, raw):
     symbol = code(market, raw)
     allowed = {"US": r"(?=.*[A-Z])[A-Z0-9._-]{1,40}", "HK": r"[0-9]{5}", "CN": r"[0-9]{6}"}
@@ -62,6 +68,8 @@ async def approved_routes(authority, settings, who, query, selected):
             return primary, [], name
 
         alternatives = [next(iter(variants.values())) for variants in eligible.values() if len(variants) == 1]
+        if not primary and eligible and not alternatives:
+            raise HTTPException(409, "存在多个同类行情来源，无法确定唯一的报价来源")
         order = getattr(settings, "_legacy_quote_order", None)
         if order:
             ranks = {source: index for index, source in enumerate(order)}
@@ -108,9 +116,14 @@ async def live_trade(transport, query, route):
             if delivery == "LAST_SNAPSHOT" else "provider_clock_market_timezone",
         "delivery": "REALTIME" if realtime else "SNAPSHOT",
     }
-    for field in ("change", "changePct", "open", "high", "low", "prevClose", "turnover", "pe", "peTtm", "marketCap", "amount"):
+    for field in QUOTE_FIELDS:
         quote[field] = tick.get(field)
-    attach_detail_metrics(quote, query.market)
+    for field in SESSION_FIELDS:
+        if field in tick:
+            quote[field] = tick[field]
+    if quote["volume"] is not None:
+        quote["volumeUnit"] = "shares"
+    attach_detail_metrics(quote, query.market, tick)
     if realtime:
         quote["sequence"] = str(tick["sequence"])
         return revision, policy, {"state": "observed", "quote": quote}
@@ -118,10 +131,13 @@ async def live_trade(transport, query, route):
     return revision, policy, {"state": "fallback", "reason": reason, "freshness": "stale", "quote": quote}
 
 
-def attach_detail_metrics(quote, market):
+def attach_detail_metrics(quote, market, fields):
     quote["detailMetrics"] = {
         "currency": CURRENCIES[market], "turnoverRate": quote.get("turnover"),
-        "pe": quote.get("pe"), "peTtm": quote.get("peTtm"), "marketCap": quote.get("marketCap"),
+        "pe": fields.get("peRatio", quote.get("pe") if quote.get("peTtm") is None else None),
+        "peTtm": quote.get("peTtm"), "marketCap": quote.get("marketCap"),
+        "dividendYieldTtm": fields.get("dividendYieldTtm"),
+        "time": fields.get("snapshotObservedAt") or quote["time"], "source": quote["source"],
     }
 
 
@@ -147,12 +163,14 @@ async def direct_snapshot(transport, query, routes, *, wait_for_primary):
         except (TimeoutError, OSError, ValueError, KeyError, TypeError,
                 httpcore.NetworkError, httpcore.TimeoutException, httpcore.ProtocolError):
             continue
-        fields = ("price", "change", "changePct", "open", "high", "low", "prevClose", "turnover", "pe", "peTtm", "marketCap", "amount", "source", "time", "session", "displayStale", "cached", "sourceTimestampAuthority")
+        fields = (*QUOTE_FIELDS, "price", "volumeUnit", "source", "time", "session", "displayStale",
+                  "cached", "sourceTimestampAuthority")
         result = (revision, policy, {"state": "fallback", "freshness": freshness, "quote": {
             **{field: quote.get(field) for field in fields}, "priceExact": str(number(fact["price"], positive=True)),
+            **{field: quote[field] for field in SESSION_FIELDS if field in quote},
             "delivery": "SNAPSHOT",
         }})
-        attach_detail_metrics(result[2]["quote"], query.market)
+        attach_detail_metrics(result[2]["quote"], query.market, quote)
         if now - at <= MAX_QUOTE_AGE and quote["cached"] is not True:
             return result
         if newest is None or at > newest[0]:
@@ -163,7 +181,7 @@ async def direct_snapshot(transport, query, routes, *, wait_for_primary):
 async def routed_live_quote(authority, settings, transport, who, market, symbol, selected):
     query = Query("latest", market, symbol)
     primary, routes, name = await approved_routes(authority, settings, who, query, selected)
-    reason = "no_fresh_trade" if primary else "source_not_approved"
+    reason = "no_fresh_trade" if primary or routes else "source_not_approved"
     data = {"market": market, "name": name, "code": symbol, "currency": CURRENCIES[market]}
     alternative = asyncio.create_task(direct_snapshot(transport, query, routes, wait_for_primary=bool(primary))) if routes else None
     try:

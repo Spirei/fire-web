@@ -21,6 +21,10 @@ GET 的成功信封为 `{"code":0,"message":"ok","data":{"canProbe":true,"result
 
 网页和 App 的实时逐笔均在 `data.code` 前返回 `data.name`。名称优先使用已登记的中文名，只找到其他语言名称时保留该名称，目录无记录时返回 `null`。实时报价和休市报价都使用同一字段。
 
+实时报价仅补充已核对来源、证券和交易周期的快照字段，`priceExact`、`time`、`sequence` 保留原成交信息。富途美股盘后 `prevClose`、`change` 和 `changePct` 以前一交易日常规收盘为基准，`providerSessionChange` 和 `providerSessionChangePct` 单列盘后相对当日常规收盘的变动。百分数 1 表示 1%。可确认的常规盘收盘价、昨收与开高低保留在 `regularSession`，常规盘换手率保留在 `regularSnapshotMetrics.turnover`。盘前和夜盘只采用对应周期的基准，无法核实的值为空或省略。
+
+`volume` 为所选时段成交量，`volumeUnit=shares` 表示股。备用源未确认单位时返回 `provider_native_shares_or_lots_not_normalized`，不能直接当作股数。`amount` 是成交额，`turnover` 是换手率。已获准来源临时无数据时使用 `no_fresh_trade`，只有没有适用授权时才返回 `source_not_approved`。
+
 **网页登录报价**：登录 Alcor 网页后，浏览器可直接打开 `GET /api/quotes?market=US&code=NVDA`。响应 `data` 包含 `market`、`code`、`currency`、`state` 和 `quote`。报价保留实际 `source`、`time`、`session`、`priceExact` 和 `displayStale`。缺失报价时 `quote` 为 null，过期报价标为 `stale`。读取使用当前登录用户获准的行情来源，服务端读取最新已观测事实，响应不缓存。App 使用原有 Bearer Token 和报价接口。
 
 ## App 资产快照与证券资料声明
