@@ -217,7 +217,7 @@ class Subscriptions:
         )
         return {"affectedStreams": len(streams), "collection": "worker_pending"}
 
-    async def mutate(self,who,request_id,items,*,remove=False,selected=None,observe=False,legacy_generated=False,source_preference=None,instrument=None,session=None):
+    async def mutate(self,who,request_id,items,*,remove=False,selected=None,observe=False,legacy_generated=False,source_preference=None,instrument=None,session=None, skip_unavailable=False):
         if instrument not in (None,'equity','index','asset'):
             raise HTTPException(400,'行情证券类型无效')
         if session not in (None,'REGULAR','PRE','AFTER','OVERNIGHT'):raise HTTPException(400,'行情时段无效')
@@ -225,6 +225,7 @@ class Subscriptions:
         operation={"action":"subscriptions.remove" if remove else "subscriptions.observe" if observe else "subscriptions.register","items":items,"sourceRevision":str(selected) if selected else None}
         if instrument is not None:operation['instrument']=instrument
         if session is not None:operation['session']=session
+        if skip_unavailable:operation['availableSourcesOnly']=True
         async with self.db.connection() as conn,conn.transaction() as transaction:
             if observe and legacy_generated and not remove:
                 # An immutable accepted receipt needs current credential proof,
@@ -280,10 +281,21 @@ class Subscriptions:
                         batch_cooldowns.setdefault((market, code), set()).add((failed_revision, failed_session))
                 targets = []
                 for item in items:
-                    revisions = plan[item["market"], item["code"]] if fastest else [
-                        revision or await self.source(conn, who, [item], None, source_preference, instrument, session, configs=configs, batch_cooldowns=batch_cooldowns)
-                    ]
-                    targets.extend((item, r) for r in revisions)
+                    if fastest:
+                        revisions = plan[item["market"], item["code"]]
+                    else:
+                        try:
+                            revisions = [revision or await self.source(
+                                conn, who, [item], None, source_preference, instrument, session,
+                                configs=configs, batch_cooldowns=batch_cooldowns,
+                            )]
+                        except HTTPException as failure:
+                            if not (skip_unavailable and failure.status_code == 503):
+                                raise
+                            continue
+                    targets.extend((item, selected_revision) for selected_revision in revisions)
+                if skip_unavailable and not targets:
+                    raise HTTPException(503, "本人指数行情来源尚未配置或未获当前许可")
                 registered = None
                 if observe and len(targets) > 1:
                     from .market_observation_batch import observe_batch

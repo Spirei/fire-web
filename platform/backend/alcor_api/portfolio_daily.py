@@ -553,6 +553,14 @@ async def report_position_rows(conn, authority, owner, kind, day, result):
     return rows
 
 
+def report_fx_rate(raw):
+    value = Decimal(str(raw))
+    rate = format(value, ".8f")
+    if value != 0 and Decimal(rate) == 0:
+        return format(value, ".7E")
+    return rate.rstrip("0").rstrip(".")
+
+
 def daily_report(result):
     amounts = {}
     with localcontext() as ctx:
@@ -563,7 +571,9 @@ def daily_report(result):
             amounts[key] = format(value, ".2f") if value is not None else None
             if amounts[key] == "-0.00":
                 amounts[key] = "0.00"
-    return {**result, **amounts, "summaryAmountDecimals": 2}
+        fx = {code: {**entry, "rate": report_fx_rate(entry["rate"])}
+              for code, entry in result.get("fx", {}).items()}
+    return {**result, **amounts, "fx": fx, "summaryAmountDecimals": 2}
 
 
 def mount_portfolio_daily(app, db, authority):

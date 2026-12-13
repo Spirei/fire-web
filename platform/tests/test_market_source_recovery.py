@@ -460,3 +460,27 @@ async def test_native_tencent_and_yahoo_return_app_market_contract(legacy, app, 
         assert len(calls) == before
         saved = (await legacy.get(route, headers=headers)).json()["data"]
         assert saved["results"][provider] == result
+
+
+async def test_web_index_observation_queues_supported_symbols_when_other_markets_are_unavailable(legacy, app, monkeypatch):
+    async def resolve(_host, _port):
+        return ["8.8.8.8"]
+
+    monkeypatch.setattr("alcor_api.market_source_setup.resolve", resolve)
+    initialized = await legacy.post("/api/fire/market-sources/setup", json={"requestId": str(uuid4())})
+    assert initialized.status_code == 200, initialized.text
+    authority = app.state.market_authority
+    approved = authority.approved_sources
+
+    async def only_tencent(conn, owner):
+        return [(revision, policy) for revision, policy in await approved(conn, owner) if policy.source == "tencent"]
+
+    monkeypatch.setattr(authority, "approved_sources", only_tencent)
+    request = {"requestId": str(uuid4())}
+    observed = await legacy.post("/api/fire/indices/demand", json=request)
+    assert observed.status_code == 200, observed.text
+    assert observed.json()["affectedStreams"] == 1
+    assert (await legacy.post("/api/fire/indices/demand", json=request)).json() == observed.json()
+    async with authority.db.connection() as conn:
+        [row] = await (await conn.execute("SELECT query FROM market_streams")).fetchall()
+    assert (row["query"]["market"], row["query"]["code"], row["query"]["instrument"]) == ("HK", "HSTECH", "index")

@@ -68,7 +68,9 @@ async def index_demand(request,who,items):
     await budget(request,who,'workspace-ticker-demand',30)
     if not items:return JSONResponse({'requestId':str(rid),'state':'empty'},headers=PRIVATE)
     normalized=subscription_items({'items':[{'market':i['market'],'code':i['code']} for i in items]})
-    result,_=await Subscriptions(request.app.state.market_authority).mutate(who,rid,normalized,observe=True,source_preference='auto',instrument='index')
+    result, _ = await Subscriptions(request.app.state.market_authority).mutate(
+        who, rid, normalized, observe=True, source_preference="auto", instrument="index", skip_unavailable=True,
+    )
     return JSONResponse(result,headers=PRIVATE)
 
 

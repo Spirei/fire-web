@@ -29,7 +29,7 @@ const root=path.resolve(__dirname,'..');
   if(params.has('day')&&window.denyFile)return new Promise(resolve=>{
     window.releaseDeniedFile=()=>resolve(Response.json({error:'此快照的权限已变更'},{status:409}));
   });
-  if(params.has('day'))return Response.json({...day,...(params.get('report')==='true'?{pnl:'5.12',equity:'200.99',priorEquity:'195.86',externalFlow:'0.00',summaryAmountDecimals:2}:{}),cutoff:'2026-11-14T00:00:00Z',capturedAt:'2026-11-14T00:30:00Z',revisions:[1],positions,cashPostings:[],cashOpenings:[],fx:{},verifiedPositionDailyRows:[{recordId:'aapl',currency:'USD',profit:'5.12',capital:'195.88'}],missing:[{reason:'unattributed_position_change',recordId:'fixture-1'}]});
+  if(params.has('day'))return Response.json({...day,...(params.get('report')==='true'?{pnl:'5.12',equity:'200.99',priorEquity:'195.86',externalFlow:'0.00',summaryAmountDecimals:2}:{}),cutoff:'2026-11-14T00:00:00Z',capturedAt:'2026-11-14T00:30:00Z',revisions:[1],positions,cashPostings:[],cashOpenings:[],fx:{HKD:{rate:params.get('report')==='true'?'7.81234568':'7.81234567891234567891234567891234567891234567891234',basis:'native_per_usd'}},verifiedPositionDailyRows:[{recordId:'aapl',currency:'USD',profit:'5.12',capital:'195.88'}],missing:[{reason:'unattributed_position_change',recordId:'fixture-1'}]});
   if(params.get('kind')==='simulated')return Response.json({items:[],next:null});
   if(params.has('folders'))return Response.json({items:params.has('year')?[{year:2026,month:11,count:1}]:[{year:2026,count:1}],next:null});
   if(params.has('month'))return Response.json({items:[day],next:null});
@@ -195,6 +195,7 @@ const root=path.resolve(__dirname,'..');
   await page.getByRole('button',{name:'复制 JSON',exact:true}).click();
   await page.waitForFunction(()=>!!window.snapshotCopy);
   assert.equal(await page.evaluate(()=>JSON.parse(window.snapshotCopy).priorEquity),'195.86');
+  assert.equal(await page.evaluate(()=>JSON.parse(window.snapshotCopy).fx.HKD.rate),'7.81234568');
   assert(await page.evaluate(()=>window.investmentReads.some(url=>url.includes('day=2026-11-13&revision=1&report=true'))));
   await page.getByRole('button',{name:'持仓视图',exact:true}).click();
   await page.getByRole('button',{name:/Daily Archive Apple/}).click();

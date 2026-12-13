@@ -276,6 +276,20 @@ async def test_same_day_fx_stays_frozen_when_cash_is_revised(market):  # noqa: F
     assert (await client.get(route, params=query)).json() == raw
     before = (await client.get(route, params={**query, "revision": following["revision"], "report": "true"})).json()
     assert before["equity"] == "100.00" and before["externalFlow"] == "0.00"
+    path = "/api/personal-data-transfer/daily-results"
+    saved_rate = "7.8123456789123456789123456789123456789123456789123456789123456789"
+    with_rate = {key: value for key, value in fractional.items() if key != "revision"}
+    with_rate["fx"]["HKD"] = {**with_rate["fx"]["HKD"], "rate": saved_rate}
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute("""
+            INSERT INTO portfolio_daily_results(owner_id,account_kind,valuation_day,revision,input_sha256,result)
+            VALUES(%s,'real',%s,%s,%s,%s)
+        """, (owner, next_day, fractional["revision"] + 1, digest(with_rate), Jsonb(with_rate)))
+    request = {"day": str(next_day), "revision": fractional["revision"] + 1}
+    archival_rate = (await client.get(path, params=request)).json()["fx"]["HKD"]
+    visible_rate = (await client.get(path, params={**request, "report": "true"})).json()["fx"]["HKD"]
+    assert archival_rate["rate"] == saved_rate
+    assert visible_rate == {**archival_rate, "rate": "7.81234568"}
 
 
 async def test_old_snapshot_uses_frozen_account_market(admin, db):
