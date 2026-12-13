@@ -108,6 +108,7 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
   const browser = await chromium.launch({ channel: process.env.KLINE_BROWSER || "chrome", headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 978, height: 640 }, deviceScaleFactor: 2 });
+    await page.clock.setFixedTime(new Date(when));
     page.setDefaultTimeout(5000);
     const errors = [],
       writes = [];
@@ -333,6 +334,16 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
     await page.getByRole("navigation",{name:"已归档分页"}).getByText("1 / 3",{exact:true}).waitFor();
     await page.getByRole("navigation",{name:"已归档分页"}).getByRole("button",{name:"下一页"}).click();
     await page.getByRole("navigation",{name:"已归档分页"}).getByText("2 / 3",{exact:true}).waitFor();
+    const archiveCalendar = button("选择归档日期");
+    await archiveCalendar.click();
+    const calendar = page.getByRole("dialog",{name:"归档日历"});
+    const archiveDay = calendar.getByRole("button",{name:"2026-12-12",exact:true});
+    await archiveDay.click();
+    await page.getByRole("navigation",{name:"已归档分页"}).getByText("1 / 3",{exact:true}).waitFor();
+    await archiveCalendar.click();
+    assert.equal(await archiveDay.getAttribute("aria-pressed"),"true");
+    await archiveDay.click();
+    await page.getByText("全部日期",{exact:true}).waitFor();
     await button("证券详情").click();
     await button("月 K").click();
     assert.equal(await page.locator("svg[role=img] g").count(), new Set(bars.map((b) => b.d.slice(0, 7))).size);

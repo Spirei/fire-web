@@ -100,17 +100,26 @@ export function KlinePager({ page, pages, label, total, busy, onChange }: {
   </nav>;
 }
 
+function calendarPlacement(trigger: HTMLButtonElement | null) {
+  const box = trigger?.getBoundingClientRect();
+  if (!box) return null;
+  const width = Math.min(292,window.innerWidth-24);
+  return selectPopoverPlacement({top:box.top,bottom:box.bottom,left:box.right-width,width},
+    {width,height:300},{left:0,top:0,width:window.innerWidth,height:window.innerHeight});
+}
+
 function ArchiveCalendar({ owner, revision, active, market, day, refresh, onChange }: {
   owner: string; revision: string | null; active: boolean; market: string; day: string; refresh: number;
   onChange: (day: string) => void;
 }) {
   const [position,setPosition] = useState<{top:number;left:number;width:number;maxHeight:number}|null>(null);
+  const open = active && position !== null;
   const [month,setMonth] = useState("");
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const id = useId();
   const currentMonth = localDay(new Date()).slice(0,7);
-  const calendar = useKlinePage(active && !!position, owner, revision, new URLSearchParams({view:"calendar",market,month}).toString(), refresh);
+  const calendar = useKlinePage(open, owner, revision, new URLSearchParams({view:"calendar",market,month}).toString(), refresh);
   const [year,mon] = (month || currentMonth).split("-").map(Number);
   const first = (new Date(Date.UTC(year,mon-1,1)).getUTCDay()+6)%7;
   const dayCount = new Date(Date.UTC(year,mon,0)).getUTCDate();
@@ -118,7 +127,7 @@ function ArchiveCalendar({ owner, revision, active, market, day, refresh, onChan
   const available = new Set(calendar.ready ? calendar.data?.dates : []);
   useEffect(()=>{if(!active) setPosition(null);},[active]);
   useEffect(() => {
-    if (!position) return;
+    if (!open) return;
     panel.current?.focus({preventScroll:true});
     const dismiss = (event: PointerEvent) => {
       if (event.target instanceof Node && !trigger.current?.contains(event.target) && !panel.current?.contains(event.target)) setPosition(null);
@@ -127,31 +136,32 @@ function ArchiveCalendar({ owner, revision, active, market, day, refresh, onChan
       if (event.key !== "Escape") return;
       setPosition(null); trigger.current?.focus();
     };
-    const close = () => setPosition(null);
-    const scroll = (event: Event) => {
-      if (!(event.target instanceof Node) || !panel.current?.contains(event.target)) close();
+    const reposition = (event: Event) => {
+      if (event.target instanceof Node && panel.current?.contains(event.target)) return;
+      const next = calendarPlacement(trigger.current);
+      setPosition(current => {
+        if (!current || !next) return null;
+        return current.top === next.top && current.left === next.left &&
+          current.width === next.width && current.maxHeight === next.maxHeight ? current : next;
+      });
     };
     document.addEventListener("pointerdown",dismiss);
     document.addEventListener("keydown",escape);
-    window.addEventListener("resize",close);
-    window.addEventListener("scroll",scroll,true);
+    window.addEventListener("resize",reposition);
+    window.addEventListener("scroll",reposition,true);
     return () => {
       document.removeEventListener("pointerdown",dismiss);
       document.removeEventListener("keydown",escape);
-      window.removeEventListener("resize",close);
-      window.removeEventListener("scroll",scroll,true);
+      window.removeEventListener("resize",reposition);
+      window.removeEventListener("scroll",reposition,true);
     };
-  },[position]);
+  },[open]);
   return <>
     <IconButton framed ref={trigger} label="选择归档日期" aria-haspopup="dialog" aria-expanded={!!position}
       aria-controls={position ? id : undefined} onClick={() => {
         if (position) {setPosition(null);return;}
-        const box = trigger.current?.getBoundingClientRect();
-        if (!box) return;
         setMonth(day ? day.slice(0,7) : currentMonth);
-        const width = Math.min(292,window.innerWidth-24);
-        const anchor = {top:box.top,bottom:box.bottom,left:box.right-width,width};
-        setPosition(selectPopoverPlacement(anchor,{width,height:300},{left:0,top:0,width:window.innerWidth,height:window.innerHeight}));
+        setPosition(calendarPlacement(trigger.current));
       }}><IconCalendar size={17}/></IconButton>
     {active && position && createPortal(<div id={id} ref={panel} role="dialog" tabIndex={-1} aria-label="归档日历" className={s.calendar} style={position}>
       <div className={s.calendarHead}>
