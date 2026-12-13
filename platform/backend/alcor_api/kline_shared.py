@@ -4,13 +4,30 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
+from psycopg.types.json import Jsonb
 
+from .asset_web_keys import RELATED_PRODUCTS
+from .confirmed_stock_listings import CONFIRMED_LISTINGS
 from .kline_archive import clock, daily, sources
 from .legacy_history_bars import bar_rows
 from .market_contract import ZONES, series_fingerprint
 from .market_history_evidence import bounded_history_read, load_history_evidence, verify_history_evidence
 from .security import lock_read_identity
 
+
+def reference_stock_names():
+    names = {}
+    for (market, code), listing in CONFIRMED_LISTINGS.items():
+        names.setdefault(market, {})[code] = listing["name"]
+    us_names = names.setdefault("US", {})
+    for products in RELATED_PRODUCTS.values():
+        for product in products:
+            us_names.setdefault(product["code"], product["name"])
+    return Jsonb(names)
+
+
+REFERENCE_STOCK_NAMES = reference_stock_names()
+NAME_CTE = "WITH reference_stock_names AS (SELECT %s::jsonb AS names)"
 MATERIAL_NAME_JOIN = """
 LEFT JOIN LATERAL (
     SELECT btrim(e.name) AS name FROM asset_catalog_entries e
@@ -24,7 +41,11 @@ LEFT JOIN LATERAL (
     ORDER BY (upper(e.code)=i.code) DESC, e.created_at, e.id LIMIT 1
 ) material ON true
 """
-SYMBOL_NAME = "coalesce(CASE WHEN upper(btrim(i.name))<>i.code THEN nullif(btrim(i.name), '') END, material.name, '')"
+SYMBOL_NAME = """coalesce(
+    CASE WHEN upper(btrim(i.name))<>i.code THEN nullif(btrim(i.name), '') END,
+    material.name,
+    CASE WHEN NOT i.identity_conflict THEN (SELECT names FROM reference_stock_names)->i.market->>i.code END,
+    '')"""
 FIELDS = f"i.market,i.code,{SYMBOL_NAME} AS name,i.listing_day,i.first_day,i.last_day,i.day_count,i.gaps"
 
 
@@ -40,19 +61,21 @@ async def catalogue_page(conn, owner, revision, markets, term, page, collector):
     # The normal browsing path resolves names only for the selected page.
     names = MATERIAL_NAME_JOIN if term else ""
     order = "(i.code=%s) DESC, i.market,i.code" if term else "i.market,i.code"
+    count_cte = NAME_CTE if term else ""
+    count_params = [REFERENCE_STOCK_NAMES, *params] if term else params
     amount = await (
-        await conn.execute(f"SELECT count(*) n FROM kline_items i {names} WHERE {where}", params)
+        await conn.execute(f"{count_cte} SELECT count(*) n FROM kline_items i {names} WHERE {where}", count_params)
     ).fetchone()
     pages = max(1, (amount["n"] + size - 1) // size)
     page = min(page, pages)
     rows = await (
         await conn.execute(
-            f"""SELECT i.market,i.code,{SYMBOL_NAME} AS name,i.day_count,i.last_day,
+            f"""{NAME_CTE} SELECT i.market,i.code,{SYMBOL_NAME} AS name,i.day_count,i.last_day,
                 i.identity_conflict FROM (
                 SELECT i.* FROM kline_items i {names} WHERE {where}
                 ORDER BY {order} LIMIT %s OFFSET %s
             ) i {MATERIAL_NAME_JOIN} ORDER BY {order}""",
-            (*params, *((term,) if term else ()), size, (page - 1) * size, *((term,) if term else ())),
+            (REFERENCE_STOCK_NAMES, *params, *((term,) if term else ()), size, (page - 1) * size, *((term,) if term else ())),
         )
     ).fetchall()
     return {"items": rows, "total": amount["n"], "page": page, "pages": pages}
@@ -82,14 +105,14 @@ async def archived_page(conn, owner, revision, markets, day, page):
     page = min(page, pages)
     rows = await (
         await conn.execute(
-            f"""SELECT i.market,i.code,{SYMBOL_NAME} AS name,i.collected_at,i.days,
+            f"""{NAME_CTE} SELECT i.market,i.code,{SYMBOL_NAME} AS name,i.collected_at,i.days,
                 i.weeks,i.months,i.years FROM (
                 SELECT i.*,coalesce(d.collected_at,i.last_collected) collected_at,
                   coalesce(d.day_count,i.day_count) days,d.week_count weeks,d.month_count months,d.year_count years
                 FROM kline_items i {join} WHERE {active}
                 ORDER BY collected_at DESC,i.market,i.code LIMIT %s OFFSET %s
             ) i {MATERIAL_NAME_JOIN} ORDER BY i.collected_at DESC,i.market,i.code""",
-            (*params, size, (page - 1) * size),
+            (REFERENCE_STOCK_NAMES, *params, size, (page - 1) * size),
         )
     ).fetchall()
     return {"items": rows, "total": amount["n"], "page": page, "pages": pages}
@@ -152,11 +175,11 @@ async def symbols(conn, plan, choice, term):
     # priority, pending codes, broker, job/queue timestamps or source diagnostics.
     return await (
         await conn.execute(
-            f"""SELECT {FIELDS} FROM kline_items i {MATERIAL_NAME_JOIN}
+            f"""{NAME_CTE} SELECT {FIELDS} FROM kline_items i {MATERIAL_NAME_JOIN}
       WHERE owner_id=%s AND source_revision=%s AND market=ANY(%s) AND day_count>0
       AND NOT identity_conflict AND (%s='' OR position(%s in upper(code||' '||{SYMBOL_NAME}))>0)
       ORDER BY market,code LIMIT 40""",
-            (plan["owner_id"], choice[0], list(choice[1].markets), term, term),
+            (REFERENCE_STOCK_NAMES, plan["owner_id"], choice[0], list(choice[1].markets), term, term),
         )
     ).fetchall()
 
@@ -179,9 +202,9 @@ async def read_series(authority, viewer, market, symbol, source):
         key = plan["owner_id"], choice[0], market, symbol
         item = await (
             await conn.execute(
-                f"""SELECT {FIELDS} FROM kline_items i {MATERIAL_NAME_JOIN} WHERE owner_id=%s
+                f"""{NAME_CTE} SELECT {FIELDS} FROM kline_items i {MATERIAL_NAME_JOIN} WHERE owner_id=%s
           AND source_revision=%s AND market=%s AND code=%s AND day_count>0 AND NOT identity_conflict""",
-                key,
+                (REFERENCE_STOCK_NAMES, *key),
             )
         ).fetchone()
         if not item:

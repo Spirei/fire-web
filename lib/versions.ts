@@ -8639,7 +8639,7 @@ const V0_1_102_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_103_ENTRY: VersionEntry = {
   ...V0_1_102_ENTRY,
   version: "v0.1.103", date: "2026-12-13", summary: "新增行情数据库并扩充券商和市场图标",
   software: V0_1_102_ENTRY.software.map(item => ({ ...item, version: "v0.1.103" })),
@@ -8658,10 +8658,21 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_103_ENTRY,
+  version: "v0.1.104", date: "2026-12-14", summary: "补齐证券名称并调整行情数据库布局",
+  software: V0_1_103_ENTRY.software.map(item => ({ ...item, version: "v0.1.104" })),
+  changes: [
+    { title: "行情数据库证券名称", desc: "富途及素材库名称缺失时，使用已登记的证券与 ETF 名称。证券详情、已归档及名称搜索共用这条查询规则。", kind: "fix" },
+    { title: "证券详情布局与配色", desc: "工作区和独立页沿用站内配色，证券列表与 K 线卡片底边对齐，图表鼠标交互去除浏览器蓝框。", kind: "fix" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_103_ENTRY,
   V0_1_102_ENTRY,
   V0_1_101_ENTRY,
   V0_1_100_ENTRY,

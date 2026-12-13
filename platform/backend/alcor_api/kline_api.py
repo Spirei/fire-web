@@ -112,11 +112,11 @@ async def overview(conn, owner, rev, policy, now, term):
         markets.append({"market": market, **row, "end": end})
     items = await (
         await conn.execute(
-            f"""SELECT {ITEM} FROM kline_items i {kline_shared.MATERIAL_NAME_JOIN}
+            f"""{kline_shared.NAME_CTE} SELECT {ITEM} FROM kline_items i {kline_shared.MATERIAL_NAME_JOIN}
         WHERE owner_id=%s AND source_revision=%s AND market=ANY(%s) AND (%s='' OR position(%s in upper(code||' '||{kline_shared.SYMBOL_NAME}))>0)
         ORDER BY identity_conflict DESC,stream_id IS NOT NULL DESC,on_demand DESC,priority,
                  last_attempt DESC NULLS LAST,market,code LIMIT 40""",
-            (owner, rev, list(policy.markets), term, term),
+            (kline_shared.REFERENCE_STOCK_NAMES, owner, rev, list(policy.markets), term, term),
         )
     ).fetchall()
     issues = await (
@@ -398,9 +398,9 @@ def mount(app, settings, authority, member, transport):
                 raise HTTPException(403, "历史来源已变化")
             item = await (
                 await conn.execute(
-                    f"""SELECT {ITEM} FROM kline_items i {kline_shared.MATERIAL_NAME_JOIN} WHERE owner_id=%s AND
+                    f"""{kline_shared.NAME_CTE} SELECT {ITEM} FROM kline_items i {kline_shared.MATERIAL_NAME_JOIN} WHERE owner_id=%s AND
                 source_revision=%s AND market=%s AND code=%s""",
-                    (who.id, choice[0], market, symbol),
+                    (kline_shared.REFERENCE_STOCK_NAMES, who.id, choice[0], market, symbol),
                 )
             ).fetchone()
             if item and item["identity_conflict"]:

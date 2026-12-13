@@ -442,7 +442,7 @@ function Candles({ series }: { series: Series }) {
                   y="0"
                   width={dx}
                   height="178"
-                  fill={focus === i ? "var(--soft)" : "transparent"}
+                  fill={focus === i ? "var(--neutral)" : "transparent"}
                 />
               </g>
             );
@@ -616,10 +616,10 @@ function Detail({
     return () => controller.abort();
   }, [active, owner, source, target.market, target.code, readRevision, expectedCount, expectedLastDay]);
   return (
-    <section className={s.panel}>
+    <section className={`${s.panel} ${s.detailPanel}`} aria-label="证券 K 线">
       <div className={s.line}>
         <h3>
-          <SecurityName item={{ ...target, name: target.name || series?.item?.name }} icons={icons} />
+          <SecurityName item={{ ...target, name: series?.item?.name || target.name }} icons={icons} />
         </h3>
         {action}
       </div>
@@ -1137,7 +1137,7 @@ export default function PrivateKlineArchive({ ownerId, active = true, standalone
             </>
           ) : tab === "已归档" ? null : (
             <div className={s.explorer}>
-              <section className={s.panel}>
+              <section className={`${s.panel} ${s.cataloguePanel}`} aria-label="证券列表">
                 <form
                   className={s.lookup}
                   onSubmit={(e) => {

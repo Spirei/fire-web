@@ -11,6 +11,7 @@ from alcor_api.kline_worker import tick
 from alcor_api.market_authority import Policy
 from alcor_api.market_calendar import Calendars
 from alcor_api.market_worker import claim, execute, schedule
+from alcor_api.native_app_auth import issue_grant
 from test_legacy_site_settings import legacy  # noqa: F401
 
 URL = "/api/fire/kline-archive"
@@ -125,6 +126,22 @@ async def test_archive_worker_routes_and_privacy(app, admin, client, legacy):
         series = result.json()
         assert len(series["bars"]) == count and series["count"] == 2
         assert series["bars"][0]["c"] == 11
+    day = (await legacy.get(URL + "/series", params={"market": "US", "code": "TEST", "source": rev})).json()
+    async with a.db.connection() as conn, conn.transaction():
+        user = await (await conn.execute("SELECT * FROM users WHERE id=%s", (admin,))).fetchone()
+        grant = await issue_grant(conn, user, "portfolio.read", "Synthetic archive reader")
+    headers = {"authorization": "Bearer " + grant["access_token"]}
+    params = {"market": "US", "code": "TEST", "view": "history"}
+    for version in (1, 2):
+        url = f"/api/v{version}/stock-detail"
+        raw = await client.get(url, params={**params, "adjust": "none"}, headers=headers)
+        assert raw.status_code == 200, raw.text
+        assert raw.json()["data"] == {
+            "market": "US", "code": "TEST", "historyLimit": 320, "adjust": "none",
+            "source": "futu", "sourceRevision": rev, "kline": day["bars"],
+        }
+        missing = await client.get(url, params=params, headers=headers)
+        assert missing.status_code == 503 and missing.json()["code"] == 50002
     assert len(fake.calls) == 1
     from datetime import date
 
@@ -203,6 +220,32 @@ async def test_archive_pages_at_catalogue_scale(app, admin, client, legacy):
     assert archived["items"][0]["weeks"] is None
     assert (await read(view="calendar", market="HK", month="2026-12"))["dates"] == ["2026-12-12"]
     assert (await read(view="calendar", month="2026-11"))["dates"] == []
+
+
+async def test_archive_falls_back_to_exact_reference_name(app, admin, client, legacy):
+    a, rev, _ = await configure(app, admin, client, legacy)
+    async with a.db.connection() as conn, conn.transaction():
+        await conn.execute(
+            """INSERT INTO kline_items(owner_id,source_revision,market,code,name,day_count,last_collected,identity_conflict)
+            SELECT %s,%s,'US',v.code,v.name,1,%s,v.conflict FROM (VALUES
+                ('FBL',' ',false),('GGLL','ggll',false),('METU','',true),('GGLS','现有证券名',false)
+            ) v(code,name,conflict)""",
+            (admin, rev, AT),
+        )
+    names = {"FBL": "GraniteShares 2x Long META Daily ETF", "GGLL": "Direxion Daily GOOGL Bull 2X Shares"}
+    page = (await legacy.get(URL, params={"view": "securities", "market": "US"})).json()
+    items = {item["code"]: item["name"] for item in page["items"]}
+    assert {code: items[code] for code in names} == names
+    assert items["METU"] == "" and items["GGLS"] == "现有证券名"
+    for code, name in names.items():
+        for view in ("securities", None):
+            params = {"search": name, **({"view": view} if view else {})}
+            result = (await legacy.get(URL, params=params)).json()
+            assert [(item["code"], item["name"]) for item in result["items"]] == [(code, name)]
+        series = await legacy.get(URL + "/series", params={"market": "US", "code": code, "source": rev})
+        assert series.status_code == 200 and series.json()["item"]["name"] == name
+    archived = (await legacy.get(URL, params={"view": "archived", "day": "2026-12-12"})).json()
+    assert {(item["code"], item["name"]) for item in archived["items"]} >= set(names.items())
 
 
 def test_directory_roundtrip_and_cross_midnight():

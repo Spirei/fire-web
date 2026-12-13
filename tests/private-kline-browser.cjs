@@ -87,14 +87,22 @@ let data = {
       contents: `import {useState} from "react";
 import {createRoot} from "react-dom/client";
 import Panel from "./components/views/KlineArchiveView";
+import Archive from "./components/PrivateKlineArchive";
 import Ranking from "./components/views/GlobalPreviewView";
 import {WorkspaceActiveContext} from "./lib/workspacePanel";
+import {paletteVariables} from "./lib/palettes";
+import "./styles/palettes.css";
 function Shell() {
   const [active,setActive]=useState(true);
   Object.assign(window,{setArchiveActive:setActive});
   return <WorkspaceActiveContext.Provider value={active}><Panel ownerId="ui-demo"/></WorkspaceActiveContext.Provider>;
 }
-createRoot(document.querySelector("main")).render(location.search ? <Ranking pageSize={5}/> : <Shell/>);`,
+const standalone = location.pathname === "/kline-archive/standalone";
+document.documentElement.dataset.palette="muse";
+for (const [name,value] of Object.entries(paletteVariables("muse"))) document.documentElement.style.setProperty(name,value);
+createRoot(document.querySelector("main")).render(standalone
+  ? <Archive ownerId="ui-demo" standalone initialTab="证券详情"/>
+  : location.search ? <Ranking pageSize={5}/> : <Shell/>);`,
       resolveDir: root,
       loader: "tsx",
     },
@@ -136,7 +144,7 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
         errors.push("Unexpected origin");
         return route.abort();
       }
-      if (u.pathname === "/")
+      if (u.pathname === "/" || u.pathname === "/kline-archive/standalone")
         return route.fulfill({
           contentType: "text/html",
           body: `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>
@@ -260,6 +268,25 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
     for (const f of result.outputFiles) if (f.path.endsWith(".css")) await page.addStyleTag({ content: f.text });
     await page.addScriptTag({ content: result.outputFiles.find((f) => f.path.endsWith(".js")).text });
     const button = (name) => page.getByRole("button", { name, exact: true });
+    const verifyDetailLayout = async () => {
+      const catalogue = page.getByRole("region", { name: "证券列表", exact: true });
+      const detail = page.getByRole("region", { name: "证券 K 线", exact: true });
+      const plot = detail.locator("svg[role=img]");
+      await plot.waitFor();
+      const [listRect, detailRect, plotRect] = await Promise.all([
+        catalogue.boundingBox(), detail.boundingBox(), plot.boundingBox(),
+      ]);
+      assert.ok(Math.abs(listRect.y + listRect.height - detailRect.y - detailRect.height) <= 1);
+      assert.ok(plotRect.height >= 192 && plotRect.height <= 320);
+      assert.equal(await detail.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(34, 36, 39)");
+      await plot.click({ position: { x: 80, y: 80 } });
+      await plot.locator("[data-crosshair]").waitFor();
+      assert.equal(await plot.evaluate(el => getComputedStyle(el).outlineStyle), "none");
+      await button("年 K").focus();
+      await page.keyboard.press("Tab");
+      assert.ok(await plot.evaluate(el => el === document.activeElement));
+      assert.equal(await plot.evaluate(el => getComputedStyle(el).outlineColor), "rgb(154, 156, 159)");
+    };
     const snap = async (name) => {
       if (name.startsWith("09") || name.startsWith("10")) {
         await page.locator("svg[role=img]").hover({ position: { x: name.startsWith("09") ? 348 : 112, y: 90 } });
@@ -322,6 +349,9 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
     await page.getByRole("heading", { name: /阿里巴巴.*US.*BABA/ }).waitFor();
     await page.getByRole("link",{name:"独立打开行情数据库"}).waitFor();
     await page.locator("svg[role=img]").waitFor();
+    await page.evaluate(() => document.documentElement.classList.add("dark"));
+    await verifyDetailLayout();
+    await page.evaluate(() => document.documentElement.classList.remove("dark"));
     const readStart=archiveReads.length;
     const pager=page.getByRole("navigation",{name:"证券列表分页"});
     await pager.getByRole("button",{name:"下一页"}).click();
@@ -361,7 +391,7 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
     await page.getByText(/已登记/).waitFor();
     assert.equal(writes.at(-1).code, "BABA");
     await page.setViewportSize({ width: 360, height: 720 });
-    await page.evaluate(() => document.body.classList.add("dark"));
+    await page.evaluate(() => document.documentElement.classList.add("dark"));
     await button("日 K").waitFor();
     await snap("10-手机证券");
     await button("行情数据库").click();
@@ -414,6 +444,17 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
     await page.getByText("各市场收录").waitFor();
     assert.equal(await button("更新计划").count(), 0);
     assert.equal(await page.getByText("富途历史额度").count(), 0);
+    await page.setViewportSize({ width: 1180, height: 800 });
+    await button("证券详情").click();
+    await page.getByRole("link", { name: "独立打开行情数据库" }).click();
+    await page.waitForURL(url + "/kline-archive/standalone?view=securities");
+    await page.evaluate(() => document.documentElement.classList.add("dark"));
+    for (const f of result.outputFiles) if (f.path.endsWith(".css")) await page.addStyleTag({ content: f.text });
+    await page.addScriptTag({ content: result.outputFiles.find((f) => f.path.endsWith(".js")).text });
+    assert.equal(await page.getByRole("link", { name: "返回工作区" }).getAttribute("href"), "/kline-archive");
+    await verifyDetailLayout();
+    await page.setViewportSize({ width: 360, height: 720 });
+    await snap("独立页手机证券");
     await page.goto(url + "?ranking");
     for (const f of result.outputFiles) if (f.path.endsWith(".css")) await page.addStyleTag({ content: f.text });
     await page.addScriptTag({ content: result.outputFiles.find((f) => f.path.endsWith(".js")).text });
@@ -430,7 +471,7 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
     await button("重新读取").click();
     await page.getByText("Fixture Inc", { exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    console.log("PASS archive workspace, chart retention, role boundaries and ranking failures/recovery");
+    console.log("PASS archive workspace and standalone layout, chart focus and retention, role boundaries and ranking failures/recovery");
   } finally {
     await browser.close();
   }
