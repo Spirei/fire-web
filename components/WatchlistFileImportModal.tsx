@@ -81,8 +81,8 @@ export default function WatchlistFileImportModal({ groups, initialGroupId, onClo
       <section className="watch-import-target flex min-h-0 flex-col border-t border-edge p-5 md:border-l md:border-t-0">
         <h4 className="text-base font-bold text-ink">选择分组</h4>
         <div className="mt-4 max-h-[220px] min-h-0 flex-1 space-y-1 overflow-y-auto md:max-h-none">
-          <label className="flex items-center gap-3 rounded-xl bg-bg-gray px-3 py-3 text-sm font-semibold"><input type="checkbox" checked disabled />全部</label>
-          {groups.filter((group) => group.kind === "custom").map((group) => <label key={group.id} className={`flex cursor-pointer items-center gap-3 rounded-xl px-3 py-3 text-sm ${groupId === group.id ? "bg-bg-gray font-semibold text-ink" : "text-muted hover:bg-brand-hover hover:text-ink"}`}><input type="checkbox" checked={groupId === group.id} onChange={() => setGroupId((current) => current === group.id ? "" : group.id)} />{group.name}</label>)}
+          <label className="flex items-center gap-3 rounded-xl bg-bg-gray px-3 py-3 text-sm font-semibold"><input className="watch-checkbox" type="checkbox" checked disabled />全部</label>
+          {groups.filter((group) => group.kind === "custom").map((group) => <label key={group.id} className={`flex cursor-pointer items-center gap-3 rounded-xl px-3 py-3 text-sm ${groupId === group.id ? "bg-bg-gray font-semibold text-ink" : "text-muted hover:bg-brand-hover hover:text-ink"}`}><input className="watch-checkbox" type="checkbox" checked={groupId === group.id} onChange={() => setGroupId((current) => current === group.id ? "" : group.id)} />{group.name}</label>)}
         </div>
         {error && <p className="mt-3 text-xs text-down">{error}</p>}
         <div className="mt-4 flex gap-2 border-t border-edge pt-4">

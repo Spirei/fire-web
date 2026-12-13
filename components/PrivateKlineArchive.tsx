@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   IconClock,
   IconGauge,
@@ -13,6 +13,8 @@ import { accountReadHeaders } from "@/lib/privateReadContext";
 import { clientRequestId } from "@/lib/randomId";
 import AppSelect from "@/components/AppSelect";
 import MarketIcon from "@/components/MarketIcon";
+import MarketSourceIcon, { useMarketSourceIcons } from "@/components/MarketSourceIcon";
+import { FlatCheckbox } from "@/components/HoldingColumnManager";
 import SafeAssetImage from "@/components/SafeAssetImage";
 import { ensureStockIcons, useAssetIcons } from "@/lib/useAssetIcons";
 import { useMarketBadge } from "@/lib/useMarketBadge";
@@ -57,7 +59,7 @@ type Config = {
   dailyLimit: number | null;
   reserve: number;
 };
-type Target = { market: string; code: string };
+type Target = { market: string; code: string; name?: string };
 type Item = Target & {
   name: string;
   priority: number;
@@ -127,9 +129,10 @@ const stamp = (date: string | null) =>
 const identity = (t: Target) => t.market + "." + t.code;
 const errorText = (e: unknown) => (e instanceof Error ? e.message : "请求未完成");
 
-function SecurityName({ item, icons }: { item: Target & { name?: string }; icons: Record<string, string> }) {
+function SecurityName({ item, icons }: { item: Target; icons: Record<string, string> }) {
   const badge = useMarketBadge(item.market, item.code);
-  const name = item.name || item.code;
+  const suppliedName = item.name?.trim();
+  const name = suppliedName?.toUpperCase() === item.code.toUpperCase() ? undefined : suppliedName;
   return (
     <span className={s.security}>
       <SafeAssetImage
@@ -137,10 +140,10 @@ function SecurityName({ item, icons }: { item: Target & { name?: string }; icons
         src={pickStockIcon(icons, item.market, item.code)}
         style={{ width: 32, height: 32 }}
         className={s.logo}
-        fallback={<span className={s.initial}>{name[0]}</span>}
+        fallback={<span className={s.initial}>{(name || item.code)[0]}</span>}
       />
       <span>
-        <b>{name}</b>
+        {name && <b>{name}</b>}
         <span className={s.code}>
           <strong style={{ color: badge.bg }}>{badge.label || item.market}</strong> {item.code}
         </span>
@@ -149,22 +152,33 @@ function SecurityName({ item, icons }: { item: Target & { name?: string }; icons
   );
 }
 
-function Sources({ data, added, expanded }: { data: Data; added: number; expanded: boolean }) {
+function Sources({
+  data,
+  added,
+  expanded,
+  active,
+}: {
+  data: Data;
+  added: number;
+  expanded: boolean;
+  active: boolean;
+}) {
+  const icons = useMarketSourceIcons(active);
   const q = data.quota,
     total = q ? q.used + q.left : 0,
     limit = q?.budget ?? 0;
   const providers = [
-    ["futu", "富途", "F"],
-    ["yahoo", "Yahoo", "Y"],
-    ["tencent", "腾讯", "Q"],
-    ["eastmoney", "东方财富", "E"],
+    ["futu", "富途"],
+    ["yahoo", "Yahoo"],
+    ["tencent", "腾讯"],
+    ["eastmoney", "东方财富"],
   ];
   return (
     <>
       <section className={s.providers} aria-label="行情源">
-        {providers.map(([id, name, mark]) => (
+        {providers.map(([id, name]) => (
           <div key={id}>
-            <em>{mark}</em>
+            <MarketSourceIcon source={id} src={icons[id]} className={s.providerIcon} />
             <div>
               <b>{name}</b>
               <small>{data.providers?.[id] || "未接入"}</small>
@@ -477,6 +491,10 @@ function CompareDates({
 }
 
 function Detail({
+  active,
+  readRevision,
+  expectedCount,
+  expectedLastDay,
   action,
   icons,
   compare,
@@ -485,6 +503,10 @@ function Detail({
   target,
   onRetire,
 }: {
+  active: boolean;
+  readRevision: number;
+  expectedCount?: number;
+  expectedLastDay?: string | null;
   icons: Record<string, string>;
   action: React.ReactNode;
   compare: boolean;
@@ -498,6 +520,7 @@ function Detail({
   const retire = useRef(onRetire);
   retire.current = onRetire;
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     const query = new URLSearchParams({ market: target.market, code: target.code, source });
     platformRequest<Series>(API + "/series?" + query, {
@@ -505,20 +528,26 @@ function Detail({
       signal: controller.signal,
     })
       .then((value) => {
-        if (!controller.signal.aborted) setSeries(value);
+        if (!controller.signal.aborted) {
+          setSeries(value);
+          setError("");
+        }
       })
       .catch((e) => {
         if (controller.signal.aborted) return;
-        if (e instanceof PlatformRequestError && [401, 403].includes(e.status || 0)) retire.current();
+        if (e instanceof PlatformRequestError) {
+          if ([401, 403].includes(e.status || 0)) retire.current();
+          if (e.status === 409) setSeries(null);
+        }
         setError(errorText(e));
       });
     return () => controller.abort();
-  }, [owner, source, target.market, target.code]);
+  }, [active, owner, source, target.market, target.code, readRevision, expectedCount, expectedLastDay]);
   return (
     <section className={s.panel}>
       <div className={s.line}>
         <h3>
-          <SecurityName item={series?.item || target} icons={icons} />
+          <SecurityName item={{ ...target, name: target.name || series?.item?.name }} icons={icons} />
         </h3>
         {action}
       </div>
@@ -533,12 +562,15 @@ function Detail({
           日 K<b>{series ? num(series.count) + " 根" : "—"}</b>
         </small>
       </div>
-      {error ? (
-        <p role="alert">{error}</p>
-      ) : series ? (
+      {error && <p role="alert">{error}</p>}
+      {series ? (
         <Candles series={series} />
       ) : (
-        <small>正在读取历史记录…</small>
+        !error && (
+          <small className="quiet-loading" role="status">
+            正在读取历史记录…
+          </small>
+        )
       )}
       {series?.item?.listing_day && series.first && series.item.listing_day < series.first && (
         <small>早期历史待查</small>
@@ -563,6 +595,14 @@ function Detail({
 
 function Plan({ data, save, disabled }: { data: Data; save: (cfg: Config) => void; disabled: boolean }) {
   const [draft, set] = useState(data.config);
+  const startTimeId = useId();
+  const timeOptions = useMemo(
+    () =>
+      [...new Set([...Array.from({ length: 288 }, (_, index) => index * 5), draft.startMinute])]
+        .sort((a, b) => a - b)
+        .map((value) => ({ value: String(value), label: hm(value) })),
+    [draft.startMinute],
+  );
   return (
     <form
       className={s.panel}
@@ -576,20 +616,31 @@ function Plan({ data, save, disabled }: { data: Data; save: (cfg: Config) => voi
         <small>北京时间 · 富途 OpenD</small>
       </div>
       <div className={s.formGrid}>
-        <label>
-          开始时间
-          <input
-            type="time"
-            required
-            value={hm(draft.startMinute)}
-            onChange={(e) => {
-              if (e.target.value) {
-                const [h, m] = e.target.value.split(":").map(Number);
-                set({ ...draft, startMinute: h * 60 + m });
-              }
-            }}
-          />
-        </label>
+        <div className={s.timeField}>
+          <label htmlFor={startTimeId}>开始时间</label>
+          <div className={s.timeInput}>
+            <input
+              id={startTimeId}
+              type="time"
+              required
+              value={hm(draft.startMinute)}
+              onChange={(e) => {
+                if (e.target.value) {
+                  const [hour, minute] = e.target.value.split(":").map(Number);
+                  set((current) => ({ ...current, startMinute: hour * 60 + minute }));
+                }
+              }}
+            />
+            <AppSelect
+              ariaLabel="选择时间"
+              className={s.timeButton}
+              triggerContent={<IconClock size={15} aria-hidden="true" />}
+              value={draft.startMinute}
+              options={timeOptions}
+              onChange={(value) => set((current) => ({ ...current, startMinute: Number(value) }))}
+            />
+          </div>
+        </div>
         {(
           [
             ["duration", "补采时长（分钟）", 5, 180],
@@ -613,32 +664,26 @@ function Plan({ data, save, disabled }: { data: Data; save: (cfg: Config) => voi
           </label>
         ))}
       </div>
-      <label className={s.toggle}>
-        <input
-          type="checkbox"
-          checked={draft.opportunistic}
-          onChange={(e) => set({ ...draft, opportunistic: e.target.checked })}
-        />
-        日常使用时顺带补齐已请求过的证券
-      </label>
-      <label className={s.toggle}>
-        <input
-          type="checkbox"
-          checked={draft.expandCatalog}
-          onChange={(e) => set({ ...draft, expandCatalog: e.target.checked })}
-        />
-        从富途更新美股、港股和 A 股目录，按批扩展
-      </label>
+      <FlatCheckbox
+        checked={draft.opportunistic}
+        onChange={() => set((current) => ({ ...current, opportunistic: !current.opportunistic }))}
+        label="日常使用时顺带补齐已请求过的证券"
+        stretch={false}
+      />
+      <FlatCheckbox
+        checked={draft.expandCatalog}
+        onChange={() => set((current) => ({ ...current, expandCatalog: !current.expandCatalog }))}
+        label="从富途更新美股、港股和 A 股目录，按批扩展"
+        stretch={false}
+      />
       <small>收盘后优先更新持仓、自选和历史成交。新增量按剩余额度自动调整，上限留空即可。</small>
       <div className={s.line}>
-        <label className={s.toggle}>
-          <input
-            type="checkbox"
-            checked={draft.enabled}
-            onChange={(e) => set({ ...draft, enabled: e.target.checked })}
-          />
-          启用计划
-        </label>
+        <FlatCheckbox
+          checked={draft.enabled}
+          onChange={() => set((current) => ({ ...current, enabled: !current.enabled }))}
+          label="启用计划"
+          stretch={false}
+        />
         <button className={s.primary} disabled={disabled} type="submit">
           保存计划
         </button>
@@ -647,13 +692,14 @@ function Plan({ data, save, disabled }: { data: Data; save: (cfg: Config) => voi
   );
 }
 
-export default function PrivateKlineArchive({ ownerId }: { ownerId: string }) {
+export default function PrivateKlineArchive({ ownerId, active = true }: { ownerId: string; active?: boolean }) {
   const [data, setData] = useState<Data | null>(null);
   const [tab, setTab] = useState("行情数据库");
   const [editing, setEditing] = useState(false);
   const [search, setSearch] = useState("");
   const [target, setTarget] = useState<Target | null>(null);
   const [market, setMarket] = useState("US");
+  const [resultTerm, setResultTerm] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -663,14 +709,15 @@ export default function PrivateKlineArchive({ ownerId }: { ownerId: string }) {
   const pending = useRef<{ key: string; id: string } | null>(null);
   const term = tab === "证券详情" ? search.trim() : "";
   const { stockIcons } = useAssetIcons(["stock"]);
+  const items = term === resultTerm ? data?.items : undefined;
   const visible = useMemo(
-    () => (tab === "证券详情" ? [...(data?.items || []), ...(target ? [target] : [])] : []),
-    [tab, data?.items, target],
+    () => (tab === "证券详情" ? [...(items || []), ...(target ? [target] : [])] : []),
+    [tab, items, target],
   );
   const iconKeys = JSON.stringify(visible.map(({ market, code }) => ({ market, code })));
   useEffect(() => {
-    if (iconKeys !== "[]") void ensureStockIcons(JSON.parse(iconKeys));
-  }, [iconKeys]);
+    if (active && iconKeys !== "[]") void ensureStockIcons(JSON.parse(iconKeys));
+  }, [active, iconKeys]);
   const invalidate = () => {
     setTarget(null);
     setData(null);
@@ -678,6 +725,7 @@ export default function PrivateKlineArchive({ ownerId }: { ownerId: string }) {
   };
   useEffect(() => () => writer.current?.abort(), []);
   useEffect(() => {
+    if (!active) return;
     let cancel: AbortController | undefined;
     const load = async () => {
       if (document.hidden) return;
@@ -697,6 +745,7 @@ export default function PrivateKlineArchive({ ownerId }: { ownerId: string }) {
         }
 
         setData(value);
+        setResultTerm(term);
         setError("");
       } catch (e) {
         if (controller.signal.aborted) return;
@@ -719,7 +768,7 @@ export default function PrivateKlineArchive({ ownerId }: { ownerId: string }) {
       cancel?.abort();
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [ownerId, term, tab, refresh, editing]);
+  }, [active, ownerId, term, tab, refresh, editing]);
   const change = async (input: Record<string, unknown>) => {
     if (!data?.sourceRevision || writer.current) return;
     const req = { ...input, sourceRevision: data.sourceRevision, revision: data.revision };
@@ -767,10 +816,10 @@ export default function PrivateKlineArchive({ ownerId }: { ownerId: string }) {
   const ready = Boolean(data?.sourceRevision);
   const open = (item: Target) => {
     setMarket(item.market);
-    setTarget({ market: item.market, code: item.code });
+    setTarget({ market: item.market, code: item.code, name: item.name });
   };
-  const current = target || data?.items[0];
-  const focus = data?.items.find((i) => current && identity(i) === identity(current));
+  const focus = target ? items?.find((i) => identity(i) === identity(target)) : items?.[0];
+  const current = focus || target;
   const issues = data?.issues || [];
   const planOpen = editing && !!cfg && data?.canManage;
   const editPlan = (
@@ -812,7 +861,11 @@ export default function PrivateKlineArchive({ ownerId }: { ownerId: string }) {
           {note}
         </div>
       )}
-      {!data && !error && <p className={s.note}>正在读取…</p>}
+      {!data && !error && (
+        <p className={s.note + " quiet-loading"} role="status">
+          正在读取…
+        </p>
+      )}
       {data && (
         <>
           {!ready && data.canManage && (
@@ -966,7 +1019,9 @@ export default function PrivateKlineArchive({ ownerId }: { ownerId: string }) {
                       save={(v) => void change({ action: "save", ...v })}
                     />
                   )}
-                  {data.isCollector && <Sources data={data} added={sum("added")} expanded={!!planOpen} />}
+                  {data.isCollector && (
+                    <Sources data={data} added={sum("added")} expanded={!!planOpen} active={active} />
+                  )}
                 </>
               )}
             </>
@@ -979,7 +1034,7 @@ export default function PrivateKlineArchive({ ownerId }: { ownerId: string }) {
                     e.preventDefault();
                     const query = search.trim().toUpperCase();
                     if (!query) return;
-                    const matches = data.items.filter(
+                    const matches = (items ?? []).filter(
                       (i) => i.code === query || i.name.toUpperCase().includes(query),
                     );
                     const found = matches.find((i) => i.market === market) || matches[0];
@@ -1014,8 +1069,13 @@ export default function PrivateKlineArchive({ ownerId }: { ownerId: string }) {
                   )}
                 </form>
                 <div className={s.list}>
-                  {!data.items.length && <small>暂无记录</small>}
-                  {data.items.map((i) => (
+                  {items?.length === 0 && <small>暂无记录</small>}
+                  {items === undefined && !error && (
+                    <small className="quiet-loading" role="status">
+                      正在搜索…
+                    </small>
+                  )}
+                  {items?.map((i) => (
                     <button
                       type="button"
                       key={identity(i)}
@@ -1029,14 +1089,11 @@ export default function PrivateKlineArchive({ ownerId }: { ownerId: string }) {
               </section>
               {current && data.sourceRevision && (
                 <Detail
-                  key={[
-                    identity(current),
-                    data.sourceRevision,
-                    refresh,
-                    focus?.day_count,
-                    focus?.last_day,
-                    data.isCollector,
-                  ].join("-")}
+                  key={[identity(current), data.sourceRevision, data.isCollector].join("-")}
+                  active={active}
+                  readRevision={refresh}
+                  expectedCount={focus?.day_count}
+                  expectedLastDay={focus?.last_day}
                   owner={ownerId}
                   source={data.sourceRevision}
                   target={current}

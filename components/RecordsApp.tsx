@@ -44,9 +44,10 @@ import UserMenu from "@/components/UserMenu";
 import type { WatchGroup } from "@/lib/watchGroups";
 import { useDesktopViewport, useTabletDevice } from "@/lib/useDesktopViewport";
 import { usePersistedState } from "@/lib/usePersistedState";
-import { preloadView } from "@/lib/viewPreload";
+import { preloadedView, preloadView } from "@/lib/viewPreload";
+import { openWhenWorkspaceCodeIsReady } from "@/lib/workspaceOpen";
 import { prefetchMaterialCatalog } from "@/lib/materialCatalogCache";
-import { withDataManagementTab, workspaceForPath, workspaceDestination, type WorkspaceVisit } from "@/lib/workspaceRouting";
+import { KLINE_ARCHIVE_TAB, withDataManagementTab, withKlineArchiveTab, workspaceForPath, workspaceDestination, type WorkspaceVisit } from "@/lib/workspaceRouting";
 import { observeWorkspaceReady } from "@/lib/workspaceTiming";
 import { animateWorkspaceEntrance } from "@/lib/workspaceMotion";
 import { ownWorkspaceScroll, restoreWorkspaceScroll } from "@/lib/workspaceScroll";
@@ -66,6 +67,7 @@ const DataManagementView = preloadedWorkspace("data-management", dynamic(() => i
 const EarningsCalendarView = preloadedWorkspace("earnings", dynamic(() => import("@/components/views/EarningsCalendarView"), { loading: WorkspaceLoading }));
 const CelebsView = preloadedWorkspace("celebs", dynamic(() => import("@/components/views/CelebsView"), { loading: WorkspaceLoading }));
 const FeedView = preloadedWorkspace("trading", dynamic(() => import("@/components/views/FeedView"), { loading: WorkspaceLoading }));
+const KlineArchiveView = preloadedWorkspace(KLINE_ARCHIVE_TAB.key, dynamic(() => import("@/components/views/KlineArchiveView"), { loading: WorkspaceLoading }));
 const SettingsView = preloadedWorkspace("settings", dynamic(() => import("@/components/views/SettingsView"), { loading: WorkspaceLoading }));
 const UsersView = preloadedWorkspace("users", dynamic(() => import("@/components/views/UsersView"), { loading: WorkspaceLoading }));
 const AssetLibraryView = preloadedWorkspace("library", dynamic(() => import("@/components/views/AssetLibraryView"), { loading: WorkspaceLoading }));
@@ -76,7 +78,7 @@ const AssetPnlAnalysisView = preloadedWorkspace("pnl", dynamic(() => import("@/c
 
 import SystemView from '@/components/views/SystemView';
 
-type TabKey = "system-overview" | "background-tasks" | "backup-recovery" | "api-migration" | "watchlist" | "holdings" | "assets" | "fire" | "activities" | "data-management" | "global" | "trading" | "earnings" | "celebs" | "users" | "library" | "cards" | "settings" | "pnl";
+type TabKey = "system-overview" | "background-tasks" | "backup-recovery" | "api-migration" | "watchlist" | "holdings" | "assets" | "fire" | "activities" | "data-management" | "kline-archive" | "global" | "trading" | "earnings" | "celebs" | "users" | "library" | "cards" | "settings" | "pnl";
 
 function NoPermission() {
   return (
@@ -107,7 +109,7 @@ const DEFAULT_TABS: TabConfig[] = [
 // 保证 FIRE 页签始终存在且固定在「资产分析」下方（即使数据库里的导航菜单未包含它）。
 const SYSTEM_TABS:TabConfig[]=[{key:'system-overview',label:'系统总览',url:'/system-overview'},{key:'background-tasks',label:'后台任务',url:'/background-tasks'},{key:'backup-recovery',label:'备份与恢复',url:'/backup-recovery'},{key:'api-migration',label:'API 接口',url:'/api-migration'}];
 function withWorkspaceTabs(tabs: TabConfig[]): TabConfig[] {
-  tabs=withDataManagementTab([...tabs.filter(tab=>!SYSTEM_TABS.some(item=>item.key===tab.key)),...SYSTEM_TABS]);
+  tabs=withKlineArchiveTab(withDataManagementTab([...tabs.filter(tab=>!SYSTEM_TABS.some(item=>item.key===tab.key)),...SYSTEM_TABS]));
   if (tabs.some((t) => t.key === "fire")) return tabs;
   const idx = tabs.findIndex((t) => t.key === "assets");
   const fireTab: TabConfig = { key: "fire", label: "FIRE", url: "/fire" };
@@ -205,11 +207,13 @@ export default function RecordsApp({
   activeTabRef.current = activeTab;
   const pageMemory = useRef(new Map<string, string>());
   const workspaceUrlRef = useRef<string | null>(null);
+  const pendingWorkspaceOpen = useRef<AbortController | null>(null);
   const navigationTimingRef = useRef<{key:string;start:number}|null>(null);
   const scrollMemory = useRef(new Map<string, { top: number; inner: number }>());
   const scrollIntentRef = useRef(false);
   const releaseScrollOwnershipRef = useRef<(() => void) | null>(null);
   useEffect(() => () => {
+    pendingWorkspaceOpen.current?.abort();
     releaseScrollOwnershipRef.current?.();
     releaseScrollOwnershipRef.current = null;
   }, []);
@@ -523,35 +527,58 @@ export default function RecordsApp({
 
   // Tabs, explicit links and browser history use the same activation and retention rules.
   const activateWorkspace = useCallback((key:TabKey,visit:WorkspaceVisit,url?:string,sub?:string|null) => {
-    const destination=workspaceDestination(key,navTabs,pageMemory.current,visit,url,sub);
-    if(!destination)return;
-    const from=activeTabRef.current;
-    if(from!==key||destination.reset)navigationTimingRef.current={key,start:performance.now()};
-    if(from!==key){
-      preparePageSwitch();
-      rememberLeaving(from,visit==="history"?workspaceUrlRef.current:undefined);
-      scrollIntentRef.current = true;
+    pendingWorkspaceOpen.current?.abort();
+    pendingWorkspaceOpen.current = null;
+    const destination = workspaceDestination(key, navTabs, pageMemory.current, visit, url, sub);
+    if (!destination) return;
+    const start = performance.now();
+    const open = () => {
+      const from=activeTabRef.current;
+      if(from!==key||destination.reset)navigationTimingRef.current={key,start};
+      if(from!==key){
+        preparePageSwitch();
+        rememberLeaving(from,visit==="history"?workspaceUrlRef.current:undefined);
+        scrollIntentRef.current = true;
+      }
+      setPanelDirection(mobilePanelDirection(from,key,mobilePrimaryOrder));
+      activeTabRef.current = key;
+      setActiveTab(key);
+      retainTab(key);
+      pageMemory.current.set(key,destination.url);
+      if(key==="settings")setSettingsSub(new URL(destination.url,window.location.origin).searchParams.get("sub"));
+      if(destination.reset){
+        scrollMemory.current.set(key,{top:0,inner:0});
+        reopenTab(key);
+      }
+      if(from==="pnl"&&key==="assets")restoreAssetScrollRef.current=Boolean(assetReturnRef.current);
+      workspaceUrlRef.current=destination.url;
+      if(destination.push&&`${window.location.pathname}${window.location.search}${window.location.hash}`!==destination.url)window.history.pushState({},"",destination.url);
+    };
+
+    if (visit !== "history" && key !== activeTabRef.current && !panels.current.has(key) && !preloadedView(key)) {
+      const loading = preloadView(key);
+      if (loading) {
+        const controller = new AbortController();
+        pendingWorkspaceOpen.current = controller;
+        openWhenWorkspaceCodeIsReady(loading, controller.signal, () => {
+          pendingWorkspaceOpen.current = null;
+          open();
+        });
+        return;
+      }
     }
-    setPanelDirection(mobilePanelDirection(from,key,mobilePrimaryOrder));
-    activeTabRef.current = key;
-    setActiveTab(key);
-    retainTab(key);
-    pageMemory.current.set(key,destination.url);
-    if(key==="settings")setSettingsSub(new URL(destination.url,window.location.origin).searchParams.get("sub"));
-    if(destination.reset){
-      scrollMemory.current.set(key,{top:0,inner:0});
-      reopenTab(key);
-    }
-    if(from==="pnl"&&key==="assets")restoreAssetScrollRef.current=Boolean(assetReturnRef.current);
-    workspaceUrlRef.current=destination.url;
-    if(destination.push&&`${window.location.pathname}${window.location.search}${window.location.hash}`!==destination.url)window.history.pushState({},"",destination.url);
+    open();
   },[navTabs,mobilePrimaryOrder,preparePageSwitch,rememberLeaving,retainTab,reopenTab]);
   const navigateTo = useCallback((key:TabKey,sub?:string|null)=>activateWorkspace(key,"tab",undefined,sub),[activateWorkspace]);
 
   const selectTab = useCallback(
     (key: TabKey) => {
       // Re-selecting the workspace is not a reset: retain its filters, detail URL and scroll position.
-      if (key === activeTabRef.current) return;
+      if (key === activeTabRef.current) {
+        pendingWorkspaceOpen.current?.abort();
+        pendingWorkspaceOpen.current = null;
+        return;
+      }
       // The workspace tab opens the settings home. Only an explicit deep link
       // should reopen a detail panel; a previous sub-page must not be sticky.
       navigateTo(key, null);
@@ -1020,6 +1047,7 @@ export default function RecordsApp({
   const managementPanelDataStamp = useMemo(() => ({}), [user, sessionCsrf, initialSettings, initialAssetLibrary, initialCardLibrary]);
   const independentPanelStamps: Partial<Record<TabKey, object>> = {
     settings: settingsPanelDataStamp, "data-management": dataManagementPanelDataStamp, global: globalPanelDataStamp,
+    [KLINE_ARCHIVE_TAB.key]: managementPanelDataStamp,
     trading: feedPanelDataStamp, celebs: celebsPanelDataStamp, earnings: earningsPanelDataStamp,
     activities: managementPanelDataStamp, users: managementPanelDataStamp,
     library: managementPanelDataStamp, cards: managementPanelDataStamp
@@ -1086,10 +1114,7 @@ export default function RecordsApp({
 
       {/* 内容区 */}
       <div ref={contentRef} className="records-content min-w-0 flex-1">
-        {activeTab !== "settings" && <WorkspaceNavigation items={sidebarTabs} order={mobileNavigationOrder} activeKey={navigationTab} onPrepare={key => preloadView(key as TabKey)} onSelect={key => {
-          if (key === activeTab) return;
-          selectTab(key as TabKey);
-        }} />}
+        {activeTab !== "settings" && <WorkspaceNavigation items={sidebarTabs} order={mobileNavigationOrder} activeKey={navigationTab} onPrepare={key => preloadView(key as TabKey)} onSelect={key => selectTab(key as TabKey)} />}
         {/* 设置采用独立的分层页面 */}
         {activeTab === "settings" && <div className="settings-mobile-toolbar"><button type="button" aria-label="关闭设置" onClick={() => selectTab("holdings")}><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>}
 
@@ -1182,7 +1207,8 @@ export default function RecordsApp({
           )}
           {activeTab === "activities" && (user.role === "admin" ? <div className="w-full max-w-[1040px]"><ApiRequests key={`${user.id}:${sessionCsrf}`} initial={initialWorkspace.requestLogs} /></div> : <NoPermission />)}
           {activeTab === "data-management" && <DataManagementView key={`${user.id}:${sessionCsrf}`} ownerId={user.id} sessionCsrf={sessionCsrf} admin={user.role === "admin"} initialDirectory={initialWorkspace.dailyDirectory} />}
-          {activeTab === "global" && <GlobalPreviewView initialFx={initialWorkspace.global?.fx} initialNow={initialNow} />}
+          {activeTab === KLINE_ARCHIVE_TAB.key && <KlineArchiveView key={user.id} ownerId={user.id} />}
+          {activeTab === "global" && <GlobalPreviewView key={user.id} initialFx={initialWorkspace.global?.fx} initialNow={initialNow} />}
           {activeTab === "trading" && <FeedView initial={initialFeed} initialNow={initialNow} />}
           {activeTab === "earnings" && <EarningsCalendarView records={records} canManage={initialUser.role === "admin"} initialNow={initialNow} />}
           {activeTab === "celebs" && <CelebsView isAdmin={user?.role === "admin"} initialAvatars={initialCelebAvatars} initialData={initialCelebs} />}

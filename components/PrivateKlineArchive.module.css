@@ -54,21 +54,18 @@
   margin-right: 4px;
 }
 .root button,
-.root input {
+.root input:not([type="checkbox"]) {
   font: inherit;
   font-size: 13px;
   color: inherit;
   background: var(--paper);
   border: 1px solid var(--edge);
   border-radius: 9px;
-  accent-color: var(--green);
   margin: 0;
 }
 .root input:not([type="checkbox"]) {
   padding: 8px 10px;
   height: 38px;
-}
-.root input:not([type="checkbox"]) {
   flex: 1;
   width: 100%;
 }
@@ -76,11 +73,6 @@
   padding: 0;
   height: 16px;
   cursor: pointer;
-}
-.root input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  flex: none;
 }
 .root button {
   display: inline-flex;
@@ -104,8 +96,7 @@
 .line,
 .inline,
 .tabs,
-.readout,
-.toggle {
+.readout {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -240,8 +231,36 @@
   gap: 6px;
   font-size: 13px;
 }
-.toggle {
-  cursor: pointer;
+.timeField {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+.timeInput {
+  position: relative;
+}
+.timeInput input[type="time"] {
+  display: block;
+  padding-inline-end: 40px;
+}
+.timeInput input::-webkit-calendar-picker-indicator {
+  display: none;
+}
+.root .timeButton {
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-end: 2px;
+  min-height: 0;
+  width: 34px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+}
+.root .timeButton:enabled:hover,
+.root .timeButton[aria-expanded="true"] {
+  background: var(--track);
+  border-color: transparent;
+  color: var(--green);
 }
 .root button.primary {
   background: #087f68;
@@ -459,29 +478,19 @@
 .quota .inline small {
   display: block;
 }
-.providers em,
+.providerIcon,
 .gauge {
-  font-weight: 650;
-  font-style: normal;
-  font-size: 16px;
   display: grid;
   place-items: center;
   flex: none;
   width: 35px;
   height: 35px;
   border-radius: 11px;
-  color: #ca7d21;
-  background: color-mix(in srgb, currentColor 11%, var(--paper));
+  overflow: hidden;
 }
-.providers > div:nth-child(2) em,
 .gauge {
   color: light-dark(#7654c7, #bba8ff);
-}
-.providers > div:nth-child(3) em {
-  color: #4389df;
-}
-.providers > div:nth-child(4) em {
-  color: #df7357;
+  background: color-mix(in srgb, currentColor 11%, var(--paper));
 }
 .quota {
   grid-template-columns: 1fr 1.15fr 1fr;
@@ -543,7 +552,7 @@
   .providers > div {
     gap: 7px;
   }
-  .providers em {
+  .providerIcon {
     width: 28px;
     height: 28px;
     border-radius: 9px;

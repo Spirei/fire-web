@@ -99,7 +99,7 @@ function fmtPrice(price: number, rate: number, symbol: string, currency: Currenc
 }
 
 // ---------- 月 K mini 图（后端代理新浪日 K 聚合月收盘，懒加载 + 缓存） ----------
-const MiniKline = memo(function MiniKline({ market, code }: { market: string; code: string }) {
+const MiniKline = memo(function MiniKline({ market, code, active }: { market: string; code: string; active: boolean }) {
   // 首帧不画（服务端也没有本地缓存）：挂载后、绘制前再恢复缓存，避免水合不一致
   const [points, setPoints] = useState<number[] | null>(null);
   useLayoutEffect(() => {
@@ -126,7 +126,7 @@ const MiniKline = memo(function MiniKline({ market, code }: { market: string; co
   }, []);
 
   useEffect(() => {
-    if (points || !inView) return;
+    if (!active || points || !inView) return;
     let cancelled = false;
     sharedRead(`/api/kline?market=${encodeURIComponent(market)}&code=${encodeURIComponent(code)}`)
       .then((r) => r.ok ? r.json() : null)
@@ -142,7 +142,7 @@ const MiniKline = memo(function MiniKline({ market, code }: { market: string; co
     return () => {
       cancelled = true;
     };
-  }, [market, code, points, inView]);
+  }, [active, market, code, points, inView]);
 
   if (!points || points.length < 2) return <span ref={holderRef} className="inline-block h-[22px] w-[60px]" />;
   const min = Math.min(...points);
@@ -183,7 +183,7 @@ function EmptyMarketIcon({ label }: { label: string }) {
   );
 }
 
-function AssetMarketCapRanking({ pageSize }: { pageSize?: number }) {
+function AssetMarketCapRanking({ pageSize, active = true }: { pageSize?: number; active?: boolean }) {
   const { stockIcons, assetIcons } = useAssetIcons(["stock", "crypto", "metal"]);
   const [snapshot, setSnapshot] = useState<MarketCapSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -196,7 +196,7 @@ function AssetMarketCapRanking({ pageSize }: { pageSize?: number }) {
   const retry = () => setReadAttempt(value => value + 1);
 
   useEffect(() => {
-    if (!foreground) return;
+    if (!foreground || !active) return;
     let cancelled = false;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
@@ -207,9 +207,14 @@ function AssetMarketCapRanking({ pageSize }: { pageSize?: number }) {
         if (cancelled) return;
         if (!res.ok) {
           const detail = readFailure(data, "全球市值排行暂不可用");
-          if (res.status === 401 || res.status === 403 || res.status === 503) {
+          const noSnapshot = data?.errorCode === "ranking_snapshot_unavailable"
+            || (res.status === 503 && detail === "公共发现许可或已观察结果不可用");
+          if (noSnapshot || data?.errorCode === "ranking_source_unavailable"
+            || [401, 403, 409].includes(res.status)) {
             setSnapshot(null);
-            if (res.status === 503 && detail.startsWith("公共发现")) throw new Error(NO_MARKET_CAP_SNAPSHOT);
+          }
+          if (noSnapshot) {
+            throw new Error(NO_MARKET_CAP_SNAPSHOT);
           }
           throw new Error(detail);
         }
@@ -232,12 +237,12 @@ function AssetMarketCapRanking({ pageSize }: { pageSize?: number }) {
       .catch(error => !cancelled && setErr(controller.signal.aborted ? "读取超时，请重新读取" : error instanceof TypeError ? "连接失败，请重新读取" : error instanceof Error ? error.message : "无法读取全球市值排行"))
       .finally(() => { clearTimeout(timer); if (!cancelled) setLoading(false); });
     return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
-  }, [foreground, readAttempt]);
+  }, [foreground, active, readAttempt]);
 
   useEffect(() => {
-    if (!foreground || !snapshot) return;
+    if (!foreground || !active || !snapshot) return;
     void ensureStockIcons(snapshot.items.flatMap(item => { const key = marketCapStockKey(item); return key ? [key] : []; }));
-  }, [foreground, snapshot]);
+  }, [foreground, active, snapshot]);
 
   // 首页内嵌时每页展示 pageSize 条
   const items = snapshot?.items ?? [];
@@ -279,7 +284,7 @@ function AssetMarketCapRanking({ pageSize }: { pageSize?: number }) {
           {err ? <DataUnavailable title={err === NO_MARKET_CAP_SNAPSHOT ? "暂无市值快照" : "市值排行暂不可用"}
             detail={err === NO_MARKET_CAP_SNAPSHOT ? undefined : err} onRetry={retry} retrying={loading}
             action={<CapsuleLink href={MARKET_CAP_SOURCE} target="_blank" rel="noreferrer" variant="secondary" size="sm">查看来源榜单 <IconExternalLink size={14} aria-hidden="true" /></CapsuleLink>} /> : (
-            <p className="flex items-center gap-2 text-sm text-muted" role="status">
+            <p className="quiet-loading flex items-center gap-2 text-sm text-muted" role="status">
               <IconRefresh size={16} className="motion-safe:animate-spin" aria-hidden="true" /> 正在读取全球市值排行…
             </p>
           )}
@@ -349,7 +354,7 @@ function AssetMarketCapRanking({ pageSize }: { pageSize?: number }) {
                         {it.changePct == null ? "—" : `${it.changePct > 0 ? "+" : ""}${fmtPct(it.changePct / 100)}`}
                       </td>
                       <td className="px-2 py-3 text-center">
-                        {stock && (stock.market === "US" || stock.market === "CN") ? <MiniKline {...stock} /> : <span className="text-muted">—</span>}
+                        {stock && (stock.market === "US" || stock.market === "CN") ? <MiniKline {...stock} active={foreground && active} /> : <span className="text-muted">—</span>}
                       </td>
                       <td className="px-2 py-3 text-center">
                         <span className="inline-flex h-[18px] w-[18px] items-center justify-center align-middle">
@@ -395,14 +400,26 @@ export default function GlobalPreviewView({ pageSize, initialNow, initialFx }: {
     window.history.replaceState(null, "", `${window.location.pathname}?${params.toString()}`);
   };
 
+  const [openedRanking, setOpenedRanking] = useState(section === "assets");
+  useEffect(() => {
+    if (section === "assets") setOpenedRanking(true);
+  }, [section]);
+
   if (pageSize) return <AssetMarketCapRanking pageSize={pageSize} />;
 
   return (
     <div className="global-economy-page flex flex-col gap-6">
       <GlobalSectionNav section={section} onSelect={selectSection} />
-      <div key={section} className="global-section-panel">
-        {section === "assets" ? <AssetMarketCapRanking /> : section === "calendar" ? <MarketCalendarView initialNow={initialNow} /> : <FxConverter initial={initialFx} />}
-      </div>
+      {(openedRanking || section === "assets") && (
+        <div hidden={section !== "assets"} className="global-section-panel">
+          <AssetMarketCapRanking active={section === "assets"} />
+        </div>
+      )}
+      {section !== "assets" && (
+        <div key={section} className="global-section-panel">
+          {section === "calendar" ? <MarketCalendarView initialNow={initialNow} /> : <FxConverter initial={initialFx} />}
+        </div>
+      )}
     </div>
   );
 }

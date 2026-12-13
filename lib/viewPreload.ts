@@ -18,6 +18,7 @@ const loaders: Record<string, () => Promise<unknown>> = {
   earnings: () => import("@/components/views/EarningsCalendarView"),
   celebs: () => import("@/components/views/CelebsView"),
   trading: () => import("@/components/views/FeedView"),
+  "kline-archive": () => import("@/components/views/KlineArchiveView"),
   settings: () => import("@/components/views/SettingsView"),
   users: () => import("@/components/views/UsersView"),
   library: () => import("@/components/views/AssetLibraryView"),

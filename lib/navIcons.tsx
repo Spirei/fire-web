@@ -8,6 +8,7 @@ import { SubNavIcon } from "@/components/SettingsHeader";
  */
 export const NAV_ICONS: Record<string, React.ReactNode> = {
   "data-management": <SubNavIcon name="data-management" />,
+  "kline-archive": <SubNavIcon name="kline-archive" />,
  "system-overview":<IconLayoutDashboard size={18}/>,"background-tasks":<IconClipboardList size={18}/>,"backup-recovery":<IconDatabaseExport size={18}/>,"api-migration":<IconApi size={18}/>,
   "profile-home": (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-[17px] w-[17px]">

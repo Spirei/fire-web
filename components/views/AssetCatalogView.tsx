@@ -735,6 +735,7 @@ export default function AssetCatalogView({
           {selecting && (
             <label>
               <input
+                className="watch-checkbox"
                 type="checkbox"
                 aria-label="选择本页全部素材"
                 checked={

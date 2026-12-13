@@ -14,6 +14,7 @@ from .market_discovery_protocol import digest as fingerprint
 from .market_discovery_search import crypto, local, special
 from .market_discovery_service import Discovery
 from .profile_http import bounded_body
+from .public_discovery import NoPublishedDiscoveryResult
 from .public_stock_reference import add_listings
 from .security import digest
 
@@ -191,6 +192,10 @@ def mount_market_discovery(app,settings,authority,targets=None,transport=None):
         except HTTPException as exc:
             status=exc.status_code
             data={'code':50002 if status>=500 else status*100+1,'message':str(exc.detail)} if version else {'error':str(exc.detail),**({'items':[]} if kind=='top' else {})}
+            if kind == 'top' and isinstance(exc, NoPublishedDiscoveryResult):
+                data['errorCode'] = 'ranking_snapshot_unavailable'
+            elif kind == 'top' and status == 503:
+                data['errorCode'] = 'ranking_source_unavailable'
             return response(data,request,status)
 
     for version in (None,1,2):

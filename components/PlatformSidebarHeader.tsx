@@ -23,8 +23,9 @@ export default function PlatformSidebarHeader({ collapsed, onToggle, items, onSe
   const destinations = [
     ...items.map(item => ({
       ...item,
-      keywords: item.key === "data-management" ? "每日盈亏 日终 快照 备份 账本 更正 流水 持仓 导出 导入" : item.key,
-      group: item.key === "data-management" ? "管理" : "",
+      keywords: item.key === "data-management" ? "每日盈亏 日终 快照 备份 账本 更正 流水 持仓 导出 导入"
+        : item.key === "kline-archive" ? "历史 K 线 日线 富途 行情 补采 缺口" : item.key,
+      group: ["kline-archive", "data-management"].includes(item.key) ? "数据" : "",
       run: () => onSelect(item.key),
     })),
     { key: "profile-home", label: "个人主页", icon: NAV_ICONS["profile-home"], keywords: "头像 昵称 简介 请求统计 profile", group: "", run: () => onSettings("profile-home") },

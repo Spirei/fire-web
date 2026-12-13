@@ -2,7 +2,6 @@
 
 import { sourceSettingsPatch } from "@/lib/sourceSettingsPatch";
 import { useWorkspaceForeground } from "@/lib/useWorkspaceForeground";
-import PrivateKlineArchive from "@/components/PrivateKlineArchive";
 import MarketSourceSettings from "@/components/MarketSourceSettings";
 import Avatar from "@/components/Avatar";
 import { SESSION_PROOF, requestAdminProof } from "@/lib/adminProof";
@@ -54,7 +53,7 @@ import DeleteIcon from "@/components/DeleteIcon";
 import { useAssetIcons } from "@/lib/useAssetIcons";
 import { NAV_ICONS } from "@/lib/navIcons";
 import SafeAssetImage from "@/components/SafeAssetImage";
-import { withDataManagementTab } from "@/lib/workspaceRouting";
+import { withDataManagementTab, withKlineArchiveTab } from "@/lib/workspaceRouting";
 import MobileNavigationSettings from "@/components/MobileNavigationSettings";
 import type { BackupConfig } from "@/lib/backup";
 import { DEFAULT_HOLDING_COLUMNS } from "@/lib/holdingColumns";
@@ -168,7 +167,7 @@ function defaultAnchorFor(sub: SubKey): string {
 const SETTINGS_CATEGORIES = [
   { key: "account", label: "账号与安全", icon: "account", desc: "管理个人资料、密码和登录方式。", anchors: ["profile", "password", "totp", "passkeys", "authorizations", "passkey-config"] },
   { key: "website", label: "外观与网站", icon: "website", desc: "设置网站形象、配色与首页内容。", anchors: ["palette", "info", "appearance", "ticker", "nav", "app-nav", "mobile-nav"] },
-  { key: "investing", label: "投资与行情", icon: "stocks", desc: "管理券商、行情来源与金额显示。", anchors: ["groups", "market-badges", "currency-display", "trade", "quote-sources", "kline-archive", "sources", "source-reports", "source-icons", "source-content"] },
+  { key: "investing", label: "投资与行情", icon: "stocks", desc: "管理券商、行情来源与金额显示。", anchors: ["groups", "market-badges", "currency-display", "trade", "quote-sources", "sources", "source-reports", "source-icons", "source-content"] },
   { key: "services", label: "功能与模型", icon: "model", desc: "配置模型服务与内容更新。", anchors: ["translation", "trading-square"] },
   { key: "social", label: "通知与配置", icon: "social", desc: "配置企业微信、Telegram、飞书、QQ、Discord、WebPush 和邮件。", anchors: ["wechat", "telegram", "feishu", "qq", "discord", "webpush", "mail", "mail-templates"] },
   { key: "system", label: "数据与系统", icon: "data", desc: "管理备份、定时任务和账户数据。", anchors: ["cron", "backups", "danger", "delete-account"] },
@@ -750,7 +749,7 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
   function captureSettingsVersion(data: { revision?: number; privateRevision?: number }) {
     settingsVersion.current = Number.isSafeInteger(data.revision) && Number(data.revision) >= 0 ? { revision: data.revision!, ...(Number.isSafeInteger(data.privateRevision) ? {privateRevision:data.privateRevision} : {}) } : null;
   }
-  const [tabs, setTabs] = useState<TabConfig[]>(() => withDataManagementTab(initialSettings?.tabs ?? DEFAULT_TABS));
+  const [tabs, setTabs] = useState<TabConfig[]>(() => withKlineArchiveTab(withDataManagementTab(initialSettings?.tabs ?? DEFAULT_TABS)));
   const [stockGroups, setStockGroups] = useState<GroupConfig[]>(initialSettings?.groups ?? []);
   const [blockSaving, setBlockSaving] = useState<Record<string, boolean>>({});
   const [blockMsg, setBlockMsg] = useState<Record<string, { type: "ok" | "err"; text: string } | undefined>>({});
@@ -827,7 +826,7 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
           captureSettingsVersion(data);
           setSite({ ...DEFAULT_SETTINGS, ...data.settings, marketBadges: normalizeMarketBadges(data.settings.marketBadges), marketBadgesVisible: data.settings.marketBadgesVisible !== false });
           captureSaved(data.settings);
-          setTabs(withDataManagementTab(data.settings.tabs ?? DEFAULT_TABS));
+          setTabs(withKlineArchiveTab(withDataManagementTab(data.settings.tabs ?? DEFAULT_TABS)));
           setStockGroups(data.settings.groups ?? []);
           setGroupsLoaded(true);
           applyMarketBadges(data.settings.marketBadges, data.settings.marketBadgesVisible !== false);
@@ -1450,7 +1449,7 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
     const snapshot = lastSavedRef.current;
     if (snapshot) {
       setSite(snapshot.site);
-      setTabs(withDataManagementTab(snapshot.tabs));
+      setTabs(withKlineArchiveTab(withDataManagementTab(snapshot.tabs)));
       captureSaved(snapshot.site);
     }
     exitActiveEdit();
@@ -2458,11 +2457,6 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
             )}
 
             {/* ===== 股票设置：券商管理 ===== */}
-            {sub === "kline" && foreground && activeAnchor === "kline-archive" && (
-              <SettingsSection id="kline-archive" icon="kline-archive" title="行情数据库">
-                <PrivateKlineArchive key={user.id} ownerId={user.id} />
-              </SettingsSection>
-            )}
             {sub === "stocks" && isAdminUser && (
               <div className="flex flex-col gap-6">
                 <SettingsSection

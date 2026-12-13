@@ -29,7 +29,7 @@ export class WorkspaceBoundary extends Component<BoundaryProps, { failed: boolea
 }
 
 export function WorkspaceLoading() {
-  return <div className="workspace-view-loading" role="status" aria-label="加载页面">
+  return <div className="workspace-view-loading quiet-loading" role="status" aria-label="加载页面">
     <div aria-hidden="true"><span /><span /><span /></div>
   </div>;
 }

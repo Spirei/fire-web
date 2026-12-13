@@ -313,6 +313,7 @@ export default function PlatformBackups({ ownerId, buttonOnly = false, onClose, 
                   </p>
                   <label className="backup-key-confirmation">
                     <input
+                      className="watch-checkbox"
                       type="checkbox"
                       checked={saved}
                       onChange={(e) => setSaved(e.target.checked)}

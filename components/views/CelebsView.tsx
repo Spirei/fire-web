@@ -1565,7 +1565,7 @@ export default function CelebsView({
       {manageOpen && <CelebsManageModal onClose={() => setManageOpen(false)} onChanged={() => setRefreshKey((k) => k + 1)} />}
 
       {directoryError && <p role="alert" className="system-error">{directoryError}</p>}
-      {!celebs.length && <p role="status" className="py-12 text-center text-muted">{directoryLoading ? "正在读取名人持仓…" : "暂无已登记的名人持仓"}</p>}
+      {!celebs.length && <p role="status" className={`py-12 text-center text-muted${directoryLoading ? " quiet-loading" : ""}`}>{directoryLoading ? "正在读取名人持仓…" : "暂无已登记的名人持仓"}</p>}
       {/* 单行卡片：左侧数据，右侧圆环 */}
       <div className="flex flex-col gap-4">
         {celebs.map((c) => {

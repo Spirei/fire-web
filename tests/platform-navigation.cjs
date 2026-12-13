@@ -7,7 +7,7 @@ for (const ext of ['.ts','.tsx']) require.extensions[ext]=(module,file)=>module.
 const Navigation = require('../components/PlatformNavigation.tsx').default;
 const { PrefsProvider } = require('../lib/prefsContext.tsx');
 const items=[['holdings','账户资产'],['trading','动态内容'],['library','素材库'],['global','全球经济'],['users','用户管理'],['activities','日志'],['settings','设置']].map(([key,label])=>({key,label,icon:null}));
-function render(rows,prefs={}){ return renderToStaticMarkup(React.createElement(PrefsProvider,{initialPrefs:prefs},React.createElement(Navigation,{items:rows,activeKey:'holdings',onSelect(){},onSettings(){},onDrop(){},onDragStart(){},onDragEnd(){}}))); }
+function render(rows,prefs={},activeKey="holdings"){ return renderToStaticMarkup(React.createElement(PrefsProvider,{initialPrefs:prefs},React.createElement(Navigation,{items:rows,activeKey,onSelect(){},onSettings(){},onDrop(){},onDragStart(){},onDragEnd(){}}))); }
 const full=render(items);
 for(const label of ['投资','动态','资源','数据','管理','系统','个人'])assert(full.includes(`aria-label="${label}"`),label);
 assert.equal((full.match(/aria-expanded="false"/g)||[]).length,7);
@@ -19,10 +19,17 @@ assert(opened.includes('用户管理'));
 const ordinary=render(items.filter(item=>!['users','library','activities'].includes(item.key)));
 assert(!ordinary.includes('用户管理')&&!ordinary.includes('素材库'),'private destinations do not reappear after filtering');
 assert(!ordinary.includes('platform-group-management'),'empty groups are absent');
-const { legacyInvestmentLedgerDestination, withDataManagementTab, workspaceDestination, workspaceForPath }=require('../lib/workspaceRouting.ts');
+const { legacyInvestmentLedgerDestination, withDataManagementTab, withKlineArchiveTab, workspaceDestination, workspaceForPath }=require('../lib/workspaceRouting.ts');
 const managementTabs=withDataManagementTab(items.filter(item=>item.key!=='users'&&item.key!=='library'));
 const management=render(managementTabs,{'fire:platform-navigation-expanded':{management:true}});
-assert.match(management, /id="platform-group-management"[^>]*>.*aria-label="日志".*aria-label="数据管理"/);
+assert.match(management, /id="platform-group-management"[^>]*>[^]*?aria-label="日志"/);
+const dataTabs=withKlineArchiveTab(managementTabs);
+const dataSidebar=render(dataTabs,{},'kline-archive');
+const dataGroup=dataSidebar.match(/id="platform-group-data"[^>]*>([^]*?)<\/div>/)[1];
+assert.match(dataGroup,/aria-label="全球经济"[^]*aria-label="行情数据库" aria-current="page"[^]*aria-label="数据管理"/);
+assert.doesNotMatch(dataSidebar.match(/id="platform-group-management"[^>]*>([^]*?)<\/div>/)[1],/数据管理/);
+assert.equal(workspaceForPath('/kline-archive',dataTabs),'kline-archive');
+assert.equal(workspaceDestination('kline-archive',dataTabs,new Map(),'tab').url,'/kline-archive');
 assert.equal(withDataManagementTab(managementTabs),managementTabs,'a saved tab keeps its configured order');
 assert.equal(workspaceForPath('/data-management',managementTabs),'data-management');
 assert.equal(workspaceDestination('data-management',managementTabs,new Map(),'tab').url,'/data-management');
@@ -85,7 +92,7 @@ Module._load=function(id,parent,...rest){
 global.document={body:{},activeElement:null};global.HTMLElement=class{};
 try{
  const Search=require('../components/PlatformSidebarHeader.tsx').default;
- const props={collapsed:false,onToggle(){},ownerId:'fixture',admin:true,items:[{key:'users',label:'用户管理',icon:navigationIcons.users},{key:'data-management',label:'数据管理',icon:navigationIcons['data-management']}],onSelect:key=>selected.push(key),onSettings:(sub,anchor)=>selected.push([sub,anchor])};
+ const props={collapsed:false,onToggle(){},ownerId:'fixture',admin:true,items:[{key:'users',label:'用户管理',icon:navigationIcons.users},{key:'data-management',label:'数据管理',icon:navigationIcons['data-management']},{key:'kline-archive',label:'行情数据库',icon:navigationIcons['kline-archive']}],onSelect:key=>selected.push(key),onSettings:(sub,anchor)=>selected.push([sub,anchor])};
  const flatten=node=>Array.isArray(node)?node.flatMap(flatten):node&&typeof node==='object'?[node,...flatten(node.props?.children)]:[];
  const view=(extra={})=>{stateCursor=0;refCursor=0;return flatten(Search({...props,...extra}));};
  let tree=view();tree.find(n=>n.props?.['aria-label']==='搜索功能').props.onClick();tree=view();
@@ -99,6 +106,8 @@ try{
  assert.deepEqual(historyActions.at(-1),['record','市场色块']);assert.deepEqual(selected.at(-1),['stocks','market-badges']);
  searchStates=[true,'每日盈亏'];results=options(view({admin:false}));assert.equal(results.length,1);results[0].props.onClick();
  assert.equal(selected.at(-1),'data-management','the former settings search opens the new workspace');
+ searchStates=[true,'历史 K 线'];results=options(view({admin:false}));assert.equal(results.length,1);results[0].props.onClick();
+ assert.equal(selected.at(-1),'kline-archive','global search opens the sidebar workspace directly');
  searchStates=[true,'市场色块'];assert.equal(options(view({admin:false})).length,0,'ordinary users cannot search administrator settings');
  searchStates=[true,'不存在的功能'];tree=view();input=tree.find(n=>n.type==='input');input.props.onKeyDown({key:'Enter',nativeEvent:{isComposing:false},preventDefault(){}});assert.deepEqual(historyActions.at(-1),['record','不存在的功能']);
  input.props.onChange({target:{value:'正在输入'}});assert.deepEqual(historyActions.at(-1),['record','不存在的功能'],'typing never writes history');

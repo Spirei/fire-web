@@ -3,16 +3,17 @@
 import { useEffect, useRef, useState } from "react";
 import { showToast } from "@/lib/toast";
 import { Capsule } from "./Capsule";
+import MarketSourceIcon, { useMarketSourceIcons } from "./MarketSourceIcon";
 import { platformRequest, PlatformRequestError } from "@/lib/platformRequest";
 import { clientRequestId } from "@/lib/randomId";
 import { accountReadHeaders } from "@/lib/privateReadContext";
 
 export const MARKET_SOURCE_ORDER = ["futu", "tencent", "eastmoney", "yahoo"];
-const SOURCES: Record<string, { name: string; mark: string; detail: string }> = {
-  futu: { name: "富途", mark: "F", detail: "OpenD 行情" },
-  tencent: { name: "腾讯", mark: "Q", detail: "证券行情" },
-  eastmoney: { name: "东方财富", mark: "E", detail: "证券与指数行情" },
-  yahoo: { name: "Yahoo", mark: "Y", detail: "全球市场行情" }
+const SOURCES: Record<string, { name: string; detail: string }> = {
+  futu: { name: "富途", detail: "OpenD 行情" },
+  tencent: { name: "腾讯", detail: "证券行情" },
+  eastmoney: { name: "东方财富", detail: "证券与指数行情" },
+  yahoo: { name: "Yahoo", detail: "全球市场行情" }
 };
 type MarketResult = { state:string; code?:string; price?:number; message?:string; sourceTime?:string; observedAt?:string; session?:string };
 type Result = MarketResult & { market?: string; elapsedMs?: number; requestId?: string; markets?:Record<string,MarketResult> };
@@ -23,6 +24,7 @@ const priceKnown = (price:unknown):price is number => typeof price === "number" 
 const orderOf = (order?: string[]) => order?.length === 4 && new Set(order).size === 4 && order.every(key => SOURCES[key]) ? order : MARKET_SOURCE_ORDER;
 
 export default function MarketSourceSettings({ order, onSave, enabled = true, ownerId = "" }: { order?: string[]; enabled?: boolean; ownerId?:string; onSave: (order: string[]) => Promise<boolean> }) {
+  const icons = useMarketSourceIcons();
   const [items, setItems] = useState(() => orderOf(order));
   const [results, setResults] = useState<Record<string, Result>>({});
   const [saving, setSaving] = useState(false);
@@ -144,7 +146,7 @@ export default function MarketSourceSettings({ order, onSave, enabled = true, ow
         const source = SOURCES[key], result = results[key];
         return <li key={key} className={`market-source-row ${over === key && dragged !== key ? "is-drop-target" : ""} ${dragged === key ? "is-dragging" : ""}`} onDragOver={event => { if (!dragged || saving) return; event.preventDefault(); event.dataTransfer.dropEffect="move"; setOver(key); }} onDrop={event => { event.preventDefault(); if (dragged) void move(dragged,index); }}>
           <button type="button" className="market-source-grip" draggable={enabled && !saving} disabled={!enabled || saving} aria-label={`拖动${source.name}排序`} onDragStart={event => { event.dataTransfer.setData("text/plain",key); event.dataTransfer.effectAllowed="move"; setDragged(key); }} onDragEnd={() => { setDragged(null); setOver(null); }}><svg viewBox="0 0 12 20" width="10" height="18" fill="currentColor" aria-hidden="true">{[5,10,15].flatMap(y => [3,9].map(x => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.2"/>))}</svg></button>
-          <span className={`market-source-mark provider-${key}`} aria-hidden="true">{source.mark}</span>
+          <MarketSourceIcon source={key} src={icons[key]} className="market-source-mark" />
           <div className="market-source-copy"><div><strong>{source.name}</strong><span className="market-source-rank">{index === 0 ? "优先" : `备用 ${index}`}</span></div><small>{priceKnown(result?.price) ? `${result?.code} ${result?.market === "US" ? "$" : result?.market === "HK" ? "HK$" : result?.market === "KR" ? "₩" : "¥"}${result.price.toLocaleString("en-US",{maximumFractionDigits:4})}${SESSIONS[result?.session || ""] ? " · " + SESSIONS[result?.session || ""] : ""}` : result?.message || source.detail}</small>{result?.markets && <div className="market-source-markets" aria-label={`${source.name}分市场检测`}>{Object.entries(result.markets).filter(([market])=>MARKETS[market]).map(([market,value])=><span key={market} data-state={value.state} title={[value.code,priceKnown(value.price)?String(value.price):value.message,value.sourceTime || value.observedAt].filter(Boolean).join(" · ")}>{MARKETS[market]} <i/>{value.state==="available"?"可用":value.state==="unavailable"?"无报价":"待核对"}</span>)}</div>}</div>
           <div className="market-source-health" title={[result?.message,result?.observedAt && new Date(result.observedAt).toLocaleString("zh-CN",{hour12:false})].filter(Boolean).join(" · ")}><span data-state={result?.state ?? "untested"}><i/>{label(result?.state)}</span>{result?.elapsedMs != null && <small>{result.elapsedMs < 1000 ? `${result.elapsedMs} ms` : `${(result.elapsedMs/1000).toFixed(2)} s`}</small>}</div>
           <div className="market-source-actions"><Capsule size="sm" variant="secondary" type="button" disabled={!enabled || !loaded || result?.state === "testing"} onClick={() => void test(key)}>{result?.state === "unknown" ? "核对" : "检测"}</Capsule><div className="market-source-moves"><button type="button" aria-label={`${source.name}上移`} disabled={!enabled || saving || index === 0} onClick={() => void move(key,index-1)}>↑</button><button type="button" aria-label={`${source.name}下移`} disabled={!enabled || saving || index === items.length-1} onClick={() => void move(key,index+1)}>↓</button></div></div>

@@ -314,6 +314,20 @@ async def test_logged_in_shared_history_does_not_grant_collection(app, settings,
     assert await execute(a, await claim(a.db, uuid4(), kind="market.history"), fake) == "complete"
     a.clock = lambda: AT + timedelta(seconds=15)
     await tick(a, fake)
+    catalog_id = uuid4()
+    async with a.db.connection() as conn, conn.transaction():
+        await conn.execute(
+            "INSERT INTO asset_catalog_sources(id,actor_id,source_label,sha256,original_text,manifest,result) "
+            "VALUES(%s,%s,'synthetic',%s,'{}','{}','{}')",
+            (catalog_id, admin, "0" * 64),
+        )
+        await conn.execute(
+            "INSERT INTO asset_catalog_entries(id,type,market,code,name,source_id,material_state) "
+            "VALUES('stock:US:TEST','stock','US','TEST','合成证券',%s,'{}')",
+            (catalog_id,),
+        )
+        await conn.execute("UPDATE kline_items SET name='TEST' WHERE market='US' AND code='TEST'")
+    assert (await legacy.get(URL, params={"search": "合成证券"})).json()["items"][0]["name"] == "合成证券"
     await create_user(settings, "KlineReader", "Synthetic9Pass", role="user")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -331,6 +345,9 @@ async def test_logged_in_shared_history_does_not_grant_collection(app, settings,
         assert listing["sourceRevision"] == rev
         assert not {"quota", "directory", "config", "markets", "lastRun", "issues"} & listing.keys()
         assert len(listing["items"]) == 1
+        assert listing["items"][0]["name"] == "合成证券"
+        shared_search = (await peer.get(URL, params={"search": "合成证券"})).json()
+        assert shared_search["items"] == listing["items"]
         (total,) = listing["totals"]
         assert set(total) == {"market", "stored", "bars", "bytes", "last_update"}
         assert total["stored"] == 1 and total["bytes"] > 0 and total["last_update"]
@@ -341,6 +358,7 @@ async def test_logged_in_shared_history_does_not_grant_collection(app, settings,
             assert received.status_code == 200, received.text
             public = received.json()
             assert public["bars"] == (await legacy.get(URL + "/series", params=q)).json()["bars"]
+            assert public["item"]["name"] == "合成证券"
             assert "priority" not in public["item"] and "no-store" in received.headers["cache-control"]
         assert (await peer.post(URL, json=payload)).status_code == 403
         assert (await peer.post(URL + "/compare", json={**query, "year": 2026})).status_code == 403

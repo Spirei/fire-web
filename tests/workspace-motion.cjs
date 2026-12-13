@@ -45,7 +45,8 @@ assert.equal(h.timers.size + h.listeners.size, 0);
 h = harness({ loading: true });
 const cancel = h.start(); h.ready();
 assert.equal(h.calls.length, 3, 'offscreen and hidden modules are excluded');
-assert.deepEqual(h.calls.map(call => call.options.delay), [0, 35, 70]);
+assert.deepEqual(h.calls.map(call => call.options.delay), [0, 25, 50]);
+assert(h.calls.every(call=>call.frames.every(frame=>!('opacity' in frame))), 'no fade when opening a workspace');
 h.update();
 assert.equal(h.calls.length, 3, 'live data does not replay the entrance');
 cancel(); assert(h.calls.every(call => call.canceled));
@@ -56,8 +57,7 @@ h = harness(); h.start(); h.reduce();
 assert(h.calls.every(call => call.canceled), 'changing motion preference cancels in-flight work');
 assert.equal(h.listeners.size, 0);
 h = harness(); h.targets.length = 0; h.start();
-assert.equal(h.calls.length, 1);
-assert(!('transform' in h.calls[0].frames[0]), 'fallback cannot rebase fixed descendants');
+assert.equal(h.calls.length, 0, 'entire panels never fade');
 h = harness({ loading: true }); h.start(); [...h.timers.values()][0](); h.ready();
 assert.equal(h.calls.length, 0, 'bounded loading observer is cleaned after timeout');
 
@@ -112,3 +112,45 @@ assert.equal(charts[0].options.at(-1).series[1].name, '新基准');
 renderChart({ ...props, points: [] }); assert.equal(charts[0].cleared, true, 'empty data clears the previous curve');
 slots.forEach(slot => slot?.cleanup?.()); assert.equal(charts[0].disposed, true);
 console.log('PASS trend chart: retained canvas, correct series/data, reduced motion and cleanup');
+
+async function checkColdNavigation() {
+  const source = fs.readFileSync(require.resolve('../lib/workspaceOpen.ts'), 'utf8');
+  const timers = new Map();
+  let nextTimer = 0;
+  const context = { exports: {}, window: {
+    setTimeout(callback, delay) { assert.equal(delay,180); const id = ++nextTimer; timers.set(id, callback); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  }};
+  vm.runInNewContext(ts.transpileModule(source, {
+    compilerOptions: {module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText, context);
+  const open = context.exports.openWhenWorkspaceCodeIsReady;
+  const visits = [];
+  const begin = name => {
+    let resolve;
+    const code = new Promise(done => { resolve = done; });
+    const controller = new AbortController();
+    open(code, controller.signal, () => visits.push(name));
+    return { resolve, controller };
+  };
+  const quick = begin('quick');
+  assert.deepEqual(visits, []);
+  quick.resolve();
+  await Promise.resolve();
+  assert.deepEqual(visits, ['quick']);
+  assert.equal(timers.size, 0);
+
+  const outdated = begin('outdated');
+  outdated.controller.abort();
+  outdated.resolve();
+  await Promise.resolve();
+  assert.equal(timers.size, 0);
+  const slow = begin('slow');
+  [...timers.values()][0]();
+  slow.resolve();
+  await Promise.resolve();
+  assert.deepEqual(visits, ['quick','slow']);
+  assert.equal(timers.size, 0);
+  console.log('PASS cold navigation retains the previous panel, opens fast or at the deadline and cancels superseded opens');
+}
+checkColdNavigation().catch(error => { console.error(error); process.exitCode = 1; });

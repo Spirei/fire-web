@@ -474,7 +474,7 @@ export default function SystemView({
           {error}
         </p>
       )}
-      {!error && !overview && !migration && !tasks.length && <div className="system-initial-skeleton" role="status" aria-label="正在读取系统数据"><span /><span /><span /></div>}
+      {!error && !overview && !migration && !tasks.length && <div className="system-initial-skeleton quiet-loading" role="status" aria-label="正在读取系统数据"><span /><span /><span /></div>}
       {receipt && (
         <div className="system-receipt" role="status">
           {receipt.task

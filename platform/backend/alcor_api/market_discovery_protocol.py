@@ -288,7 +288,10 @@ def parse(raw,target,value,now):
     elif target.source=='companiesmarketcap':
         text=raw.decode('utf-8');rows=re.findall(r'<tr[^>]*>[\s\S]*?</tr>',text)
         for row in rows:
-            name=re.search(r'company-name">([^<]*)<',row);symbol=re.search(r'company-code"><span class="rank d-none"></span>([^<]*)<',row)
+            name = re.search(r'company-name">([^<]*)<', row)
+            # The provider now writes the row number inside the rank span.
+            # Retain recognition of archived pages with an empty hidden span.
+            symbol = re.search(r'company-code">\s*<span class="rank(?: d-none)?">[^<]*</span>\s*([^<]+)<', row)
             if not name or not symbol:continue
             code=html.unescape(symbol[1]).strip();name=html.unescape(name[1]).strip();type_='crypto' if re.search(r'<tr class="[^"]*crypto',row) else 'metal' if re.search(r'<tr class="[^"]*precious',row) else 'stock'
             if market=='ALL':

@@ -11,7 +11,21 @@ from .market_contract import ZONES, series_fingerprint
 from .market_history_evidence import bounded_history_read, load_history_evidence, verify_history_evidence
 from .security import lock_read_identity
 
-FIELDS = "market,code,name,listing_day,first_day,last_day,day_count,gaps"
+MATERIAL_NAME_JOIN = """
+LEFT JOIN LATERAL (
+    SELECT btrim(e.name) AS name FROM asset_catalog_entries e
+    WHERE e.type='stock' AND upper(e.market)=i.market
+      AND upper(e.code) IN (i.code, CASE WHEN i.market='HK' THEN ltrim(i.code, '0') ELSE i.code END)
+      AND NOT i.identity_conflict AND upper(btrim(i.name)) IN ('', i.code)
+      AND btrim(e.name)<>'' AND upper(btrim(e.name)) NOT IN (upper(e.code), i.code)
+      AND NOT EXISTS (
+          SELECT 1 FROM asset_catalog_tombstones t WHERE t.asset_id=e.id AND t.restored_at IS NULL
+      )
+    ORDER BY (upper(e.code)=i.code) DESC, e.created_at, e.id LIMIT 1
+) material ON true
+"""
+SYMBOL_NAME = "coalesce(CASE WHEN upper(btrim(i.name))<>i.code THEN nullif(btrim(i.name), '') END, material.name, '')"
+FIELDS = f"i.market,i.code,{SYMBOL_NAME} AS name,i.listing_day,i.first_day,i.last_day,i.day_count,i.gaps"
 
 
 async def plan_for_site(conn):
@@ -51,9 +65,9 @@ async def symbols(conn, plan, choice, term):
     # priority, pending codes, broker, job/queue timestamps or source diagnostics.
     return await (
         await conn.execute(
-            f"""SELECT {FIELDS} FROM kline_items WHERE owner_id=%s AND source_revision=%s
-      AND market=ANY(%s) AND day_count>0 AND NOT identity_conflict
-      AND (%s='' OR position(%s in upper(code||' '||name))>0)
+            f"""SELECT {FIELDS} FROM kline_items i {MATERIAL_NAME_JOIN}
+      WHERE owner_id=%s AND source_revision=%s AND market=ANY(%s) AND day_count>0
+      AND NOT identity_conflict AND (%s='' OR position(%s in upper(code||' '||{SYMBOL_NAME}))>0)
       ORDER BY market,code LIMIT 40""",
             (plan["owner_id"], choice[0], list(choice[1].markets), term, term),
         )
@@ -78,7 +92,7 @@ async def read_series(authority, viewer, market, symbol, source):
         key = plan["owner_id"], choice[0], market, symbol
         item = await (
             await conn.execute(
-                f"""SELECT {FIELDS} FROM kline_items WHERE owner_id=%s
+                f"""SELECT {FIELDS} FROM kline_items i {MATERIAL_NAME_JOIN} WHERE owner_id=%s
           AND source_revision=%s AND market=%s AND code=%s AND day_count>0 AND NOT identity_conflict""",
                 key,
             )

@@ -34,15 +34,10 @@ export function animateWorkspaceEntrance(panel: HTMLElement) {
         return Math.abs(left.top - right.top) > 24 ? left.top - right.top : left.left - right.left;
       }).slice(0, 8);
 
-    if (!targets.length) {
-      // Opacity only: a root transform would change the containing block of fixed children.
-      animations.push(panel.animate([{ opacity: .65 }, { opacity: 1 }], { duration: 180, easing: "ease-out" }));
-    } else {
-      targets.forEach((element, index) => animations.push(element.animate(
-        [{ opacity: .4, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }],
-        { duration: 280, delay: Math.min(index * 35, 105), easing: "cubic-bezier(.22,1,.36,1)", fill: "backwards" }
-      )));
-    }
+    targets.forEach((element, index) => animations.push(element.animate(
+      [{ transform: "translateY(4px)" }, { transform: "none" }],
+      { duration: 180, delay: Math.min(index * 25, 75), easing: "cubic-bezier(.22,1,.36,1)", fill: "backwards" }
+    )));
   }
 
   preference.addEventListener("change", onPreference);

@@ -4,6 +4,7 @@ type WorkspaceRoute = { key:string; url?:string };
 export type WorkspaceVisit = "tab"|"link"|"history";
 
 export const DATA_MANAGEMENT_TAB = { key: "data-management", label: "数据管理", url: "/data-management" } as const;
+export const KLINE_ARCHIVE_TAB = { key: "kline-archive", label: "行情数据库", url: "/kline-archive" } as const;
 export const ACCOUNT_ASSETS_PATH = "/holdings";
 
 export function legacyInvestmentLedgerDestination(query: URLSearchParams, tabs: readonly WorkspaceRoute[]) {
@@ -18,6 +19,16 @@ export function withDataManagementTab(tabs: TabConfig[]): TabConfig[] {
   const afterLogs = tabs.findIndex(tab => tab.key === "activities") + 1;
   const index = afterLogs || tabs.length;
   return [...tabs.slice(0, index), DATA_MANAGEMENT_TAB, ...tabs.slice(index)];
+}
+
+export function withKlineArchiveTab(tabs: TabConfig[]): TabConfig[] {
+  if (tabs.some(tab => tab.key === KLINE_ARCHIVE_TAB.key)) {
+    return tabs.map(tab => tab.key === KLINE_ARCHIVE_TAB.key ? { ...tab, ...KLINE_ARCHIVE_TAB } : tab);
+  }
+  // Move the data tools together on the first visit. Honor later saved ordering.
+  const management = tabs.find(tab => tab.key === DATA_MANAGEMENT_TAB.key);
+  const remaining = tabs.filter(tab => tab.key !== DATA_MANAGEMENT_TAB.key);
+  return [...remaining, KLINE_ARCHIVE_TAB, ...(management ? [management] : [])];
 }
 
 /** Match the longest owning route; a detail URL belongs to the same retained page. */

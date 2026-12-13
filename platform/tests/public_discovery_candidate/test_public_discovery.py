@@ -333,3 +333,28 @@ async def test_public_amount_ranking_retains_ten_original_quote_facts_and_rechec
         for table in ('market_facts','market_source_configs','market_discovery_pages'):
             assert not await(await conn.execute(f'SELECT 1 FROM {table}')).fetchone()
     assert scanner.calls==3
+
+
+@pytest.mark.parametrize("rank_span", ['<span class="rank d-none"></span>', '<span class="rank">1</span> '])
+def test_market_cap_provider_rank_markup(rank_span):
+    from datetime import UTC, datetime
+
+    from alcor_api.market_discovery_protocol import parse
+
+    raw = f"""<table><tbody><tr><td>1</td><td><div class="company-name">Sample &amp; Co</div>
+      <div class="company-code">{rank_span} SAMPLE</div></td>
+      <td data-sort="1000000">$1 M</td><td data-sort="1000">$10</td>
+      <td data-sort="-125">-1.25%</td></tr></tbody></table>""".encode()
+    target = Target("market-cap-test", "companiesmarketcap", "companiesmarketcap.com", ("8.8.8.8",), True)
+    result = parse(raw, target, {"kind": "top", "market": "ALL"}, datetime(2026, 12, 13, tzinfo=UTC))
+    item, = result["items"]
+    assert (item["code"], item["name"], item["marketCap"], item["price"], item["changePct"]) == (
+        "SAMPLE", "Sample & Co", 1000000, 10, -1.25,
+    )
+
+
+async def test_top_without_authorized_observation_reports_missing_snapshot(client):
+    response = await client.get("/api/top-stocks?market=ALL")
+    assert response.status_code == 503
+    assert response.json()["errorCode"] == "ranking_snapshot_unavailable"
+    assert response.json()["items"] == []

@@ -8644,7 +8644,12 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   version: "v0.1.103", date: "2026-12-13", summary: "新增行情数据库并扩充券商和市场图标",
   software: V0_1_102_ENTRY.software.map(item => ({ ...item, version: "v0.1.103" })),
   changes: [
-    { title: "行情数据库", desc: "登录后可查看美股、港股和 A 股日线与历史缺口，管理员可按富途额度安排补采。", kind: "feature" },
+    { title: "行情数据库", desc: "从左侧「数据」打开独立页面，查看美股、港股和 A 股日线与历史缺口，管理员可按富途额度安排补采。", kind: "feature" },
+    { title: "侧栏数据管理", desc: "数据管理移到左侧「数据」分组，与行情数据库相邻。", kind: "feature" },
+    { title: "页面切换", desc: "保留已读取的页面内容，减少侧栏切换、后台刷新和返回页面时闪现的加载提示。", kind: "fix" },
+    { title: "市值排行", desc: "兼容来源站新版榜单格式，切换分区时保留已读取的榜单。", kind: "fix" },
+    { title: "时间与排序下拉", desc: "补采时间的时钟按钮与手机持仓排序沿用站内下拉菜单，补采计划复用现有复选框。", kind: "fix" },
+    { title: "行情图标与证券名称", desc: "行情源复用素材库图标，行情数据库的证券名称与市场代码分两行显示。", kind: "fix" },
     { title: "素材库图标", desc: "新增 41 家国内券商的高清图标，9 个市场可复用对应旗帜。", kind: "feature" },
     { title: "旗帜中文名", desc: "国家和地区旗帜显示中文名称，保留原代码并支持中文搜索。", kind: "fix" },
   ],

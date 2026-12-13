@@ -50,6 +50,11 @@ class PublicDiscoveryPolicy:
     def fingerprint(self):return digest(asdict(self))
 
 
+class NoPublishedDiscoveryResult(HTTPException):
+    def __init__(self):
+        super().__init__(503, '公共发现许可或已观察结果不可用')
+
+
 class PublicDiscovery:
     def __init__(self,db,policies=(),targets=(),*,policy_provider=None,target_provider=None,transport=None,quote_authority=None):
         self.db,self.policies,self.targets=db,tuple(policies),tuple(targets)
@@ -265,7 +270,7 @@ class PublicDiscovery:
                 metadata={key:final[key] for key in ('revision','source','observedAt')}
                 published={k:v for k,v in observed.items() if k not in ('publicQuoteEvidence','publicQuoteFacts')}
                 choices[license_id]=(metadata,p,published)
-            if not choices:raise HTTPException(503,'公共发现许可或已观察结果不可用')
+            if not choices:raise NoPublishedDiscoveryResult()
             if len(choices)!=1 and value['kind']!='indices':raise HTTPException(409,'公共发现存在多个来源，未自动选择')
             final,p,observed=next(iter(choices.values()))
             if value['kind']=='indices' and len(choices)>1:

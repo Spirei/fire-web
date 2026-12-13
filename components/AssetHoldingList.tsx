@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import AppModal from "./AppModal";
+import AppSelect from "./AppSelect";
 import { HOLDING_COLUMN_LABELS, type HoldingColumnKey } from "@/lib/holdingColumns";
 import { marketMeta, type StockRecord } from "@/lib/types";
 
@@ -24,8 +25,18 @@ export default function AssetHoldingList({ records, columns, cell, currency, sor
   const columnLabel = (record: StockRecord, key: HoldingColumnKey) => `${HOLDING_COLUMN_LABELS[key]}${key === "price" || key === "cost" ? ` · ${marketMeta(record.market).code}` : ""}`;
   return <div className="asset-mobile-holdings">
     <div className="asset-mobile-list-caption"><span>金额 · {currency}</span><div className="asset-mobile-sort">
-      <select aria-label="持仓排序指标" value={sort?.key || ""} onChange={event => onSort((event.target.value || null) as HoldingColumnKey | null)}><option value="">默认排序</option>{sort && !columns.includes(sort.key) && <option value={sort.key}>{HOLDING_COLUMN_LABELS[sort.key]}</option>}{columns.map(key => <option key={key} value={key}>{HOLDING_COLUMN_LABELS[key]}</option>)}</select>
-      {sort && <button type="button" onClick={() => onSort(sort.key)} aria-label={sort.dir === "desc" ? "切换为升序" : "切换为降序"}>{sort.dir === "desc" ? "↓" : "↑"}</button>}
+      <AppSelect
+        ariaLabel="持仓排序指标"
+        className="asset-mobile-sort-trigger"
+        value={sort?.key ?? ""}
+        onChange={value => onSort((value || null) as HoldingColumnKey | null)}
+        options={[
+          { value: "", label: "默认排序" },
+          ...(sort && !columns.includes(sort.key) ? [sort.key, ...columns] : columns)
+            .map(key => ({ value: key, label: HOLDING_COLUMN_LABELS[key] })),
+        ]}
+      />
+      {sort && <button type="button" className="asset-mobile-sort-direction" onClick={() => onSort(sort.key)} aria-label={sort.dir === "desc" ? "切换为升序" : "切换为降序"}>{sort.dir === "desc" ? "↓" : "↑"}</button>}
     </div></div>
     {records.map(record => {
       const open = expanded === record.id;

@@ -84,8 +84,17 @@ let data = {
 (async () => {
   const result = await build({
     stdin: {
-      contents:
-        'import {createRoot} from "react-dom/client";import Panel from "./components/PrivateKlineArchive";createRoot(document.querySelector("main")).render(<Panel ownerId="ui-demo"/>);',
+      contents: `import {useState} from "react";
+import {createRoot} from "react-dom/client";
+import Panel from "./components/views/KlineArchiveView";
+import Ranking from "./components/views/GlobalPreviewView";
+import {WorkspaceActiveContext} from "./lib/workspacePanel";
+function Shell() {
+  const [active,setActive]=useState(true);
+  Object.assign(window,{setArchiveActive:setActive});
+  return <WorkspaceActiveContext.Provider value={active}><Panel ownerId="ui-demo"/></WorkspaceActiveContext.Provider>;
+}
+createRoot(document.querySelector("main")).render(location.search ? <Ranking pageSize={5}/> : <Shell/>);`,
       resolveDir: root,
       loader: "tsx",
     },
@@ -107,8 +116,13 @@ let data = {
     const icons = process.env.KLINE_ASSETS
       ? JSON.parse(require("node:fs").readFileSync(process.env.KLINE_ASSETS, "utf8"))
       : {};
-    const deployments = items.map((i) => ({ ...i, type: "stock", url: icons[i.code] })).filter((v) => v.url);
-    let member = false;
+    const fixtureIcon =
+      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'%3E%3Ccircle cx='15' cy='15' r='14' fill='%23765bd6'/%3E%3C/svg%3E";
+    const deployments = items.map((i) => ({ ...i, type: "stock", url: icons[i.code] || fixtureIcon }));
+    const brokerAssets = ["富途证券", "东方财富"].map((name) => ({ type: "broker", name, url: fixtureIcon }));
+    let member = false,
+      seriesHold,
+      rankFailure = "";
     await page.route("**/*", async (route) => {
       const req = route.request(),
         u = new URL(req.url());
@@ -123,31 +137,73 @@ let data = {
         body {margin:0;padding:28px 38px;background:#f6f8f9;font:14px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#162e34}
         header {display:flex;align-items:center;justify-content:space-between;margin-bottom:22px}h1{font-weight:650;font-size:22px;margin:3px 0}
         header small {font-size:12px;color:#718288}body.dark {background:#101a1c;color:#effaf7}body.dark small{color:#97b5b2}
+        .app-select-menu {position:fixed;z-index:12000;overflow:auto;background:white}
+        .app-select-menu button {display:block;min-height:36px;width:100%}
+        .sr-only {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
         @media(max-width:600px){body{padding:16px}h1{font-size:18px}}
       </style><header><div><h1>历史 K 线</h1></div></header><main></main></html>`,
         });
       if (u.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
+      if (u.pathname === "/api/top-stocks") {
+        if (rankFailure === "gateway") return route.fulfill({ status: 503, json: { error: "上游短暂超时" } });
+        if (rankFailure === "source")
+          return route.fulfill({ status: 503, json: { errorCode: "ranking_snapshot_unavailable", items: [] } });
+        return route.fulfill({
+          json: {
+            updatedAt: when,
+            items: [
+              {
+                market: "US",
+                code: "BABA",
+                name: "Fixture Inc",
+                marketCap: 1000000000,
+                price: 50,
+                changePct: null,
+                type: "stock",
+                logo: "",
+              },
+            ],
+          },
+        });
+      }
       if (u.pathname === "/api/assets") {
         const assets =
           u.searchParams.get("type") === "market"
             ? markets
                 .map((m) => ({ type: "market", market: m.market, code: m.market, url: icons[m.market] }))
                 .filter((v) => v.url)
-            : deployments;
+            : u.searchParams.get("type") === "broker"
+              ? brokerAssets
+              : deployments;
         return route.fulfill({ json: { assets } });
       }
       if (u.pathname.startsWith("/uploads/asset/market/")) return route.fulfill({ status: 404 });
+      if (u.pathname === "/api/kline") return route.fulfill({ json: { closes: [42, 43, 44, 45, 48, 50] } });
+      if (u.pathname === "/api/rates" || u.pathname.startsWith("/api/assets/images/")) {
+        return u.pathname === "/api/rates"
+          ? route.fulfill({ json: { base: "USD", rates: { USD: 1 }, quoted: ["USD"], updatedAt: 1 } })
+          : route.fulfill({ status: 404 });
+      }
+      if (!u.pathname.startsWith("/api/fire/kline-archive")) {
+        errors.push("Unexpected path " + u.pathname);
+        return route.fulfill({ status: 404 });
+      }
       if (req.headers()["x-alcor-expected-account"] !== data.owner) errors.push("missing identity");
-      if (u.pathname.endsWith("/series"))
+      if (u.pathname.endsWith("/series")) {
+        if (seriesHold) await seriesHold;
         return route.fulfill({
           json: {
-            item: items.find((i) => i.code === u.searchParams.get("code")),
+            item:
+              u.searchParams.get("code") === "BABA"
+                ? { ...items[0], name: "" }
+                : items.find((i) => i.code === u.searchParams.get("code")),
             bars,
             count: bars.length,
             first: bars[0].d,
             last: bars.at(-1).d,
           },
         });
+      }
       if (u.pathname.endsWith("/compare"))
         return route.fulfill({ json: { through: dates.at(-1), onlyYahoo: [dates[10]], onlyLocal: [] } });
       if (req.method() === "POST") {
@@ -157,7 +213,13 @@ let data = {
           data = {
             ...data,
             revision: data.revision + 1,
-            config: { ...data.config, duration: body.duration, enabled: body.enabled },
+            config: {
+              ...data.config,
+              startMinute: body.startMinute,
+              duration: body.duration,
+              enabled: body.enabled,
+              opportunistic: body.opportunistic,
+            },
           };
         return route.fulfill({ json: { revision: data.revision, requestId: body.requestId } });
       }
@@ -193,21 +255,51 @@ let data = {
         await page.screenshot({ path: path.join(out, name + ".png"), fullPage: true, animations: "disabled" });
       }
     };
+    await page.getByRole("heading", { name: "行情数据库", exact: true }).waitFor();
+    assert.equal(await page.getByRole("dialog").count(), 0, "archive opens as the workspace itself");
     await page.getByText("市场覆盖").waitFor();
+    const sources = page.locator('section[aria-label="行情源"]');
+    for (const name of ["富途", "腾讯", "东方财富"]) {
+      const logo = sources
+        .locator("div")
+        .filter({ has: page.getByText(name, { exact: true }) })
+        .locator("img");
+      await logo.first().waitFor();
+    }
+    assert.equal(await sources.getByText(/^[FQEY]$/).count(), 0);
     await snap("06-归档总览");
     await button("更新计划").click();
     await page.getByText("启用计划", { exact: true }).waitFor();
     await page.getByText("富途历史额度").waitFor();
     await snap("07-更新计划");
+    const startTime = page.getByLabel("开始时间", { exact: true });
+    await button("选择时间").scrollIntoViewIfNeeded();
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    await button("选择时间").click();
+    const timeOptions = page.getByRole("listbox", { name: "选择时间" });
+    await timeOptions.waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    assert.equal(await startTime.inputValue(), "08:35");
+    await startTime.fill("08:37");
+    const opportunistic = page.getByRole("checkbox", { name: "日常使用时顺带补齐已请求过的证券" });
+    const wasChecked = await opportunistic.isChecked();
+    await page.getByText("日常使用时顺带补齐已请求过的证券", { exact: true }).click();
+    assert.equal(await opportunistic.isChecked(), !wasChecked);
     await page.getByLabel("补采时长", { exact: false }).fill("40");
     await button("保存计划").click();
-    await page.getByText(/08:30–09:10/).waitFor();
+    await page.getByText(/08:37–09:17/).waitFor();
+    assert.equal(writes[0].startMinute, 517);
     assert.equal(writes[0].duration, 40);
+    assert.equal(writes[0].opportunistic, !wasChecked);
     assert.equal(writes[0].dailyLimit, null);
     assert.equal(await button("任务").count(), 0);
     assert.equal(await page.getByText("富途历史额度").count(), 0);
     await button("证券详情").click();
     await page.getByRole("button", { name: /阿里巴巴/ }).click();
+    await page.getByRole("heading", { name: /阿里巴巴.*US.*BABA/ }).waitFor();
     await button("月 K").click();
     assert.equal(await page.locator("svg[role=img] g").count(), new Set(bars.map((b) => b.d.slice(0, 7))).size);
     await button("年 K").click();
@@ -249,6 +341,19 @@ let data = {
     await button("年 K").click();
     assert.equal(await page.locator("svg[role=img] g").count(), 28);
     await page.getByText("1999-12-31", { exact: true }).waitFor();
+    // Retain loaded candles and the selected period during refresh and workspace return.
+    let releaseSeries;
+    seriesHold = new Promise((resolve) => {
+      releaseSeries = resolve;
+    });
+    await button("刷新").click();
+    assert.equal(await button("年 K").getAttribute("aria-pressed"), "true");
+    await page.evaluate(() => window.setArchiveActive(false));
+    await page.evaluate(() => window.setArchiveActive(true));
+    assert.equal(await button("年 K").getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator("svg[role=img] g").count(), 28);
+    seriesHold = undefined;
+    releaseSeries();
     member = true;
     await button("刷新").click();
     await button("手动补齐").waitFor({ state: "detached" });
@@ -264,8 +369,23 @@ let data = {
     await page.getByText("各市场收录").waitFor();
     assert.equal(await button("更新计划").count(), 0);
     assert.equal(await page.getByText("富途历史额度").count(), 0);
+    await page.goto(url + "?ranking");
+    for (const f of result.outputFiles) if (f.path.endsWith(".css")) await page.addStyleTag({ content: f.text });
+    await page.addScriptTag({ content: result.outputFiles.find((f) => f.path.endsWith(".js")).text });
+    await page.getByText("Fixture Inc", { exact: true }).waitFor();
+    rankFailure = "gateway";
+    await button("重新读取榜单").click();
+    await page.getByText(/正在显示上次读取的快照/).waitFor();
+    assert.equal(await page.getByText("Fixture Inc", { exact: true }).count(), 1);
+    rankFailure = "source";
+    await button("重新读取榜单").click();
+    await page.getByText("暂无市值快照", { exact: true }).waitFor();
+    assert.equal(await page.getByText("Fixture Inc", { exact: true }).count(), 0);
+    rankFailure = "";
+    await button("重新读取").click();
+    await page.getByText("Fixture Inc", { exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    console.log("PASS archive controls, daily periods, explicit comparison, owner headers and small screen");
+    console.log("PASS archive workspace, chart retention, role boundaries and ranking failures/recovery");
   } finally {
     await browser.close();
   }

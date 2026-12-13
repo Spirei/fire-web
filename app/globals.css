@@ -821,14 +821,14 @@ html[data-platform-reduced="true"] .site-pixel-tile { display: none; }
 /* Keep React state, not an invisible layout box. This also works without content-visibility. */
 .workspace-load-error { padding:24px; border:1px solid rgb(var(--site-edge)); border-radius:16px; background:rgb(var(--site-surface)); color:rgb(var(--site-ink)); }
 .workspace-load-error > p { font-size:14px; }
-.workspace-view-loading { min-height:260px; padding:12px 4px; animation:workspace-loading-reveal .12s ease-out .16s both; }
+.workspace-view-loading { min-height:260px; padding:12px 4px; }
+.quiet-loading { visibility:hidden; animation:loading-indicator-show 0s 240ms forwards; }
+@keyframes loading-indicator-show { to { visibility:visible; } }
 .workspace-view-loading > div { display:grid; gap:24px; padding-top:12px; }
 .workspace-view-loading span { display:block; height:16px; width:80%; border-radius:8px; background:rgb(var(--site-ink) / .06); }
 .dark .workspace-view-loading span { background:rgb(var(--site-ink) / .08); }
 .workspace-view-loading span:nth-child(2) { width:58%; }
 .workspace-view-loading span:nth-child(3) { width:70%; }
-@keyframes workspace-loading-reveal { from { opacity:0; } to { opacity:1; } }
-@media(prefers-reduced-motion:reduce) { .workspace-view-loading { animation-duration:0s; } }
 .workspace-load-error > p + p { margin-top:8px; color:rgb(var(--site-ink) / .6); }
 .workspace-load-error > button { margin-top:16px; border:1px solid rgb(var(--site-edge)); border-radius:999px; padding:8px 16px; }
 
@@ -3796,10 +3796,7 @@ html.dark .watch-import-target {
 .dark .global-section-button:hover .global-section-icon { color:#a6b0bf; }
 .dark .global-section-button.is-active .global-section-icon { color:#78b7f5; }
 .dark .global-section-button.is-active::after { background:#78b7f5; }
-.global-section-panel { min-width:0; animation:global-section-panel-in .2s cubic-bezier(.22,1,.36,1); }
-
-/* 只做透明度过渡，避免切换栏目时造成布局偏移。 */
-@keyframes global-section-panel-in { from { opacity:0; } to { opacity:1; } }
+.global-section-panel { min-width:0; }
 
 .fx-converter-card {
   display: grid;
@@ -5692,8 +5689,8 @@ button.PhotoView-Slider__toolbarIcon {
   .asset-mobile-list-caption { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:12px 20px 4px; font-size:11px; color:rgb(var(--site-ink) / .55); }
   .asset-mobile-list-caption > span { flex:none; white-space:nowrap; }
   .asset-mobile-sort { display:flex; align-items:center; justify-content:flex-end; gap:4px; flex:1; min-width:0; }
-  .asset-mobile-sort select { flex:1; min-width:0; max-width:150px; min-height:40px; padding:8px; border-radius:12px; background:rgb(var(--site-surface)); color:rgb(var(--site-ink)); font-size:12px; }
-  .asset-mobile-sort button { flex:none; width:40px; height:40px; border-radius:12px; color:rgb(var(--site-ink)); font-size:18px; }
+  .asset-mobile-sort .asset-mobile-sort-trigger { flex:1; min-width:0; max-width:150px; min-height:40px; padding:8px; border-radius:12px; background:rgb(var(--site-surface)); color:rgb(var(--site-ink)); font-size:12px; }
+  .asset-mobile-sort .asset-mobile-sort-direction { flex:none; width:40px; height:40px; border-radius:12px; color:rgb(var(--site-ink)); font-size:18px; }
   .asset-mobile-holding + .asset-mobile-holding { border-top:1px solid rgb(var(--site-edge)); }
   .asset-mobile-holding-trigger { display:grid; grid-template-columns:minmax(0,1fr) 18px; align-items:center; gap:14px 8px; width:100%; padding:18px 20px; text-align:left; }
   .asset-mobile-holding-identity,.asset-mobile-holding-identity > span { min-width:0; }
@@ -7489,11 +7486,9 @@ button.asset-image-control{cursor:pointer}.asset-image-control.is-card{width:80p
 .market-source-row.is-dragging { opacity:.48; }
 .market-source-grip { display:flex; flex:none; padding:6px 2px; color:#9aa2ad; cursor:grab; }
 .market-source-grip:active { cursor:grabbing; }
-.market-source-mark { display:grid; place-items:center; flex:none; width:42px; height:42px; border-radius:13px; font-size:20px; font-weight:750; }
-.market-source-mark.provider-futu { background:#fff3e4; color:#c77614; }
-.market-source-mark.provider-tencent { background:#eaf5ff; color:#2673a9; }
-.market-source-mark.provider-eastmoney { background:#fff0ed; color:#be593f; }
-.market-source-mark.provider-yahoo { background:#f3edff; color:#7950bd; }
+.market-source-mark { display:grid; place-items:center; flex:none; width:42px; height:42px; border-radius:13px; overflow:hidden; }
+.market-source-image { object-fit:contain; }
+.market-source-yahoo { color:light-dark(#681cc8,#bd99fa); }
 .market-source-copy { min-width:0; flex:1; }
 .market-source-copy>div { display:flex; align-items:center; gap:8px; }
 .market-source-copy strong { color:#242a33; font-size:14px; font-weight:650; }
@@ -7524,17 +7519,13 @@ button.asset-image-control{cursor:pointer}.asset-image-control.is-card{width:80p
 .dark .market-source-markets [data-state=available] { color:#5cc6a8; }
 .dark .market-source-markets [data-state=unavailable] { color:#d3ad69; }
 .dark .market-source-rank { background:#2e343e; color:#a7afbb; }
-.dark .market-source-mark.provider-futu { background:#3c3023; color:#eeb467; }
-.dark .market-source-mark.provider-tencent { background:#233344; color:#8dbce7; }
-.dark .market-source-mark.provider-eastmoney { background:#402c29; color:#e7a18d; }
-.dark .market-source-mark.provider-yahoo { background:#342a46; color:#bea0e8; }
 .dark .market-source-health [data-state=available] { color:#5cc6a8; }
 .dark .market-source-health [data-state=connected] { color:#79bce0; }
 .dark .market-source-health [data-state=unavailable],.dark .market-source-health [data-state=unknown],.dark .market-source-health [data-state=partial] { color:#d3ad69; }
 .dark .market-source-moves button:hover:not(:disabled) { background:#343c48; }
 @media(max-width:480px) {
  .market-source-row { padding:12px 9px; gap:8px; border-radius:15px; flex-wrap:wrap; }
- .market-source-mark { width:34px; height:34px; border-radius:10px; font-size:17px; }
+ .market-source-mark { width:34px; height:34px; border-radius:10px; }
  .market-source-copy strong { font-size:13px; }
  .market-source-rank { font-size:8px; }
  .market-source-health { min-width:60px; font-size:10px; }
