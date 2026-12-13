@@ -250,6 +250,11 @@ async def inspect_series(conn, item, days):
         gaps,
         sum(r["nbytes"] for r in raw),
         max((r["observed"] for r in raw), default=None),
+        (
+            len({d - timedelta(days=d.weekday()) for d in seen}),
+            len({(d.year, d.month) for d in seen}),
+            len({d.year for d in seen}),
+        ),
     )
 
 

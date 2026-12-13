@@ -8645,6 +8645,7 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   software: V0_1_102_ENTRY.software.map(item => ({ ...item, version: "v0.1.103" })),
   changes: [
     { title: "行情数据库", desc: "从左侧「数据」打开独立页面，查看美股、港股和 A 股日线与历史缺口，管理员可按富途额度安排补采。", kind: "feature" },
+    { title: "行情数据库独立页和分页", desc: "证券详情和已归档按市场筛选并由服务端分页。已归档支持日历查询与分周期统计，页面可从工作区独立打开。", kind: "feature" },
     { title: "侧栏数据管理", desc: "数据管理移到左侧「数据」分组，与行情数据库相邻。", kind: "feature" },
     { title: "页面切换", desc: "侧栏切换等目标页面代码就绪后再切换，刷新和返回保留已读内容，读取期间不闪现加载提示。", kind: "fix" },
     { title: "市值排行", desc: "兼容来源站新版榜单格式，切换分区时保留已读取的榜单。", kind: "fix" },

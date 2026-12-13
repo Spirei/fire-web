@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   IconClock,
+  IconArrowLeft,
+  IconArrowUpRight,
   IconGauge,
   IconRefresh,
   IconAdjustmentsHorizontal,
@@ -12,6 +14,7 @@ import { platformRequest, PlatformRequestError } from "@/lib/platformRequest";
 import { accountReadHeaders } from "@/lib/privateReadContext";
 import { clientRequestId } from "@/lib/randomId";
 import AppSelect from "@/components/AppSelect";
+import { KlineArchiveRecords, KlineMarketSelect, KlinePager, useKlinePage, type CatalogueItem, type ArchiveFilter } from "@/components/KlineArchiveControls";
 import MarketIcon from "@/components/MarketIcon";
 import MarketSourceIcon, { useMarketSourceIcons } from "@/components/MarketSourceIcon";
 import { FlatCheckbox } from "@/components/HoldingColumnManager";
@@ -152,6 +155,17 @@ function SecurityName({ item, icons }: { item: Target; icons: Record<string, str
   );
 }
 
+function CollectionSource({ label, providers }: { label:string; providers?: Record<string,string> }) {
+  const icons = useMarketSourceIcons();
+  const labels = {futu:"富途",yahoo:"Yahoo",tencent:"腾讯",eastmoney:"东方财富"};
+  return <AppSelect ariaLabel={label} className={s.marketFilter} value="futu" onChange={()=>{}}
+    options={Object.entries(labels).map(([value,name])=>({
+      value, disabled:value!=="futu",
+      label:value==="futu" ? name : name+" · "+(providers?.[value] ?? "未接入"),
+      icon:<MarketSourceIcon source={value} src={icons[value]} className={s.providerIcon}/>,
+    }))}/>;
+}
+
 function Sources({
   data,
   added,
@@ -237,6 +251,10 @@ function Sources({
 function Candles({ series }: { series: Series }) {
   const [period, setPeriod] = useState(0);
   const [offset, setOffset] = useState(0);
+  const [zoom, setZoom] = useState<number | null>(null);
+  const chart = useRef<SVGSVGElement>(null);
+  const contacts = useRef(new Map<number,number>());
+  const gesture = useRef<{ end:number; count:number; start:number; distance:number } | null>(null);
   const [focus, setFocus] = useState<number | null>(null);
   const [cursorY, setCursorY] = useState(0);
   const bars = useMemo(() => {
@@ -264,9 +282,36 @@ function Candles({ series }: { series: Series }) {
     }
     return result;
   }, [period, series]);
+  const count = Math.min(bars.length,zoom ?? [58,46,36,28][period]);
+  const end = Math.min(bars.length,Math.max(count,bars.length-offset));
+  const zoomAt = useCallback((oldCount:number, oldEnd:number, ratio:number, next:number) => {
+    const size=Math.min(bars.length,900,Math.max(period===3 ? 2 : 6,Math.round(next)));
+    const from=oldEnd-oldCount;
+    const nextEnd=Math.min(bars.length,Math.max(size,Math.round(from+oldCount*ratio-size*ratio)+size));
+    setZoom(size);
+    setOffset(bars.length-nextEnd);
+    setFocus(null);
+  },[bars.length,period]);
+  useEffect(()=>{
+    const node=chart.current;
+    if(!node || !count) return;
+    const wheel=(event:WheelEvent)=>{
+      if (Math.abs(event.deltaX)>Math.abs(event.deltaY)) {
+        event.preventDefault();
+        setOffset(Math.max(0,Math.min(bars.length-count,offset+Math.round(event.deltaX/15))));
+        setFocus(null);
+        return;
+      }
+      if (!event.deltaY) return;
+      const box=node.getBoundingClientRect();
+      if (!box.width) return;
+      event.preventDefault();
+      zoomAt(count,end,Math.max(0,Math.min(1,(event.clientX-box.left)/box.width)),count*(event.deltaY<0?.85:1.18));
+    };
+    node.addEventListener("wheel",wheel,{passive:false});
+    return ()=>node.removeEventListener("wheel",wheel);
+  },[bars.length,count,end,offset,zoomAt]);
   if (!bars.length) return <p className={s.note}>暂无日线</p>;
-  const count = [58, 46, 36, 28][period];
-  const end = Math.max(1, bars.length - offset);
   const shown = bars.slice(Math.max(0, end - count), end);
   const selected = shown[focus ?? shown.length - 1] || shown[shown.length - 1];
   const max = Math.max(...shown.map((b) => b.h)),
@@ -278,6 +323,36 @@ function Candles({ series }: { series: Series }) {
     if (!r.width || !r.height) return;
     setFocus(Math.min(shown.length - 1, Math.max(0, Math.floor(((e.clientX - r.left) * shown.length) / r.width))));
     setCursorY(Math.min(168, Math.max(10, ((e.clientY - r.top) * 178) / r.height)));
+  };
+  const begin = (event:React.PointerEvent<SVGSVGElement>) => {
+    if (event.pointerType==="mouse" && event.button!==0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    contacts.current.set(event.pointerId,event.clientX);
+    const points=[...contacts.current.values()];
+    gesture.current={end,count,start:points[0],distance:points.length===2?Math.abs(points[0]-points[1]):0};
+    point(event);
+  };
+  const move = (event:React.PointerEvent<SVGSVGElement>) => {
+    const captured=gesture.current;
+    if (!captured || !contacts.current.has(event.pointerId)) {point(event);return;}
+    contacts.current.set(event.pointerId,event.clientX);
+    const points=[...contacts.current.values()];
+    const box=event.currentTarget.getBoundingClientRect();
+    if (!box.width) return;
+    if(points.length===2 && captured.distance>0) {
+      const scale=Math.max(10,Math.abs(points[0]-points[1]));
+      const ratio=Math.max(0,Math.min(1,((points[0]+points[1])/2-box.left)/box.width));
+      zoomAt(captured.count,captured.end,ratio,captured.count*captured.distance/scale);
+    } else if(points.length===1 && !captured.distance && Math.abs(event.clientX-captured.start)>4) {
+      const step=Math.round((event.clientX-captured.start)*count/box.width);
+      setOffset(Math.max(0,Math.min(bars.length-count,bars.length-captured.end+step)));
+      setFocus(null);
+    }
+  };
+  const finish = (event:React.PointerEvent<SVGSVGElement>) => {
+    contacts.current.delete(event.pointerId);
+    if (!contacts.current.size) gesture.current=null;
+    if (event.type==="pointercancel") setFocus(null);
   };
   const price = (max - ((cursorY - 10) * (max - min)) / 158).toFixed(
     shown.some((b) => b.c !== Number(b.c.toFixed(2))) ? 3 : 2,
@@ -294,6 +369,7 @@ function Candles({ series }: { series: Series }) {
               onClick={() => {
                 setPeriod(i);
                 setOffset(0);
+                setZoom(null);
                 setFocus(null);
               }}
             >
@@ -301,7 +377,7 @@ function Candles({ series }: { series: Series }) {
             </button>
           ))}
         </div>
-        <small>不复权{period ? " · " + num(bars.length) + " 根" : ""}</small>
+        <small>不复权</small>
       </div>
       <div className={s.readout}>
         <b>{selected.d}</b>
@@ -312,13 +388,22 @@ function Candles({ series }: { series: Series }) {
       </div>
       <div className={s.chart}>
         <svg
+          ref={chart}
           viewBox="0 0 610 178"
           preserveAspectRatio="none"
           role="img"
           aria-label={shown[0].d + " 至 " + shown[shown.length - 1].d + "，最高 " + max + "，最低 " + min}
-          onPointerMove={point}
-          onPointerDown={point}
-          onPointerCancel={() => setFocus(null)}
+          tabIndex={0}
+          onPointerMove={move}
+          onPointerDown={begin}
+          onPointerUp={finish}
+          onPointerCancel={finish}
+          onKeyDown={event=>{
+            if (event.key!=="ArrowLeft" && event.key!=="ArrowRight") return;
+            event.preventDefault();
+            setOffset(Math.max(0,Math.min(bars.length-count,offset+(event.key==="ArrowLeft"?1:-1))));
+            setFocus(null);
+          }}
           onPointerLeave={(e) => {
             if (e.pointerType !== "touch") setFocus(null);
           }}
@@ -383,23 +468,10 @@ function Candles({ series }: { series: Series }) {
           )}
         </small>
       </div>
-      <div className={s.line}>
-        <small>{shown[0].d}</small>
-        <small>{shown[shown.length - 1].d}</small>
-      </div>
-      {bars.length > count && (
-        <input
-          type="range"
-          aria-label="浏览更早的记录"
-          min={count}
-          max={bars.length}
-          value={end}
-          onChange={(e) => {
-            setOffset(bars.length - Number(e.target.value));
-            setFocus(null);
-          }}
-        />
-      )}
+      <small className={s.chartRange}>
+        <span><time dateTime={shown[0].d}>{shown[0].d}</time>{shown.length>1 && <> 至 <time dateTime={shown[shown.length-1].d}>{shown[shown.length-1].d}</time></>}</span>
+        <span aria-hidden="true">·</span><span>{num(shown.length)} 根</span>
+      </small>
     </div>
   );
 }
@@ -617,6 +689,10 @@ function Plan({ data, save, disabled }: { data: Data; save: (cfg: Config) => voi
       </div>
       <div className={s.formGrid}>
         <div className={s.timeField}>
+          <small>默认行情源</small>
+          <CollectionSource label="默认行情源" providers={data.providers}/>
+        </div>
+        <div className={s.timeField}>
           <label htmlFor={startTimeId}>开始时间</label>
           <div className={s.timeInput}>
             <input
@@ -692,14 +768,19 @@ function Plan({ data, save, disabled }: { data: Data; save: (cfg: Config) => voi
   );
 }
 
-export default function PrivateKlineArchive({ ownerId, active = true }: { ownerId: string; active?: boolean }) {
+export default function PrivateKlineArchive({ ownerId, active = true, standalone = false, initialTab = "行情数据库" }: {
+  ownerId: string; active?: boolean; standalone?: boolean; initialTab?: string;
+}) {
   const [data, setData] = useState<Data | null>(null);
-  const [tab, setTab] = useState("行情数据库");
+  const [tab, setTab] = useState(initialTab);
   const [editing, setEditing] = useState(false);
   const [search, setSearch] = useState("");
-  const [target, setTarget] = useState<Target | null>(null);
-  const [market, setMarket] = useState("US");
-  const [resultTerm, setResultTerm] = useState("");
+  const [term, setTerm] = useState("");
+  const overviewRevision = useRef(-1);
+  const [target, setTarget] = useState<CatalogueItem | null>(null);
+  const [market, setMarket] = useState("");
+  const [page, setPage] = useState(1);
+  const [archiveFilter, setArchiveFilter] = useState<ArchiveFilter>({market:"",day:"",page:1});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -707,9 +788,27 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
   const [refresh, setRefresh] = useState(0);
   const writer = useRef<AbortController | null>(null);
   const pending = useRef<{ key: string; id: string } | null>(null);
-  const term = tab === "证券详情" ? search.trim() : "";
+  useEffect(() => {
+    if (term === search.trim()) return;
+    const timer = window.setTimeout(() => {setTerm(search.trim());setPage(1);},220);
+    return () => window.clearTimeout(timer);
+  },[term,search]);
+  const needOverview = !data || tab === "行情数据库";
+  const directoryQuery = useMemo(() => new URLSearchParams({view:"securities",search:term,market,page:String(page)}).toString(),[term,market,page]);
+  const catalogue = useKlinePage<CatalogueItem>(active && tab === "证券详情",ownerId,data?.sourceRevision,directoryQuery,refresh);
   const { stockIcons } = useAssetIcons(["stock"]);
-  const items = term === resultTerm ? data?.items : undefined;
+  const items = catalogue.data?.items;
+  const firstItem = catalogue.ready ? items?.[0] : undefined;
+  useEffect(() => {
+    if (firstItem) setTarget(current => {
+      if (current && (!market || current.market === market) && (!term ||
+        (current.code + " " + (current.name ?? "")).toUpperCase().includes(term.toUpperCase()))) return current;
+      return firstItem;
+    });
+  },[firstItem,market,term]);
+  useEffect(()=>{
+    if (tab === "已归档" && data && !data.isCollector) setTab("行情数据库");
+  },[tab,data]);
   const visible = useMemo(
     () => (tab === "证券详情" ? [...(items || []), ...(target ? [target] : [])] : []),
     [tab, items, target],
@@ -725,16 +824,17 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
   };
   useEffect(() => () => writer.current?.abort(), []);
   useEffect(() => {
-    if (!active) return;
+    if (!active || (!needOverview && overviewRevision.current === refresh)) {setLoading(false);return;}
     let cancel: AbortController | undefined;
     const load = async () => {
       if (document.hidden) return;
       cancel?.abort();
       const controller = new AbortController();
       cancel = controller;
+      overviewRevision.current = refresh;
       setLoading(true);
       try {
-        const value = await platformRequest<Data>(API + "?search=" + encodeURIComponent(term), {
+        const value = await platformRequest<Data>(API, {
           headers: accountReadHeaders(ownerId),
           signal: controller.signal,
         });
@@ -745,7 +845,6 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
         }
 
         setData(value);
-        setResultTerm(term);
         setError("");
       } catch (e) {
         if (controller.signal.aborted) return;
@@ -755,8 +854,8 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
         if (!controller.signal.aborted) setLoading(false);
       }
     };
-    const timer = setTimeout(load, term ? 260 : 0);
-    const periodic = editing ? undefined : setInterval(load, 30000);
+    const timer = setTimeout(load, 0);
+    const periodic = editing || !needOverview ? undefined : setInterval(load, 30000);
     const visible = () => {
       if (document.hidden) cancel?.abort();
       else void load();
@@ -768,7 +867,7 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
       cancel?.abort();
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [active, ownerId, term, tab, refresh, editing]);
+  }, [active, ownerId, needOverview, refresh, editing]);
   const change = async (input: Record<string, unknown>) => {
     if (!data?.sourceRevision || writer.current) return;
     const req = { ...input, sourceRevision: data.sourceRevision, revision: data.revision };
@@ -814,12 +913,11 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
     .sort()
     .at(-1);
   const ready = Boolean(data?.sourceRevision);
-  const open = (item: Target) => {
-    setMarket(item.market);
-    setTarget({ market: item.market, code: item.code, name: item.name });
-  };
-  const focus = target ? items?.find((i) => identity(i) === identity(target)) : items?.[0];
-  const current = focus || target;
+  const open = (item: CatalogueItem) => setTarget(item);
+  const current = target ?? firstItem;
+  const focus = current && (catalogue.ready ? items?.find(i=>identity(i)===identity(current)) : undefined) || current;
+  const tabKey = tab === "证券详情" ? "securities" : tab === "已归档" ? "archived" : "";
+  const standaloneHref = "/kline-archive/standalone" + (tabKey ? "?view=" + tabKey : "");
   const issues = data?.issues || [];
   const planOpen = editing && !!cfg && data?.canManage;
   const editPlan = (
@@ -832,7 +930,7 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
     <div className={s.root}>
       <div className={s.line}>
         <div className={s.tabs}>
-          {["行情数据库", "证券详情"].map((t) => (
+          {["行情数据库", "证券详情", ...(data?.isCollector ? ["已归档"] : [])].map((t) => (
             <button
               type="button"
               key={t}
@@ -847,9 +945,15 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
             </button>
           ))}
         </div>
-        <button type="button" disabled={loading} onClick={() => setRefresh((v) => v + 1)} aria-label="刷新">
-          <IconRefresh size={16} />
-        </button>
+        <div className={s.inline}>
+          <a href={standalone ? "/kline-archive" : standaloneHref} className={s.standalone}
+            title={standalone ? "返回工作区" : "独立页面"} aria-label={standalone ? "返回工作区" : "独立打开行情数据库"}>
+            {standalone ? <IconArrowLeft size={17} aria-hidden="true"/> : <IconArrowUpRight size={17} aria-hidden="true"/>}
+          </a>
+          <button type="button" disabled={loading} onClick={() => setRefresh((v) => v + 1)} aria-label="刷新">
+            <IconRefresh size={16} />
+          </button>
+        </div>
       </div>
       {error && (
         <p role="alert" className={s.notice}>
@@ -959,15 +1063,21 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
                                 : states[data.state] || "等待处理"}
                           </h3>
                           {data.isCollector && sum("planned") > 0 && (
-                            <span className={s.pill}>
+                            <button type="button" className={s.pill} onClick={()=>{
+                              const day = data.lastRun ? new Intl.DateTimeFormat("sv-SE",{
+                                timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit",
+                              }).format(new Date(data.lastRun)) : "";
+                              setArchiveFilter({market:"",day,page:1});
+                              setTab("已归档");
+                            }}>
                               本批 {num(sum("updated"))} / {num(sum("planned"))} 只
-                            </span>
+                            </button>
                           )}
                         </div>
-                        <small>
-                          <IconClock size={15} />
-                          北京时间 {hm(cfg.startMinute)}–{hm(cfg.startMinute + cfg.duration)}
-                          {cfg.opportunistic ? " · 日常顺补" : ""}
+                        <small className={s.schedule}>
+                          <IconClock size={15} aria-hidden="true" />
+                          <span>北京时间 {hm(cfg.startMinute)}–{hm(cfg.startMinute + cfg.duration)}
+                          {cfg.opportunistic ? " · 日常顺补" : ""}</span>
                         </small>
                       </div>
                       <div className={s.inline}>
@@ -1025,7 +1135,7 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
                 </>
               )}
             </>
-          ) : (
+          ) : tab === "已归档" ? null : (
             <div className={s.explorer}>
               <section className={s.panel}>
                 <form
@@ -1033,13 +1143,13 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
                   onSubmit={(e) => {
                     e.preventDefault();
                     const query = search.trim().toUpperCase();
-                    if (!query) return;
+                    if (!query || !catalogue.ready || term !== search.trim()) return;
                     const matches = (items ?? []).filter(
-                      (i) => i.code === query || i.name.toUpperCase().includes(query),
+                      (i) => i.code === query || i.name?.toUpperCase().includes(query),
                     );
                     const found = matches.find((i) => i.market === market) || matches[0];
                     if (found) open(found);
-                    else if (data.canManage && /^[A-Z0-9._-]+$/.test(query)) open({ market, code: query });
+                    else if (data.canManage && market && /^[A-Z0-9._-]+$/.test(query)) open({ market, code: query });
                   }}
                 >
                   <input
@@ -1050,31 +1160,16 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
                     value={search}
                     onChange={(e) => {
                       setSearch(e.target.value);
-                      setTarget(null);
                     }}
                   />
-                  {term && data.canManage && (
-                    <div className={s.inline}>
-                      <AppSelect
-                        ariaLabel="市场"
-                        className={s.marketFilter}
-                        value={market}
-                        onChange={setMarket}
-                        options={Object.entries(labels).map(([value, label]) => ({ value, label }))}
-                      />
-                      <button type="submit" disabled={!ready || loading}>
-                        查看
-                      </button>
-                    </div>
-                  )}
+                  <div className={s.inline}>
+                    <KlineMarketSelect value={market} label="按市场筛选" onChange={value=>{setMarket(value);setPage(1);}} />
+                    {term && market && data.canManage && <button type="submit" disabled={!ready || !catalogue.ready}>查看</button>}
+                  </div>
                 </form>
-                <div className={s.list}>
-                  {items?.length === 0 && <small>暂无记录</small>}
-                  {items === undefined && !error && (
-                    <small className="quiet-loading" role="status">
-                      正在搜索…
-                    </small>
-                  )}
+                {catalogue.error && <small role="alert">{catalogue.error}</small>}
+                <div className={s.list} aria-busy={!catalogue.ready && !catalogue.error}>
+                  {catalogue.ready && items?.length === 0 && <small>暂无记录</small>}
                   {items?.map((i) => (
                     <button
                       type="button"
@@ -1086,14 +1181,15 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
                     </button>
                   ))}
                 </div>
+                {catalogue.data && <KlinePager {...catalogue.data} label="证券列表分页" busy={!catalogue.ready} onChange={setPage}/>}
               </section>
               {current && data.sourceRevision && (
                 <Detail
                   key={[identity(current), data.sourceRevision, data.isCollector].join("-")}
                   active={active}
                   readRevision={refresh}
-                  expectedCount={focus?.day_count}
-                  expectedLastDay={focus?.last_day}
+                  expectedCount={current.day_count}
+                  expectedLastDay={current.last_day}
                   owner={ownerId}
                   source={data.sourceRevision}
                   target={current}
@@ -1102,6 +1198,8 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
                   onRetire={invalidate}
                   action={
                     data.canManage && (
+                      <div className={s.inline}>
+                      <CollectionSource label="本次补齐行情源" providers={data.providers}/>
                       <button
                         type="button"
                         disabled={saving || !ready || !cfg?.enabled || focus?.identity_conflict}
@@ -1111,12 +1209,19 @@ export default function PrivateKlineArchive({ ownerId, active = true }: { ownerI
                       >
                         手动补齐
                       </button>
+                      </div>
                     )
                   }
                 />
               )}
             </div>
           )}
+          {data.isCollector && <div hidden={tab !== "已归档"}>
+            <KlineArchiveRecords owner={ownerId} revision={data.sourceRevision} active={active && tab==="已归档"}
+              filter={archiveFilter} refresh={refresh} onChange={setArchiveFilter}
+              name={item=><SecurityName item={item} icons={stockIcons}/>}
+              open={item=>{open(item);setMarket(item.market);setSearch(item.code);setTerm(item.code);setPage(1);setTab("证券详情");}} />
+          </div>}
         </>
       )}
     </div>

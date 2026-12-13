@@ -114,6 +114,9 @@ async def test_archive_worker_routes_and_privacy(app, admin, client, legacy):
     assert res.json()["issues"][0]["code"] == "TEST"
     item = res.json()["items"][0]
     assert item["day_count"] == 2 and item["gaps"] == ["2026-12-10"], item
+    archive = (await legacy.get(URL, params={"view": "archived", "day": "2026-12-12"})).json()
+    assert archive["total"] == 1
+    assert [archive["items"][0][key] for key in ("days", "weeks", "months", "years")] == [2, 1, 1, 1]
     for period, count in (("day", 2), ("week", 1), ("month", 1), ("year", 1)):
         result = await legacy.get(
             URL + "/series", params={"market": "US", "code": "TEST", "period": period, "source": rev}
@@ -167,6 +170,39 @@ async def test_quota_and_calendar(app, admin, client, legacy):
         deep=True,
     )
     assert following[0] == first[1] + timedelta(days=1)
+
+
+async def test_archive_pages_at_catalogue_scale(app, admin, client, legacy):
+    from time import perf_counter
+
+    a, rev, _ = await configure(app, admin, client, legacy)
+    async with a.db.connection() as conn, conn.transaction():
+        await conn.execute(
+            """INSERT INTO kline_items(owner_id,source_revision,market,code,name,day_count,last_collected)
+            SELECT %s,%s,m,m||lpad(n::text,4,'0'),m||' Fixture '||n,20,%s
+            FROM unnest(ARRAY['US','HK','CN']) m CROSS JOIN generate_series(1,3200) n""",
+            (admin, rev, AT),
+        )
+    async def read(**params):
+        start = perf_counter()
+        response = await legacy.get(URL, params=params)
+        print(f"{params} {(perf_counter()-start)*1000:.1f} ms")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = await read(view="securities", market="US")
+    next_page = await read(view="securities", market="US", page=2)
+    last = await read(view="securities", market="US", page=161)
+    assert first["total"] == 3201 and len(first["items"]) == len(next_page["items"]) == 20
+    assert {i["code"] for i in first["items"]}.isdisjoint(i["code"] for i in next_page["items"])
+    assert last["items"][-1]["code"] == "US3200"
+    assert (await read(view="securities", search="Fixture 3199"))["total"] == 3
+    assert (await read(view="securities", search="US3200"))["items"][0]["code"] == "US3200"
+    archived = await read(view="archived", market="HK", day="2026-12-12", page=2)
+    assert archived["total"] == 3200 and len(archived["items"]) == 10
+    assert archived["items"][0]["weeks"] is None
+    assert (await read(view="calendar", market="HK", month="2026-12"))["dates"] == ["2026-12-12"]
+    assert (await read(view="calendar", month="2026-11"))["dates"] == []
 
 
 def test_directory_roundtrip_and_cross_midnight():
@@ -348,6 +384,10 @@ async def test_logged_in_shared_history_does_not_grant_collection(app, settings,
         assert listing["items"][0]["name"] == "合成证券"
         shared_search = (await peer.get(URL, params={"search": "合成证券"})).json()
         assert shared_search["items"] == listing["items"]
+        paged = (await peer.get(URL, params={"view": "securities", "search": "合成证券", "market": "US"})).json()
+        assert paged["total"] == 1 and paged["items"][0]["name"] == "合成证券"
+        assert (await peer.get(URL, params={"view": "archived"})).status_code == 403
+        assert (await peer.get(URL, params={"view": "calendar", "month": "2026-12"})).status_code == 403
         (total,) = listing["totals"]
         assert set(total) == {"market", "stored", "bars", "bytes", "last_update"}
         assert total["stored"] == 1 and total["bytes"] > 0 and total["last_update"]

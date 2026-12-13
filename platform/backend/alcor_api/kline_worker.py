@@ -120,13 +120,32 @@ async def remember(conn, item, summary, now, state, delay):
         (
             summary[0],
             summary[1],
-            *summary[3:],
+            *summary[3:7],
             now,
             state,
             now + timedelta(seconds=delay),
             state in ("limited", "current", "gap_wait"),
             *key(item),
         ),
+    )
+    await record_archive_day(conn, item, summary)
+
+
+async def record_archive_day(conn, item, summary):
+    collected = summary[6]
+    if not collected or not summary[3]:
+        return
+    # Existing metadata can populate its real last archive day on the next review.
+    # Within a day, a retry or an older observation must not replace newer coverage.
+    await conn.execute(
+        """INSERT INTO kline_archive_days(owner_id,source_revision,market,code,archive_day,
+        collected_at,day_count,week_count,month_count,year_count)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        ON CONFLICT(owner_id,source_revision,archive_day,market,code) DO UPDATE SET
+        collected_at=excluded.collected_at,day_count=excluded.day_count,week_count=excluded.week_count,
+        month_count=excluded.month_count,year_count=excluded.year_count
+        WHERE kline_archive_days.collected_at<excluded.collected_at""",
+        (*key(item), collected.astimezone(BEIJING).date(), collected, summary[3], *summary[7]),
     )
 
 
@@ -155,8 +174,9 @@ async def plan_one(authority, conn, plan, policy, now):
                 await conn.execute(
                     """UPDATE kline_items SET first_day=%s,last_day=%s,day_count=%s,gaps=%s,data_bytes=%s,last_collected=%s,
                     checked_at=%s WHERE owner_id=%s AND source_revision=%s AND market=%s AND code=%s""",
-                    (summary[0], summary[1], *summary[3:], now, *key(active)),
+                    (summary[0], summary[1], *summary[3:7], now, *key(active)),
                 )
+                await record_archive_day(conn, active, summary)
     used = await (
         await conn.execute(
             """SELECT count(*) AS n FROM kline_items

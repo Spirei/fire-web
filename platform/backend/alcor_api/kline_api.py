@@ -172,14 +172,55 @@ def mount(app, settings, authority, member, transport):
         return who
 
     @app.get("/api/fire/kline-archive")
-    async def read(request: Request, search: str = ""):
+    async def read(
+        request: Request, search: str = "", view: str = "", market: str = "",
+        page: int = 1, day: str = "", month: str = "",
+    ):
         who = await authenticated(request)
-        if len(search) > 48:
-            raise HTTPException(400, "搜索内容过长")
+        if len(search) > 48 or market not in ("", *MARKETS) or not 1 <= page <= 10000:
+            raise HTTPException(400, "证券列表条件无效")
+        if view not in ("", "securities", "archived", "calendar"):
+            raise HTTPException(400, "行情视图无效")
+        try:
+            archive_day = date.fromisoformat(day) if day else None
+            first = date.fromisoformat(month + "-01") if view == "calendar" else None
+            after = (first.replace(day=28) + 4 * DAY).replace(day=1) if first else None
+        except (ValueError, OverflowError):
+            raise HTTPException(400, "归档日期无效") from None
         async with db.connection() as conn, conn.transaction():
             await lock_read_identity(conn, who, require_admin=who.role == "admin")
             plan = await kline_shared.plan_for_site(conn)
             manager = who.role == "admin"
+            if view:
+                collector = manager and (not plan or plan["owner_id"] == who.id)
+                if view != "securities" and not collector:
+                    raise HTTPException(403, "仅采集管理员可查看归档记录")
+                choice = await kline_shared.shared_source(authority, conn, plan)
+                if not plan and collector:
+                    installed = await sources(authority, conn, who.id)
+                    choice = installed[0] if len(installed) == 1 else None
+                result = {
+                    "owner": who.id, "sourceRevision": choice[0] if choice else None,
+                    "items": [], "total": 0, "page": 1, "pages": 1, "dates": [],
+                    "source": choice[1].source if choice else None,
+                }
+                if choice and plan:
+                    markets = [m for m in choice[1].markets if not market or m == market]
+                    if view == "securities":
+                        result.update(await kline_shared.catalogue_page(
+                            conn, plan["owner_id"], choice[0], markets, search.strip().upper(), page, collector,
+                        ))
+                    elif view == "archived":
+                        result.update(await kline_shared.archived_page(
+                            conn, plan["owner_id"], choice[0], markets, archive_day, page,
+                        ))
+                    else:
+                        assert first and after
+                        days = await kline_shared.archive_calendar(
+                            conn, plan["owner_id"], choice[0], markets, first, after,
+                        )
+                        result["dates"] = [row["archive_day"] for row in days]
+                return response(result)
             if not manager or plan and plan["owner_id"] != who.id:
                 choice = await kline_shared.shared_source(authority, conn, plan)
                 result = {

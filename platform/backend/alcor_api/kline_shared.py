@@ -28,6 +28,93 @@ SYMBOL_NAME = "coalesce(CASE WHEN upper(btrim(i.name))<>i.code THEN nullif(btrim
 FIELDS = f"i.market,i.code,{SYMBOL_NAME} AS name,i.listing_day,i.first_day,i.last_day,i.day_count,i.gaps"
 
 
+async def catalogue_page(conn, owner, revision, markets, term, page, collector):
+    size = 20
+    where = "i.owner_id=%s AND i.source_revision=%s AND i.market=ANY(%s)"
+    params = [owner, revision, markets]
+    if not collector:
+        where += " AND i.day_count>0 AND NOT i.identity_conflict"
+    if term:
+        where += f" AND position(%s in upper(i.code||' '||{SYMBOL_NAME}))>0"
+        params.append(term)
+    # The normal browsing path resolves names only for the selected page.
+    names = MATERIAL_NAME_JOIN if term else ""
+    order = "(i.code=%s) DESC, i.market,i.code" if term else "i.market,i.code"
+    amount = await (
+        await conn.execute(f"SELECT count(*) n FROM kline_items i {names} WHERE {where}", params)
+    ).fetchone()
+    pages = max(1, (amount["n"] + size - 1) // size)
+    page = min(page, pages)
+    rows = await (
+        await conn.execute(
+            f"""SELECT i.market,i.code,{SYMBOL_NAME} AS name,i.day_count,i.last_day,
+                i.identity_conflict FROM (
+                SELECT i.* FROM kline_items i {names} WHERE {where}
+                ORDER BY {order} LIMIT %s OFFSET %s
+            ) i {MATERIAL_NAME_JOIN} ORDER BY {order}""",
+            (*params, *((term,) if term else ()), size, (page - 1) * size, *((term,) if term else ())),
+        )
+    ).fetchall()
+    return {"items": rows, "total": amount["n"], "page": page, "pages": pages}
+
+
+async def archived_page(conn, owner, revision, markets, day, page):
+    size = 10
+    active = """i.owner_id=%s AND i.source_revision=%s AND i.market=ANY(%s)
+        AND i.day_count>0 AND NOT i.identity_conflict"""
+    params = [owner, revision, markets]
+    if day:
+        join = """LEFT JOIN kline_archive_days d ON d.owner_id=i.owner_id AND
+            d.source_revision=i.source_revision AND d.market=i.market AND d.code=i.code AND d.archive_day=%s"""
+        active += """ AND (d.collected_at IS NOT NULL OR
+            i.last_collected >= (%s::date::timestamp AT TIME ZONE 'Asia/Shanghai') AND
+            i.last_collected < ((%s::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai'))"""
+        params = [day, *params, day, day]
+    else:
+        join = """LEFT JOIN kline_archive_days d ON d.owner_id=i.owner_id AND
+            d.source_revision=i.source_revision AND d.market=i.market AND d.code=i.code
+            AND d.archive_day=(i.last_collected AT TIME ZONE 'Asia/Shanghai')::date"""
+        active += " AND i.last_collected IS NOT NULL"
+    amount = await (
+        await conn.execute(f"SELECT count(*) n FROM kline_items i {join if day else ''} WHERE {active}", params)
+    ).fetchone()
+    pages = max(1, (amount["n"] + size - 1) // size)
+    page = min(page, pages)
+    rows = await (
+        await conn.execute(
+            f"""SELECT i.market,i.code,{SYMBOL_NAME} AS name,i.collected_at,i.days,
+                i.weeks,i.months,i.years FROM (
+                SELECT i.*,coalesce(d.collected_at,i.last_collected) collected_at,
+                  coalesce(d.day_count,i.day_count) days,d.week_count weeks,d.month_count months,d.year_count years
+                FROM kline_items i {join} WHERE {active}
+                ORDER BY collected_at DESC,i.market,i.code LIMIT %s OFFSET %s
+            ) i {MATERIAL_NAME_JOIN} ORDER BY i.collected_at DESC,i.market,i.code""",
+            (*params, size, (page - 1) * size),
+        )
+    ).fetchall()
+    return {"items": rows, "total": amount["n"], "page": page, "pages": pages}
+
+
+async def archive_calendar(conn, owner, revision, markets, start, end):
+    """Read bounded month markers, without touching price facts."""
+    return await (
+        await conn.execute(
+            """SELECT DISTINCT archive_day FROM (
+                SELECT d.archive_day FROM kline_archive_days d JOIN kline_items i
+                USING(owner_id,source_revision,market,code)
+                WHERE d.owner_id=%s AND d.source_revision=%s AND d.market=ANY(%s)
+                  AND d.archive_day>=%s AND d.archive_day<%s AND i.day_count>0 AND NOT i.identity_conflict
+                UNION ALL
+                SELECT (last_collected AT TIME ZONE 'Asia/Shanghai')::date FROM kline_items
+                WHERE owner_id=%s AND source_revision=%s AND market=ANY(%s) AND day_count>0
+                  AND NOT identity_conflict AND last_collected>=(%s::timestamp AT TIME ZONE 'Asia/Shanghai')
+                  AND last_collected<(%s::timestamp AT TIME ZONE 'Asia/Shanghai')
+            ) dates ORDER BY archive_day""",
+            (owner, revision, markets, start, end, owner, revision, markets, start, end),
+        )
+    ).fetchall()
+
+
 async def plan_for_site(conn):
     return await (await conn.execute("SELECT * FROM kline_plans")).fetchone()
 

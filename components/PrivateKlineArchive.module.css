@@ -763,3 +763,168 @@
     width: 100%;
   }
 }
+
+.root {
+  --neutral: rgb(var(--site-ink) / .07);
+  --neutral-edge: rgb(var(--site-ink) / .14);
+}
+:global(.dark) .root { --neutral: rgb(var(--site-ink) / .1); }
+.root > .line:first-child > .tabs {
+  padding: 0;
+  gap: 6px;
+  background: transparent;
+  flex-wrap: wrap;
+}
+.root > .line:first-child > .tabs > button {
+  border: 1px solid var(--neutral-edge);
+  border-radius: 999px;
+  background: var(--track);
+}
+.root > .line:first-child > .tabs > button[aria-pressed="true"],
+.root > .line:first-child > .tabs > button[aria-pressed="true"]:hover {
+  color: var(--ink);
+  border-color: var(--neutral-edge);
+  background: var(--paper);
+}
+.root .list button[aria-pressed="true"],
+.root .list button:hover {
+  color: var(--ink);
+  border-color: transparent;
+  background: var(--neutral);
+}
+.list { grid-auto-rows: max-content; }
+.list .security { min-width: 0; }
+.list .security b { overflow-wrap: anywhere; }
+.schedule { display: flex; gap: 6px; align-items: center; }
+.schedule svg { flex: none; margin: 0 !important; }
+.standalone {
+  min-width: 34px;
+  min-height: 34px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  color: var(--ink);
+  background: var(--paper);
+}
+.standalone:hover { background: var(--neutral); }
+
+.pager {
+  container: kline-pager / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 4px;
+  align-items: center;
+  border-top: 1px solid var(--edge);
+  padding-top: 9px;
+  white-space: nowrap;
+}
+.pager > small { grid-column: 1; grid-row: 1; justify-self: start; }
+.pagerPill {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  padding: 1px;
+  border: 1px solid var(--neutral-edge);
+  border-radius: 999px;
+  background: var(--neutral);
+}
+.root .pagerPill button {
+  width: 27px;
+  min-height: 27px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink);
+}
+.root .pagerPill button:enabled:hover { background: var(--neutral); }
+.pagerPill small {
+  border-inline: 1px solid var(--neutral-edge);
+  padding-inline: 7px;
+}
+.pagerPill b { color: var(--ink); }
+@container kline-pager (max-width: 216px) {
+  .pager:has(> small) .pagerPill { grid-row: 2; }
+}
+.archiveHead {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  grid-template-areas: "date market actions";
+  align-items: center;
+  gap: 10px;
+}
+.archiveHead > strong { grid-area: date; }
+.archiveHead > button { grid-area: market; justify-self: start; }
+.archiveActions { grid-area: actions; display: flex; align-items: center; gap: 8px; }
+.archiveRows { list-style: none; padding: 0; margin: 0; }
+.archiveRows li + li { border-top: 1px solid var(--edge); }
+.archiveColumns,
+.root .archiveRows li > button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(172px, 36%) minmax(65px, 12%) minmax(52px, 12%);
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: start;
+  min-height: 54px;
+  white-space: normal;
+}
+.archiveColumns {
+  min-height: 32px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--neutral);
+}
+.root .archiveRows li > button { border: 0; }
+.root .archiveRows li > button:hover { color: var(--ink); background: var(--neutral); }
+.archiveCounts { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 4px; text-align: center; }
+.archivePeriod { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.archiveRows time { color: var(--muted); font-size: 12px; }
+.archiveRows time small { display: block; font-size: 11px; }
+.archiveProvider { display: flex; align-items: center; gap: 4px; }
+.archiveProvider > span { width: 18px; height: 18px; }
+@container (max-width: 580px) {
+  .archiveHead { grid-template-columns: 1fr auto; grid-template-areas: "date actions" "market market"; }
+  .archiveColumns,.root .archiveRows li > button { grid-template-columns: minmax(0,1fr) 68px 58px; }
+  .archiveColumns .archiveCounts { display: none; }
+  .root .archiveRows li > button { grid-template-areas: "name time provider" "counts counts counts"; }
+  .archiveName { grid-area: name; }
+  .archiveRows time { grid-area: time; }
+  .archiveProvider { grid-area: provider; }
+  .archiveRows .archiveCounts { grid-area: counts; text-align: left; font-size: 11px; color: var(--muted); }
+  .archivePeriod { position: static; width: auto; height: auto; clip-path: none; }
+}
+.calendar {
+  z-index: 12000;
+  position: fixed;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid rgb(var(--site-edge));
+  border-radius: 13px;
+  color: rgb(var(--site-ink));
+  background: rgb(var(--site-surface));
+  box-shadow: 0 12px 30px rgb(0 0 0 / .14);
+}
+.calendarHead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; }
+.calendarGrid { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); grid-auto-rows: 32px; gap: 2px; text-align: center; }
+.calendarGrid small { align-self: center; opacity: .65; }
+.calendarGrid button { position: relative; border-radius: 7px; font-size: 13px; }
+.calendarGrid button:disabled { opacity: .4; }
+.calendarGrid button[aria-pressed="true"],.calendarGrid button:enabled:hover { background: rgb(var(--site-ink) / .08); }
+.calendarGrid button[data-archived]::after {
+  content: "";
+  position: absolute;
+  left: calc(50% - 2px);
+  bottom: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.chart svg { touch-action: pan-y; cursor: crosshair; }
+.chart svg:active { cursor: grabbing; }
+.chartRange { display: flex; justify-content: flex-start; align-items: baseline; gap: 7px; }

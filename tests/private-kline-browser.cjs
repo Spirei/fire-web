@@ -127,6 +127,7 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
     let member = false,
       seriesHold,
       rankFailure = "";
+    const archiveReads = [];
     await page.route("**/*", async (route) => {
       const req = route.request(),
         u = new URL(req.url());
@@ -193,6 +194,7 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
         return route.fulfill({ status: 404 });
       }
       if (req.headers()["x-alcor-expected-account"] !== data.owner) errors.push("missing identity");
+      if (req.method() === "GET") archiveReads.push(u.pathname + u.search);
       if (u.pathname.endsWith("/series")) {
         if (seriesHold) await seriesHold;
         return route.fulfill({
@@ -226,6 +228,19 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
             },
           };
         return route.fulfill({ json: { revision: data.revision, requestId: body.requestId } });
+      }
+      const view = u.searchParams.get("view");
+      if (view) {
+        const market = u.searchParams.get("market");
+        const term = u.searchParams.get("search") || "";
+        const pageNumber = Number(u.searchParams.get("page") || 1);
+        const catalogue = [...items,...Array.from({length:24},(_,i)=>({...items[0],code:"TEST"+i,name:"测试证券"+i}))];
+        const matches = catalogue.filter(i=>(!market || i.market===market) && (i.code+i.name).toLowerCase().includes(term.toLowerCase()));
+        const records = view === "archived" ? matches.map(i=>({...i,collected_at:when,days:100,weeks:20,months:5,years:1})) : matches;
+        const size = view === "archived" ? 10 : 20;
+        return route.fulfill({json:{owner:data.owner,sourceRevision:"test",source:"futu",
+          dates:["2026-12-12"],items:records.slice((pageNumber-1)*size,pageNumber*size),
+          total:records.length,pages:Math.max(1,Math.ceil(records.length/size)),page:pageNumber}});
       }
       return route.fulfill({
         json: member
@@ -304,6 +319,21 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
     await button("证券详情").click();
     await page.getByRole("button", { name: /阿里巴巴/ }).click();
     await page.getByRole("heading", { name: /阿里巴巴.*US.*BABA/ }).waitFor();
+    await page.getByRole("link",{name:"独立打开行情数据库"}).waitFor();
+    await page.locator("svg[role=img]").waitFor();
+    const readStart=archiveReads.length;
+    const pager=page.getByRole("navigation",{name:"证券列表分页"});
+    await pager.getByRole("button",{name:"下一页"}).click();
+    await pager.getByText("2 / 2",{exact:true}).waitFor();
+    await page.getByRole("heading",{name:/阿里巴巴/}).waitFor();
+    await pager.getByRole("button",{name:"上一页"}).click();
+    await pager.getByText("1 / 2",{exact:true}).waitFor();
+    assert.deepEqual(archiveReads.slice(readStart).map(url=>new URL(url,"http://local").searchParams.get("view")),["securities"]);
+    await button("已归档").click();
+    await page.getByRole("navigation",{name:"已归档分页"}).getByText("1 / 3",{exact:true}).waitFor();
+    await page.getByRole("navigation",{name:"已归档分页"}).getByRole("button",{name:"下一页"}).click();
+    await page.getByRole("navigation",{name:"已归档分页"}).getByText("2 / 3",{exact:true}).waitFor();
+    await button("证券详情").click();
     await button("月 K").click();
     assert.equal(await page.locator("svg[role=img] g").count(), new Set(bars.map((b) => b.d.slice(0, 7))).size);
     await button("年 K").click();
