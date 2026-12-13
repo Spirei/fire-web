@@ -44,26 +44,25 @@ const TAB_OPTIONS: Array<{ key: ShareTab; label: string }> = [
   { key: "allocation", label: "持仓占比" }
 ];
 
-const templatePreloads = new Map<string, Promise<void>>();
-export function preloadDailyPnlTemplates(positive: boolean) {
-  const sources = positive ? PROFIT_TEMPLATES : LOSS_TEMPLATES;
-  return Promise.all(sources.map((src) => {
-    if (templatePreloads.has(src)) return templatePreloads.get(src)!;
-    const promise = new Promise<void>((resolve) => {
+const templatePreloads = new Map<string, Promise<boolean>>();
+function preloadDailyPnlTemplates(sources: readonly string[]) {
+  return Promise.all(sources.map(src => {
+    const cached = templatePreloads.get(src);
+    if (cached) return cached;
+    const pending = new Promise<boolean>(resolve => {
       const image = new Image();
-      image.onload = () => {
-        image.decode().catch(() => {}).finally(() => resolve());
+      const finish = (available: boolean) => {
+        clearTimeout(timer);
+        resolve(available);
       };
-      image.onerror = () => resolve();
+      const timer = setTimeout(() => finish(false), 5000);
+      image.onload = () => finish(true);
+      image.onerror = () => finish(false);
       image.src = src;
     });
-    templatePreloads.set(src, promise);
-    return promise;
-  }));
-}
-
-export function waitForDailyPnlTemplates() {
-  return Promise.all(Array.from(templatePreloads.values()));
+    templatePreloads.set(src, pending);
+    return pending;
+  })).then(loaded => sources.filter((_, index) => loaded[index]));
 }
 
 let html2canvasPromise: Promise<typeof import("html2canvas")> | null = null;
@@ -128,7 +127,7 @@ export default function DailyPnlShareModal({ dayPnl, totalPnl, totalAsset, curre
   const [scale, setScale] = useState(1);
   const [busy, setBusy] = useState<"copy" | "save" | null>(null);
   const [openedAt] = useState(() => new Date());
-  const [imagesReady, setImagesReady] = useState(false);
+  const [availableTemplates, setAvailableTemplates] = useState<string[]>([]);
   const [profile, setProfile] = useState(() => ({
     name: initialProfile?.name || "我的投资记录",
     avatar: initialProfile?.avatar || ""
@@ -140,7 +139,7 @@ export default function DailyPnlShareModal({ dayPnl, totalPnl, totalAsset, curre
   const positive = dayPnl >= 0;
   const accent = positive ? "#ff4d00" : "#70c8b1";
   const templates = positive ? PROFIT_TEMPLATES : LOSS_TEMPLATES;
-  const selectedImage = customTemplates[selectedTemplate] || templates[selectedTemplate] || templates[0];
+  const selectedImage = customTemplates[selectedTemplate] || (availableTemplates.includes(templates[selectedTemplate]) ? templates[selectedTemplate] : availableTemplates.find(src => templates.includes(src)));
   // 持仓列表按盈亏率降序排列（成本 ≤ 0 时无盈亏率，排到最末），全部列出，可视区固定约 7 行可滚动。
   const rankedItems = useMemo(() => [...items]
     .sort((a, b) => {
@@ -164,15 +163,11 @@ export default function DailyPnlShareModal({ dayPnl, totalPnl, totalAsset, curre
 
   useEffect(() => {
     let cancelled = false;
-    preloadDailyPnlTemplates(true);
-    preloadDailyPnlTemplates(false);
-    Promise.all(Array.from(templatePreloads.values())).then(() => {
-      if (!cancelled) setImagesReady(true);
+    void preloadDailyPnlTemplates(templates).then(available => {
+      if (!cancelled) setAvailableTemplates(available);
     });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    return () => { cancelled = true; };
+  }, [templates]);
 
   useEffect(() => {
     const resize = () => setScale(Math.min(1, (window.innerHeight - 126) / shareLayoutHeight, (window.innerWidth - 76) / shareLayoutWidth));
@@ -376,7 +371,7 @@ export default function DailyPnlShareModal({ dayPnl, totalPnl, totalAsset, curre
   const cardBody = tab === "amount" ? <>
     <ShareCardTitle>当日盈亏</ShareCardTitle>
     <div className="mt-[10px] text-center whitespace-nowrap tabular-nums" style={{ color: accent }}><span className="text-[54px] font-medium leading-none tracking-[-.035em]">{dayPnl < 0 ? "-" : "+"}{formatAmount(dayPnl)}</span><span className="ml-[9px] text-[27px] font-normal leading-none tracking-[-.01em]">{currency}</span></div>
-    <div className="mx-[36px] mt-[30px] overflow-hidden bg-transparent">{imagesReady ? <img src={selectedImage} alt={positive ? "盈利分享模板" : "亏损分享模板"} className="block h-auto w-full max-w-full object-contain" loading="eager" decoding="sync" fetchPriority="high" /> : <div className="h-[390px] w-full animate-pulse rounded-[20px] bg-[#f0f2f5] dark:bg-white/10" />}</div>
+    <div className="mx-[36px] mt-[30px] overflow-hidden bg-transparent">{selectedImage ? <img src={selectedImage} alt={positive ? "盈利分享模板" : "亏损分享模板"} className="block h-auto w-full max-w-full object-contain" loading="eager" decoding="sync" fetchPriority="high" /> : <div aria-hidden="true" className="h-[390px] w-full rounded-[20px]" style={{ background: `radial-gradient(ellipse at 50% 82%, ${accent}3d, transparent 70%), #f5f6f8` }} />}</div>
   </> : tab === "holdings" ? <>
     <ShareCardTitle>股票持仓</ShareCardTitle>
     <div className="mx-[36px] mt-[22px] overflow-hidden rounded-[20px] border border-[#e8e9eb] dark:border-white/5">
@@ -422,13 +417,13 @@ export default function DailyPnlShareModal({ dayPnl, totalPnl, totalAsset, curre
               <input ref={templateInputRef} type="file" accept="image/*" onChange={handleTemplateUpload} className="hidden" />
               <div className="flex flex-col gap-[8px]">
                 {Array.from({ length: 6 }).map((_, index) => {
-                  const src = index < templates.length ? (customTemplates[index] || templates[index]) : customTemplates[index] || "";
-                  const active = selectedTemplate === index;
-                  return <button key={`${positive}-${index}`} type="button" onClick={() => setSelectedTemplate(index)} style={{ width: thumbSize, height: thumbSize }} className={`group relative overflow-hidden rounded-[10px] border-[2px] bg-white/6 transition-all ${active ? "border-white shadow-[0_0_0_3px_rgba(255,255,255,.16)]" : "border-white/12 opacity-60 hover:opacity-80"}`} aria-label={index < templates.length ? `选择模板 ${index + 1}` : "上传自定义模板"}>
+                  const src = customTemplates[index] || (availableTemplates.includes(templates[index]) ? templates[index] : "");
+                  const active = src ? src === selectedImage : !selectedImage && selectedTemplate === index;
+                  return <button key={`${positive}-${index}`} type="button" onClick={() => { if (src) setSelectedTemplate(index); else { setUploadTarget(index); templateInputRef.current?.click(); } }} style={{ width: thumbSize, height: thumbSize }} className={`group relative overflow-hidden rounded-[10px] border-[2px] bg-white/6 transition-all ${active ? "border-white shadow-[0_0_0_3px_rgba(255,255,255,.16)]" : "border-white/12 opacity-60 hover:opacity-80"}`} aria-label={src ? `选择模板 ${index + 1}` : `上传模板 ${index + 1}`}>
                     {src ? <img src={src} alt="" className={`absolute left-1/2 top-1/2 h-full w-full max-w-none -translate-x-1/2 -translate-y-1/2 scale-[1.28] object-cover transition-[filter] ${active ? "grayscale-0" : "grayscale"}`} loading="eager" decoding="sync" /> : <span className="flex h-full w-full items-center justify-center text-white/55"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-6 w-6"><path d="M4 7h3l1.5-2h7L17 7h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z" /><circle cx="12" cy="13" r="3.5" /></svg></span>}
-                    <span role="button" tabIndex={0} onClick={(event) => { event.stopPropagation(); setUploadTarget(index); templateInputRef.current?.click(); }} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); setUploadTarget(index); templateInputRef.current?.click(); } }} title="上传自定义模板" aria-label={`上传模板 ${index + 1}`} className="absolute left-1/2 top-1/2 z-10 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-sm transition-all duration-200 hover:scale-110 hover:bg-black/75 group-hover:opacity-100">
+                    {src && <span role="button" tabIndex={0} onClick={(event) => { event.stopPropagation(); setUploadTarget(index); templateInputRef.current?.click(); }} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); setUploadTarget(index); templateInputRef.current?.click(); } }} title="上传自定义模板" aria-label={`上传模板 ${index + 1}`} className="absolute left-1/2 top-1/2 z-10 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-sm transition-all duration-200 hover:scale-110 hover:bg-black/75 group-hover:opacity-100">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z" /><circle cx="12" cy="13" r="3" /></svg>
-                    </span>
+                    </span>}
                   </button>;
                 })}
               </div>

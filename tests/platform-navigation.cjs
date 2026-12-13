@@ -9,13 +9,14 @@ const { PrefsProvider } = require('../lib/prefsContext.tsx');
 const items=[['holdings','账户资产'],['trading','动态内容'],['library','素材库'],['global','全球经济'],['users','用户管理'],['activities','日志'],['settings','设置']].map(([key,label])=>({key,label,icon:null}));
 function render(rows,prefs={},activeKey="holdings"){ return renderToStaticMarkup(React.createElement(PrefsProvider,{initialPrefs:prefs},React.createElement(Navigation,{items:rows,activeKey,onSelect(){},onSettings(){},onDrop(){},onDragStart(){},onDragEnd(){}}))); }
 const full=render(items);
-for(const label of ['投资','动态','资源','数据','管理','系统','个人'])assert(full.includes(`aria-label="${label}"`),label);
-assert.equal((full.match(/aria-expanded="false"/g)||[]).length,7);
+for(const label of ['投资','动态','资源','数据','管理','系统'])assert(full.includes(`aria-label="${label}"`),label);
+assert.equal((full.match(/aria-expanded="false"/g)||[]).length,5);
 assert(full.includes('aria-current="page"'));
-const opened=render(items,{'fire:platform-navigation-expanded':{investment:true,personal:true}});
+const opened=render(items,{'fire:platform-navigation-expanded':{investment:true,management:true}});
 assert.equal((opened.match(/aria-expanded="true"/g)||[]).length,2,'saved state is applied in server HTML');
 assert(!opened.includes('通行密钥') && !opened.includes('管理授权'));
-assert(opened.includes('用户管理'));
+assert.match(opened,/id="platform-group-management"[^>]*>[^]*?aria-label="用户管理"/);
+assert(!opened.includes('platform-group-personal'));
 const ordinary=render(items.filter(item=>!['users','library','activities'].includes(item.key)));
 assert(!ordinary.includes('用户管理')&&!ordinary.includes('素材库'),'private destinations do not reappear after filtering');
 assert(!ordinary.includes('platform-group-management'),'empty groups are absent');
@@ -56,7 +57,7 @@ const refresh=render(items,restored);
 assert.equal((refresh.match(/aria-expanded="true"/g)||[]).length,3,'refresh server HTML already contains every saved open group');
 assert(refresh.includes('aria-label="系统" aria-expanded="true"'));
 assert(refresh.includes('aria-label="动态" aria-expanded="false"'),'explicit closed state is preserved');
-console.log('PASS platform navigation: seven groups, cookie pressure preserves saved first frame, active destination and filtered permissions');
+console.log('PASS platform navigation: shared workspace categories, cookie pressure preserves saved first frame, active destination and filtered permissions');
 // Exercise the actual detail shell, including a retained child draft, under both workspace states.
 const settingsSource = fs.readFileSync(path.join(root,'components/views/SettingsView.tsx'),'utf8');
 const parsed = ts.createSourceFile('SettingsView.tsx',settingsSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);

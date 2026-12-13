@@ -1,3 +1,16 @@
+export const WORKSPACE_CATEGORIES = [
+  { key: "investment", label: "投资", keys: ["holdings", "assets", "pnl", "watchlist", "quotes", "fire"] },
+  { key: "feed", label: "动态", keys: ["trading"] },
+  { key: "resources", label: "资源", keys: ["library", "cards"] },
+  { key: "data", label: "数据", keys: ["global", "earnings", "celebs", "kline-archive", "data-management"] },
+  { key: "management", label: "管理", keys: ["users", "activities"] },
+  { key: "system", label: "系统", keys: ["system-overview", "background-tasks", "backup-recovery", "api-migration", "settings"] },
+] as const;
+
+export function workspaceCategory(key: string) {
+  return WORKSPACE_CATEGORIES.find(category => category.keys.some(entry => entry === key));
+}
+
 export const MOBILE_PRIMARY_KEYS = ["assets", "watchlist", "holdings", "settings"] as const;
 export const MOBILE_NAV_LABELS: Record<string, string> = { assets: "总览", watchlist: "自选", holdings: "持仓", settings: "设置", fire: "FIRE", global: "全球", trading: "动态", earnings: "财报", celebs: "名人", users: "用户", library: "素材", cards: "卡面", activities: "日志" };
 

@@ -27,7 +27,7 @@ import TradeOrdersPanel from "@/components/TradeOrdersPanel";
 import RefreshButton from "@/components/RefreshButton";
 import AssetHoldingList from "@/components/AssetHoldingList";
 import { preloadView } from "@/lib/viewPreload";
-import DailyPnlShareModal, { preloadDailyPnlTemplates, waitForDailyPnlTemplates, type DailyPnlShareItem } from "@/components/DailyPnlShareModal";
+import DailyPnlShareModal, { type DailyPnlShareItem } from "@/components/DailyPnlShareModal";
 import dynamic from "next/dynamic";
 // 图表按需加载：echarts 不小，等趋势卡片真正需要渲染时再拉这块 JS
 const PnlTrendChart = dynamic(() => import("@/components/PnlTrendChart"), {
@@ -394,7 +394,6 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
     try { localStorage.removeItem(effectiveBalanceCacheKey); } catch { /* discard only obsolete view cache */ }
   }, [effectiveBalanceCacheKey]);
 
-  const [shareOpening, setShareOpening] = useState(false);
   // 快捷交易
   const [tradeTarget, setTradeTarget] = useState<{ record: StockRecord; side: "buy" | "sell"; qty?: number; intent?: "close" } | null>(null);
   const [dividendTarget, setDividendTarget] = useState<StockRecord | null>(null);
@@ -704,11 +703,6 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
     };
   }).filter((item) => item.marketValue > 0), [positions, quotes, rates, displayCurrency, livePrice]);
 
-  useEffect(() => {
-    preloadDailyPnlTemplates(true);
-    preloadDailyPnlTemplates(false);
-  }, []);
-
   // The holdings calendar and rank still read their own market evidence.
   useEffect(() => {
     if (!foreground || !ownerId) return;
@@ -956,7 +950,7 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
       <aside className="flex min-w-0 flex-col gap-4">
         <div {...moduleDragProps("left", "account")} className={moduleWrapperClass("left", "account")} style={{ order: moduleOrderIndex("left", "account") }}>
           <section data-workspace-reveal className="asset-account-card card p-5">
-            <div className="mb-5 flex items-center justify-between"><div className="flex min-w-0 items-center gap-2"><h3 className="text-base font-bold">账户资产</h3><QuoteSourceBadge records={positions} quotes={quotes} /></div><div className="flex items-center gap-1.5"><button type="button" disabled={shareOpening} onClick={async () => { if (shareOpening) return; setShareOpening(true); try { preloadDailyPnlTemplates(summary.day >= 0); await waitForDailyPnlTemplates(); setDailyShareOpen(true); } finally { setShareOpening(false); } }} title={shareOpening ? "正在准备分享图…" : "分享当日盈亏"} aria-label="分享当日盈亏" className="inline-flex h-6 w-6 flex-none items-center justify-center rounded-[7px] border border-edge bg-white text-muted shadow-sm transition-all duration-200 hover:-translate-y-px hover:bg-brand-hover hover:text-ink active:scale-[.97] disabled:opacity-50 dark:border-white/10 dark:bg-[#1c222d] dark:text-white/70 dark:hover:bg-white/10 dark:hover:text-white"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3"><circle cx="18" cy="5" r="2.2" /><circle cx="6" cy="12" r="2.2" /><circle cx="18" cy="19" r="2.2" /><path d="m8 11 8-5M8 13l8 5" /></svg></button><RefreshButton busy={refreshing === "assets"} disabled={refreshing !== null} onClick={() => void handleRefresh("assets")} title="刷新账户资产" /></div></div>
+            <div className="mb-5 flex items-center justify-between"><div className="flex min-w-0 items-center gap-2"><h3 className="text-base font-bold">账户资产</h3><QuoteSourceBadge records={positions} quotes={quotes} /></div><div className="flex items-center gap-1.5"><button type="button" onClick={() => setDailyShareOpen(true)} title="分享当日盈亏" aria-label="分享当日盈亏" className="inline-flex h-6 w-6 flex-none items-center justify-center rounded-[7px] border border-edge bg-white text-muted shadow-sm transition-all duration-200 hover:-translate-y-px hover:bg-brand-hover hover:text-ink active:scale-[.97] disabled:opacity-50 dark:border-white/10 dark:bg-[#1c222d] dark:text-white/70 dark:hover:bg-white/10 dark:hover:text-white"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3"><circle cx="18" cy="5" r="2.2" /><circle cx="6" cy="12" r="2.2" /><circle cx="18" cy="19" r="2.2" /><path d="m8 11 8-5M8 13l8 5" /></svg></button><RefreshButton busy={refreshing === "assets"} disabled={refreshing !== null} onClick={() => void handleRefresh("assets")} title="刷新账户资产" /></div></div>
             <div className="asset-account-highlight">
               <div className="asset-account-primary">
                 <div className="asset-account-primary-label"><CurrencyPicker context="asset" prefix="总资产" /></div>

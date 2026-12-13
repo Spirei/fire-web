@@ -17,6 +17,7 @@ export type DailyDirectorySeed = {
  value:{items:import("@/components/InvestmentRecordQuery").DailyRow[];next:string|null};
 };
 export type WorkspaceInitial = {
+ reefTextureAvailable?:boolean;
  dailyDirectory?:DailyDirectorySeed;
  requestLogs?:import("./apiRequestTypes").InitialRequestLogs;
  global?:{fx:import('./fxRatesClient').FxRatesInitial;flagIcons:Record<string,string>};

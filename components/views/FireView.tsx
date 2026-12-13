@@ -29,6 +29,7 @@ const CURRENCY_SYMBOLS: Record<string, string> = { USD: "$", EUR: "€", HKD: "H
 type FireViewProps = {
   csrf: string;
   ownerId: string;
+  reefTextureAvailable?: boolean;
   records: StockRecord[];
   quotes: Record<string, Quote>;
   livePrice: (r: StockRecord) => number;
@@ -150,10 +151,10 @@ function GlassFishRefraction() {
   );
 }
 
-function OceanAmbient() {
+function OceanAmbient({ reefTextureAvailable }: { reefTextureAvailable?: boolean }) {
   return (
     <div className="fire-ocean-ambient" aria-hidden="true">
-      <FireReefCurrent />
+      {reefTextureAvailable && <FireReefCurrent />}
       <div className="fire-ocean-surface" />
       <div className="fire-ocean-rays" />
       <div className="fire-ocean-particles">
@@ -372,7 +373,7 @@ const fireCss = `
 }
 `;
 
-export default function FireView({ records, quotes, livePrice, csrf, ownerId }: FireViewProps) {
+export default function FireView({ records, quotes, livePrice, csrf, ownerId, reefTextureAvailable }: FireViewProps) {
   // 首帧保持稳定占位，挂载后再显示真实配置，避免水合报错与 USD → 本地币种闪回。
   const [serverLoaded, setServerLoaded] = useState(false);
   const [hydrated, setHydrated] = useState(false);
@@ -962,7 +963,7 @@ export default function FireView({ records, quotes, livePrice, csrf, ownerId }: 
         >
           {oceanSceneEnabled && (
             <>
-              <OceanAmbient />
+              <OceanAmbient reefTextureAvailable={reefTextureAvailable} />
               <ClownfishFamily />
               <GlassFishRefraction />
             </>

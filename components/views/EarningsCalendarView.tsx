@@ -1,6 +1,7 @@
 "use client";
 import DataUnavailable from "@/components/DataUnavailable";
-import { readFailure } from "@/lib/readFailure";
+import { platformRequest } from "@/lib/platformRequest";
+import { useWorkspaceForeground } from "@/lib/useWorkspaceForeground";
 import { Capsule, IconButton } from "@/components/Capsule";
 
 import { useWorkspaceSearchParams as useSearchParams, useWorkspaceLocationGuard } from "@/lib/workspacePanel";
@@ -231,6 +232,7 @@ function EarningsStockLogo({ name, src, className }: { name: string; src?: strin
 }
 
 export default function EarningsCalendarView({ records = [], canManage = false, initialNow }: { records?: StockRecord[]; canManage?: boolean; initialNow: number }) {
+  const foreground = useWorkspaceForeground();
   const [months, setMonths] = useState<Record<string, EarnRow[] | null>>({});
   const [readErrors, setReadErrors] = useState<Record<string,string>>({});
   const [readAttempt, setReadAttempt] = useState(0);
@@ -340,11 +342,10 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
   }, []);
 
   useEffect(() => {
-    if (!EARNINGS_MARKETS.includes(marketKey)) return; // 该市场暂无数据源
+    if (!foreground || !EARNINGS_MARKETS.includes(marketKey)) return; // 该市场暂无数据源
     if (loadedKeys.current.has(dataKey)) return; // 已核对的本月结果
     let cancelled = false;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
     setReadErrors(values => ({...values,[dataKey]:""}));
     // 请求进行时展示上次结果；成功返回的空目录也按真实结果更新。
     // 本地缓存秒出（上次访问过的月份立即展示，再后台刷新）
@@ -359,8 +360,7 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
     } catch {
       /* 缓存无效忽略 */
     }
-    fetch(`/api/earnings?month=${cursorKey}&market=${marketKey}`, {signal:controller.signal,cache:"no-store"})
-      .then(async res => { const data = await res.json(); if (!res.ok) throw Error(readFailure(data,"财报数据暂不可用")); return data; })
+    platformRequest<{ items: EarnRow[] }>(`/api/earnings?month=${cursorKey}&market=${marketKey}`, { signal: controller.signal }, 12000)
       .then((data) => {
         if (cancelled) return;
         if (Array.isArray(data?.items)) {
@@ -377,10 +377,10 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
         }
       })
       .catch(error => {
-        if (!cancelled) setReadErrors(values => ({...values,[dataKey]:controller.signal.aborted ? "读取超时，请重新读取" : error instanceof Error ? error.message : "财报数据暂不可用"}));
-      }).finally(() => clearTimeout(timer));
-    return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
-  }, [cursorKey, dataKey, marketKey, readAttempt]);
+        if (!cancelled) setReadErrors(values => ({...values,[dataKey]:error instanceof Error ? error.message : "财报数据暂不可用"}));
+      });
+    return () => { cancelled = true; controller.abort(); };
+  }, [cursorKey, dataKey, foreground, marketKey, readAttempt]);
 
   const caps = marketKey === "CN" ? CN_CAPS : marketKey === "HK" ? HK_CAPS : US_CAPS;
 
@@ -679,7 +679,9 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
 
         {/* 月历网格 */}
         <div className="earnings-calendar-grid overflow-hidden px-3 py-4 sm:px-5">
-          {failed && items && items.length > 0 && <p role="status" className="mb-3 text-sm text-muted">{readErrors[dataKey]}，保留上次读取结果。</p>}
+          {failed && items && items.length > 0 && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-muted">
+            <span role="status">{readErrors[dataKey]}，保留上次读取结果。</span><Capsule variant="secondary" size="sm" onClick={retry}>重新读取</Capsule>
+          </div>}
           {emptyHint === "loading" ? (
             <>
               {/* 先渲染日历骨架，财报数据异步填充，避免日历迟迟不出 */}
@@ -711,7 +713,7 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
               </div>
               <div className="mt-3 h-3 w-40 mx-auto animate-pulse rounded bg-bg-gray" aria-hidden />
             </>
-          ) : failed && emptyHint ? <DataUnavailable title="财报日历暂不可用" detail={readErrors[dataKey]} onRetry={retry} /> : emptyHint ? (
+          ) : failed && !items?.length ? <DataUnavailable title="财报日历暂不可用" detail={readErrors[dataKey]} onRetry={retry} /> : emptyHint ? (
             <div className="py-16 text-center text-sm text-faint">
               <p className="mx-auto max-w-[520px] leading-relaxed">{emptyHint}</p>
               {marketKey === "CN" && items?.length === 0 && canPrev && (

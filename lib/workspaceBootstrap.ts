@@ -6,6 +6,7 @@ import { defaultFlagUrl } from './flagAssets';
 import { selectMigrationPreparation } from './databaseMigration';
 /** Request-local reads only. No cross-account cache and no speculative financial requests. */
 import { materialListingKey } from "./materialCatalogCache";
+import { WATCH_GROUPS_READ_PATH } from "./watchGroups";
 
 export async function workspaceBootstrap(tab:string,query:URLSearchParams,identity:WebSession,read:<T>(path:string)=>Promise<T>,preferences:Record<string,unknown>={}):Promise<WorkspaceInitial>{
  const initial:WorkspaceInitial={};
@@ -42,13 +43,13 @@ export async function workspaceBootstrap(tab:string,query:URLSearchParams,identi
   const review=type==="stock"&&!removed&&query.get("review")==="1";
   let data:MaterialListing;
   if(type==='group'){
-   const result=await read<{data:{groups:{id:string;name:string;icon:string;kind:string}[]}}>('/api/v1/watch-groups');
-   const groups=result.data.groups.filter(g=>g.kind==='custom'&&(!q||g.name.toLocaleLowerCase().includes(q.toLocaleLowerCase()))),safe=Math.min(page,Math.max(1,Math.ceil(groups.length/10)));
+   const result=await read<{groups:{id:string;name:string;icon:string;kind:string}[]}>(WATCH_GROUPS_READ_PATH);
+   const groups=result.groups.filter(g=>g.kind==='custom'&&(!q||g.name.toLocaleLowerCase().includes(q.toLocaleLowerCase()))),safe=Math.min(page,Math.max(1,Math.ceil(groups.length/10)));
    data={assets:groups.slice((safe-1)*10,safe*10).map(g=>({id:g.id,type:'group',market:'GROUP',code:g.id,name:g.name,url:g.icon,brokerMarkets:[]})),total:groups.length,page:safe,revision:'owner-groups',marketCounts:{}};
   }else data=await read('/api/assets/catalog?'+new URLSearchParams({type,market,q,page:String(page),removed:removed?'1':'0',...(review?{review:'1'}:{})}));
   initial.material={key:materialListingKey(identity.user.id,type,market,q,page,removed,review),data};
  }else if(tab==='cards')initial.cards=await read('/api/cards');
- else if(tab==='watchlist'){const value=await read<{data:{groups:NonNullable<WorkspaceInitial['watchGroups']>}}>('/api/v1/watch-groups');initial.watchGroups=value.data.groups;}
+ else if(tab==='watchlist'){const value=await read<{groups:NonNullable<WorkspaceInitial['watchGroups']>}>(WATCH_GROUPS_READ_PATH);initial.watchGroups=value.groups;}
  else if(tab==='trading')initial.feed=await read('/api/feed?'+new URLSearchParams({group:query.get('feedGroup')||'default',author:query.get('feedPerson')||'',limit:'10'}));
  else if(tab==='celebs'){
   const directory=await read<NonNullable<WorkspaceInitial['celebs']>>('/api/celebs');

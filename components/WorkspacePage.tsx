@@ -1,6 +1,7 @@
 import {notFound,redirect} from 'next/navigation';
 import {headers} from 'next/headers';
 import Link from 'next/link';
+import {access} from 'node:fs/promises';
 import {getSiteSettingsSnapshot} from '@/lib/settings';
 import {getWebSession,isAdmin,needsSetup} from '@/lib/auth';
 import {workspaceBootstrap} from '@/lib/workspaceBootstrap';
@@ -85,14 +86,15 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
       artworkRecords.length&&needBrokerIcons?iconRead<{assets:{name:string;imageUrl?:string;url?:string}[]}>('/api/assets?type=broker&icons=1').catch(()=>({assets:[]})):Promise.resolve({assets:[]})
     ]);
   });
-  const [initialRecordsRead,funds,initialWorkspace,[recordIcons,marketAssets,brokerAssets]]=await Promise.all([
+  const [initialRecordsRead,funds,initialWorkspace,[recordIcons,marketAssets,brokerAssets],reefTextureAvailable]=await Promise.all([
     recordsRequest,
     fundsRequest,
     workspaceBootstrap(tab.key,query,identity,path=>platformJson(path,
       tab.key === "activities" ? {...cookieHeaders,"x-alcor-request-log-timing":"1"}
         : tab.key === "data-management" ? {...cookieHeaders,"X-Alcor-Expected-Account":user.id,"X-CSRF-Token":identity.csrf} : cookieHeaders,
       {signal:AbortSignal.timeout(8000)}),preferences).catch(()=>({} as WorkspaceInitial)),
-    iconRequests
+    iconRequests,
+    access("public/images/fire/coral-reef-transparent.png").then(() => true, () => false)
   ]);
   const initialRecords=initialRecordsRead.value;
   const initialRecordsReady=financial&&initialRecordsRead.ready;
@@ -142,7 +144,7 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
         <CurrencyProvider initialCurrency={currencyCookie ?? null}>
         <RecordsApp
           key={user.id}
-          initialWorkspace={initialWorkspace}
+          initialWorkspace={{...initialWorkspace,reefTextureAvailable}}
           initialTab={tab.key}
           initialNow={initialNow}
           initialVersion={CURRENT_VERSION.version}

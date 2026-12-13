@@ -15,6 +15,8 @@ export interface WatchGroup {
   market: string;
 }
 
+export const WATCH_GROUPS_READ_PATH = "/api/watch-groups";
+
 export const WATCH_MARKETS = ["US", "HK", "CN", "SG", "JP", "KR"] as const;
 
 /** 分组是否显示：显式设置优先，默认空分组隐藏（与 iOS 一致） */

@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .legacy_identity import OLD_COOKIE, WEB_COOKIE, assert_native_origin, native_identity, web_identity
-from .security import COOKIE, Identity, identity
+from .security import COOKIE, Identity, assert_expected_account, identity
 from .watch_group_source_display import WatchGroupSourceDisplay
 from .watchlists import WatchGroups
 
@@ -29,21 +29,19 @@ def mount_watchlists(app, db):
         assert_native_origin(request, db.settings)
         if "authorization" in request.headers:
             from .legacy_optional_credentials import credentials_present
-
-            credentials_present(request)
-        if request.headers.get("authorization") is not None:
-            who,grant=await native_identity(request,db,"portfolio.write" if write else "portfolio.read")
+            from .native_app_auth import CLIENT
             from fastapi import HTTPException
 
-            from .native_app_auth import CLIENT
-            if grant['client_id']!=CLIENT:
-                raise HTTPException(401,'连接已失效')
-            return who
-        if COOKIE in request.cookies:
-            return await identity(request)
-        if request.cookies.get(WEB_COOKIE) or request.cookies.get(OLD_COOKIE):
-            return (await web_identity(request, db))[0]
-        return await identity(request)
+            credentials_present(request)
+            who, grant = await native_identity(request, db, "portfolio.write" if write else "portfolio.read")
+            if grant["client_id"] != CLIENT:
+                raise HTTPException(401, "连接已失效")
+        elif COOKIE not in request.cookies and (request.cookies.get(WEB_COOKIE) or request.cookies.get(OLD_COOKIE)):
+            who = (await web_identity(request, db))[0]
+        else:
+            who = await identity(request)
+        assert_expected_account(request, who.id)
+        return who
 
     async def read_member(request: Request):
         return await member(request)

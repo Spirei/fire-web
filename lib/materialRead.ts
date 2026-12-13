@@ -1,5 +1,5 @@
 /** Bounded read only; proxy/login HTML must never escape as a JSON parser error. */
-export async function readMaterialResponse(url: string, signal: AbortSignal): Promise<any> {
+export async function readMaterialResponse(url: string, signal: AbortSignal, headers: Record<string, string> = {}): Promise<any> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -7,7 +7,7 @@ export async function readMaterialResponse(url: string, signal: AbortSignal): Pr
     else signal.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(abort, 10000);
     try {
-      const response = await fetch(url, { cache: "no-store", credentials: "same-origin", signal: controller.signal, headers: { Accept: "application/json" } });
+      const response = await fetch(url, { cache: "no-store", credentials: "same-origin", signal: controller.signal, headers: { Accept: "application/json", ...headers } });
       if (response.status === 401 || response.redirected) throw new Error("登录状态已失效，请重新登录");
       if (response.status === 403) throw new Error("没有读取此素材的权限");
       const data = await response.json().catch(() => null);

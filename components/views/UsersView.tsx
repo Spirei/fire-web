@@ -5,7 +5,7 @@ import { IconPencil, IconKey, IconShieldLock, IconFingerprint } from "@tabler/ic
 import { CapsuleBadge, IconButton, Capsule } from "@/components/Capsule";
 import PasswordInput from "@/components/PasswordInput";
 
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { User } from "@/lib/types";
 import { fmtDateTime } from "@/lib/format";
 import { showToast } from "@/lib/toast";
@@ -14,7 +14,11 @@ import DeleteIcon from "@/components/DeleteIcon";
 import AppSelect from "@/components/AppSelect";
 import AdminBadge from "@/components/AdminBadge";
 import { appConfirm, appPrompt } from "@/lib/appDialog";
-import { useWorkspaceActive } from "@/lib/workspacePanel";
+import DataUnavailable from "@/components/DataUnavailable";
+import SafeAssetImage from "@/components/SafeAssetImage";
+import { useWorkspaceForeground } from "@/lib/useWorkspaceForeground";
+import { accountReadHeaders } from "@/lib/privateReadContext";
+import { platformRequest, PlatformRequestError } from "@/lib/platformRequest";
 
 interface AdminUser extends User {
   createdAt: string;
@@ -58,13 +62,12 @@ function UserAvatar({ user, size = "md" }: { user: Pick<User, "username" | "avat
   const badgeCls = size === "sm" ? "h-[8px] w-[8px] -bottom-[1px] -right-[1px] ring-[0.5px]" : "h-[10px] w-[10px] -bottom-[1px] -right-[1px] ring-[1px]";
   return (
     <span className="relative inline-flex flex-none">
-      {user.avatar ? (
-        <img src={user.avatar} alt="" className={`${cls} rounded-full object-cover`} />
-      ) : (
-        <span className={`${cls} inline-flex items-center justify-center rounded-full bg-brand-light font-bold text-brand-deep`}>
-          {user.username.slice(0, 1).toUpperCase()}
-        </span>
-      )}
+      <SafeAssetImage
+        src={user.avatar}
+        className={`${cls} rounded-full object-cover`}
+        showFallbackWhileLoading={false}
+        fallback={<span className={`${cls} inline-flex items-center justify-center rounded-full bg-brand-light font-bold text-brand-deep`}>{user.username.slice(0, 1).toUpperCase()}</span>}
+      />
       {user.role === "admin" && (
         <AdminBadge
           className={`absolute ${badgeCls} rounded-full ring-white dark:ring-[#151a26]`}
@@ -75,10 +78,12 @@ function UserAvatar({ user, size = "md" }: { user: Pick<User, "username" | "avat
 }
 
 export default function UsersView({ownerId = "", initial}:{ownerId?:string;initial?:import("@/lib/workspaceInitial").WorkspaceInitial["users"]}) {
-  const active = useWorkspaceActive();
+  const foreground = useWorkspaceForeground();
   const [users, setUsers] = useState<AdminUser[]>(initial?.users ?? []);
   const [me, setMe] = useState(initial?.me ?? "");
   const [loading, setLoading] = useState(!initial);
+  const [readError, setReadError] = useState("");
+  const readRequest = useRef<AbortController | null>(null);
 
   useLayoutEffect(() => {
     if (initial) { writeUsersSession(initial.users, initial.me); return; }
@@ -100,37 +105,55 @@ export default function UsersView({ownerId = "", initial}:{ownerId?:string;initi
   const adminCount = users.filter((u) => u.role === "admin").length;
 
   async function load(opts?: { force?: boolean }) {
+    if (!foreground) return;
     const cached = readUsersSession(ownerId);
-    if (cached) {
-      setUsers(cached.users);
-      setMe(cached.me);
-      setLoading(false);
-      if (!opts?.force && cached.fresh) return;
-    } else {
-      setLoading(true);
-    }
+    if (!opts?.force && cached?.fresh) return;
+    readRequest.current?.abort();
+    const controller = new AbortController();
+    readRequest.current = controller;
+    setLoading(true);
     try {
-      const res = await fetch("/api/users");
-      if (!res.ok) throw new Error(res.status === 401 ? "登录已失效，请重新登录" : "用户列表加载失败");
-      const data = await res.json();
-      if (data.me !== ownerId) throw new Error("登录身份已变化，请刷新页面");
+      const data = await platformRequest<{users: AdminUser[]; me: string}>("/api/users", {
+        headers: accountReadHeaders(ownerId),
+        signal: controller.signal,
+      }, 10000);
+      if (controller.signal.aborted) return;
+      if (data?.me !== ownerId) {
+        const error = new PlatformRequestError("登录身份已变化，请刷新页面");
+        error.status = 403;
+        throw error;
+      }
+      if (!Array.isArray(data.users)) throw Error("用户列表响应不完整，请重试");
       writeUsersSession(data.users, data.me);
       setUsers(data.users);
       setMe(data.me);
-      if (opts?.force) setMsg({ type: "ok", text: "用户列表已刷新" });
+      setReadError("");
     } catch (error) {
-      setMsg({ type: "err", text: error instanceof Error ? error.message : "用户列表加载失败，请重试" });
+      if (controller.signal.aborted) return;
+      if (error instanceof PlatformRequestError && [401, 403].includes(error.status ?? 0)) {
+        if (usersCache?.me === ownerId) usersCache = null;
+        try { sessionStorage.removeItem(USERS_SESSION_KEY + ":" + ownerId); } catch {}
+        setUsers([]);
+        setMe("");
+      }
+      setReadError(error instanceof Error ? error.message : "用户列表加载失败，请重试");
     } finally {
-      setLoading(false);
+      if (readRequest.current === controller) {
+        readRequest.current = null;
+        setLoading(false);
+      }
     }
   }
 
   useEffect(() => {
-    if (!active) return;
+    if (!foreground) return;
     void load();
-    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 60000);
-    return () => window.clearInterval(timer);
-  }, [active]);
+    const timer = window.setInterval(() => void load(), 60000);
+    return () => {
+      window.clearInterval(timer);
+      readRequest.current?.abort();
+    };
+  }, [foreground, ownerId]);
 
   async function requestAdminStepUp(): Promise<{ currentPassword: string; code: string } | null> {
     const proof = await requestAdminProof();
@@ -254,6 +277,7 @@ export default function UsersView({ownerId = "", initial}:{ownerId?:string;initi
         </IconButton>
       </div>
 
+      {readError && users.length > 0 && <p role="status" className="mb-4 text-sm text-muted">{readError}</p>}
       {msg && (
         <p className={`mb-4 rounded-[10px] px-3.5 py-2.5 text-[13px] ${msg.type === "ok" ? "bg-brand-light text-brand-deep" : "bg-up-bg text-up"}`}>
           {msg.text}
@@ -261,8 +285,10 @@ export default function UsersView({ownerId = "", initial}:{ownerId?:string;initi
       )}
 
       <div className="overflow-hidden rounded-[16px] border border-edge bg-white shadow-card dark:bg-[#151a26]">
-        {loading && users.length === 0 ? (
-          <div className="space-y-2 p-4" aria-hidden>
+        {readError && users.length === 0 ? (
+          <DataUnavailable title="用户列表暂不可用" detail={readError} onRetry={() => void load({ force: true })} />
+        ) : loading && users.length === 0 ? (
+          <div className="quiet-loading space-y-2 p-4" role="status" aria-label="正在读取用户列表">
             {Array.from({ length: 6 }).map((_, i) => (
               <div key={i} className="h-14 animate-pulse rounded-[12px] bg-bg-gray" />
             ))}

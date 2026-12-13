@@ -52,6 +52,8 @@ async def test_native_list_can_share_an_inflight_read_identity(client, db, admin
 async def test_uninitialized_GETs_are_pure_explicit_initialize_CAS_and_receipt(client,db,admin,version):
     headers,_=await native(db,admin);before=await hashes(db)
     canonical=await client.get('/api/watch-groups',headers=headers)
+    wrong_account=await client.get('/api/watch-groups',headers={**headers,'X-Alcor-Expected-Account':'different-account'})
+    assert wrong_account.status_code==403 and wrong_account.headers["X-Alcor-Retire-Context"]=="true"
     assert canonical.status_code==200 and canonical.json()=={'groups':[],'revision':0,'initialized':False}
     old=await client.get(f'/api/v{version}/watch-groups',headers=headers)
     assert old.status_code==409 and '显式初始化' in old.json()['message']

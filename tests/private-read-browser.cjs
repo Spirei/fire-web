@@ -45,7 +45,7 @@ const root=path.resolve(__dirname,'..');
  }
  if(url.includes('/portfolio-series'))return Response.json({closes:{'row-uuid':[{d:'2026-10-01',c:10},{d:'2026-10-02',c:20}]},orders:[],days:330,at:Date.now()});
  if(url.includes('/kline/full'))return Response.json({items:[]});
- if(url.includes('/watch-groups'))return Response.json({code:0,data:{groups:[]}});
+ if(url.includes('/watch-groups'))return Response.json({groups:[],revision:0,initialized:false});
  if(url.includes('/settings'))return Response.json({settings:{}});
  if(url.includes('/assets'))return Response.json({assets:[]});
  if(url==='/api/records')return Response.json([record]);return Response.json({code:0,data:[],items:[]});};

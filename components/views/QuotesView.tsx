@@ -17,7 +17,7 @@ import StockDetailView from "@/components/StockDetailView";
 import WatchGroupSheet from "@/components/WatchGroupSheet";
 import { showToast } from "@/lib/toast";
 import { useAssetIcons } from "@/lib/useAssetIcons";
-import { groupCount, groupVisible, migrateLegacyWatchGroups, type WatchGroup } from "@/lib/watchGroups";
+import { groupCount, groupVisible, migrateLegacyWatchGroups, WATCH_GROUPS_READ_PATH, type WatchGroup } from "@/lib/watchGroups";
 import { brokerIconUrl } from "@/lib/brokerIcons";
 import ImportSnapshotModal from "@/components/ImportSnapshotModal";
 import WatchlistFileImportModal from "@/components/WatchlistFileImportModal";
@@ -157,20 +157,21 @@ export default function QuotesView({ ownerId = "", initialSymbol, initialNow, re
     }
     async function load() {
       try {
-        const res = await fetch("/api/v1/watch-groups",{signal:controller.signal,cache:"no-store",headers:accountReadHeaders(ownerId)});
+        const res = await fetch(WATCH_GROUPS_READ_PATH,{signal:controller.signal,cache:"no-store",headers:accountReadHeaders(ownerId)});
         if (!res.ok) {
           if (!cancelled && sequence===groupReadSequence.current && [401,403].includes(res.status)) { setWatchGroups([]); try { if(ownerId)localStorage.removeItem(groupCacheKey); } catch {} }
           return;
         }
         const data = await res.json().catch(() => null);
-        if (!Array.isArray(data?.data?.groups) || cancelled || controller.signal.aborted || sequence!==groupReadSequence.current) return;
-        const list: WatchGroup[] = data.data.groups;
+        if (!Array.isArray(data?.groups) || cancelled || controller.signal.aborted || sequence!==groupReadSequence.current) return;
+        const list: WatchGroup[] = data.groups;
         setWatchGroups(list);
         try {
           if (ownerId) localStorage.setItem(groupCacheKey, JSON.stringify({ groups: list, at: Date.now() }));
         } catch {
           /* 存储不可用忽略 */
         }
+        if (!data.initialized) return;
         const migrated = await migrateLegacyWatchGroups(list, {
           create: async (name) => {
             const r = await fetch("/api/v1/watch-groups", {
@@ -199,10 +200,10 @@ export default function QuotesView({ ownerId = "", initialSymbol, initialNow, re
           }
         });
         if (migrated) {
-          const res2 = await fetch("/api/v1/watch-groups",{signal:controller.signal,headers:accountReadHeaders(ownerId)});
+          const res2 = await fetch(WATCH_GROUPS_READ_PATH,{signal:controller.signal,headers:accountReadHeaders(ownerId)});
           const d2 = await res2.json().catch(() => null);
-          const migratedGroups: WatchGroup[] = d2?.data?.groups ?? [];
-          if (!cancelled && sequence===groupReadSequence.current && res2.ok && Array.isArray(d2?.data?.groups)) {
+          const migratedGroups: WatchGroup[] = d2?.groups ?? [];
+          if (!cancelled && sequence===groupReadSequence.current && res2.ok && Array.isArray(d2?.groups)) {
             setWatchGroups(migratedGroups);
             try {
               ownerId && localStorage.setItem(groupCacheKey, JSON.stringify({ groups: migratedGroups, at: Date.now() }));
@@ -223,10 +224,10 @@ export default function QuotesView({ ownerId = "", initialSymbol, initialNow, re
       controller?.abort(); controller=new AbortController();
       const activeController=controller,sequence=++groupReadSequence.current;
       try {
-        const data=await platformRequest<{data:{groups:WatchGroup[]}}>("/api/v1/watch-groups",{signal:activeController.signal,headers:accountReadHeaders(ownerId)},10000);
-        if (activeController.signal.aborted || sequence!==groupReadSequence.current || !Array.isArray(data?.data?.groups)) return;
-        setWatchGroups(data.data.groups);
-        try { if(ownerId)localStorage.setItem(groupCacheKey,JSON.stringify({groups:data.data.groups,at:Date.now()})); } catch {}
+        const data=await platformRequest<{groups:WatchGroup[]}>(WATCH_GROUPS_READ_PATH,{signal:activeController.signal,headers:accountReadHeaders(ownerId)},10000);
+        if (activeController.signal.aborted || sequence!==groupReadSequence.current || !Array.isArray(data?.groups)) return;
+        setWatchGroups(data.groups);
+        try { if(ownerId)localStorage.setItem(groupCacheKey,JSON.stringify({groups:data.groups,at:Date.now()})); } catch {}
       } catch(error) {
         if (!activeController.signal.aborted && sequence===groupReadSequence.current && error instanceof PlatformRequestError && [401,403].includes(error.status ?? 0)) {
           setWatchGroups([]); try { if(ownerId)localStorage.removeItem(groupCacheKey); } catch {}

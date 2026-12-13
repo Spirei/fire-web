@@ -10,6 +10,8 @@ import { CELEBS, type Celeb, type CelebHolding } from "@/lib/celebs";
 import { pickStockIcon } from "@/lib/stockIconKey";
 import { normalizeCelebDirectory, celebPortrait, displayPercent } from "@/lib/celebDirectory";
 import { useWorkspaceForeground } from "@/lib/useWorkspaceForeground";
+import { platformRequest } from "@/lib/platformRequest";
+import DataUnavailable from "@/components/DataUnavailable";
 import { useAssetIcons, ensureStockIcon } from "@/lib/useAssetIcons";
 import { showToast } from "@/lib/toast";
 import CelebsManageModal from "@/components/CelebsManageModal";
@@ -1229,9 +1231,10 @@ export default function CelebsView({
     const controller = new AbortController();
     setDirectoryLoading(true);
     setDirectoryError("");
-    fetch("/api/celebs", {signal:controller.signal,cache:"no-store"})
-      .then(async response => { if (!response.ok) throw Error("名人持仓读取失败"); return normalizeCelebDirectory(await response.json()); })
-      .then(data => {
+    platformRequest<import("@/lib/celebsData").CelebsResult>("/api/celebs", { signal: controller.signal }, 12000)
+      .then(value => {
+        if (!Array.isArray(value?.celebs)) throw Error("名人持仓响应不完整，请重试");
+        const data = normalizeCelebDirectory(value);
         if (controller.signal.aborted) return;
         setCelebs(data.celebs); setDetail(data.detail); setSource(data.source);
       })
@@ -1564,8 +1567,8 @@ export default function CelebsView({
       </div>
       {manageOpen && <CelebsManageModal onClose={() => setManageOpen(false)} onChanged={() => setRefreshKey((k) => k + 1)} />}
 
-      {directoryError && <p role="alert" className="system-error">{directoryError}</p>}
-      {!celebs.length && <p role="status" className={`py-12 text-center text-muted${directoryLoading ? " quiet-loading" : ""}`}>{directoryLoading ? "正在读取名人持仓…" : "暂无已登记的名人持仓"}</p>}
+      {directoryError && <DataUnavailable title="名人持仓暂不可用" detail={directoryError} onRetry={() => setRefreshKey(value => value + 1)} />}
+      {!directoryError && !celebs.length && <p role="status" className={`py-12 text-center text-muted${directoryLoading ? " quiet-loading" : ""}`}>{directoryLoading ? "正在读取名人持仓…" : "暂无已登记的名人持仓"}</p>}
       {/* 单行卡片：左侧数据，右侧圆环 */}
       <div className="flex flex-col gap-4">
         {celebs.map((c) => {

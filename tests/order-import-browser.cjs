@@ -17,7 +17,7 @@ const { chromium } = require('@playwright/test');
         createRoot(document.getElementById('root')).render(<Panel ownerId="fixture-owner" orders={[]}/>);`,
       resolveDir: root, loader: 'tsx',
     },
-    bundle: true, write: false, jsx: 'automatic', alias: { '@': root },
+    bundle: true, write: false, outfile: 'order-import.js', jsx: 'automatic', alias: { '@': root },
     define: { 'process.env.NODE_ENV': '"production"' },
   });
   const config = loadConfig(path.join(root, 'tailwind.config.ts'));
@@ -32,10 +32,10 @@ const { chromium } = require('@playwright/test');
   const server = http.createServer((req, res) => {
     if (req.url === '/panel.js') {
       res.setHeader('content-type', 'text/javascript');
-      res.end(bundle.outputFiles[0].contents);
+      res.end(bundle.outputFiles.find(file => file.path.endsWith('.js')).contents);
     } else if (req.url === '/panel.css') {
       res.setHeader('content-type', 'text/css');
-      res.end(styles.outputFiles[0].contents);
+      res.end(Buffer.concat([styles.outputFiles[0].contents, ...bundle.outputFiles.filter(file => file.path.endsWith('.css')).map(file => file.contents)]));
     } else {
       res.setHeader('content-type', 'text/html');
       res.end('<!doctype html><html data-palette="default"><link rel="stylesheet" href="/panel.css"><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div><script src="/panel.js"></script>');

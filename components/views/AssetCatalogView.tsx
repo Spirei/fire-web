@@ -29,6 +29,8 @@ import Pagination from "@/components/Pagination";
 import AppSelect from "@/components/AppSelect";
 import { materialMarketSlots } from "@/lib/materialMarkets";
 import { readMaterialResponse } from "@/lib/materialRead";
+import { accountReadHeaders } from "@/lib/privateReadContext";
+import { WATCH_GROUPS_READ_PATH } from "@/lib/watchGroups";
 import { clearCachedMaterialListings, materialListingKey, materialListingScope, pendingMaterialCatalog, prefetchMaterialCatalog, readCachedMaterialListing, saveCachedMaterialListing } from "@/lib/materialCatalogCache";
 import { Capsule } from "@/components/Capsule";
 import MarketCodeBadge from "@/components/MarketCodeBadge";
@@ -281,8 +283,9 @@ export default function AssetCatalogView({
       ...(review ? { review: "1" } : {}),
     });
     const read = () => readMaterialResponse(
-      type === "group" ? "/api/v1/watch-groups" : `/api/assets/catalog?${p}`,
+      type === "group" ? WATCH_GROUPS_READ_PATH : `/api/assets/catalog?${p}`,
       controller.signal,
+      type === "group" ? accountReadHeaders(ownerId) : undefined,
     );
     const epoch = cacheEpoch.current;
     const warmRead = forced ? undefined : pendingMaterialCatalog(readKey);
@@ -290,7 +293,8 @@ export default function AssetCatalogView({
       .then((d) => {
         if (!d) throw Error("素材响应不完整，请重试");
         if (type === "group") {
-          const groups = (d.data?.groups || []).filter(
+          if (!Array.isArray(d.groups)) throw Error("分组素材响应不完整，请重试");
+          const groups = d.groups.filter(
             (g: { kind: string; name: string }) =>
               g.kind === "custom" &&
               (!query ||

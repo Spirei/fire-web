@@ -1194,6 +1194,7 @@ export default function RecordsApp({
               records={records}
               quotes={quotes}
               livePrice={livePrice}
+              reefTextureAvailable={initialWorkspace.reefTextureAvailable}
             />
           )}
           {activeTab === "pnl" && (
