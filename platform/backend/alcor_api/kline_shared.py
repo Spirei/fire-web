@@ -4,6 +4,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
+from psycopg.errors import QueryCanceled
 from psycopg.types.json import Jsonb
 
 from .asset_web_keys import RELATED_PRODUCTS
@@ -82,37 +83,49 @@ async def catalogue_page(conn, owner, revision, markets, term, page, collector):
 
 
 async def restore_period_counts(conn, owner, revision, rows):
-    # Older archive entries retained the latest daily coverage only. Derive
-    # period counts for the displayed page from the facts available at that archive time.
-    pending = {}
+    # Legacy rows describe the latest saved coverage. Only derive counts if
+    # the daily dates in its recorded window still match that saved count.
+    pending = []
     for row in rows:
         first, last = row.pop("first_day"), row.pop("last_day")
         if row["weeks"] is None and first and last:
             query = daily(row["market"], row["code"], first, last)
-            pending[series_fingerprint(query)] = (row, ZONES[row["market"]], first, last + timedelta(days=1))
+            zone = ZoneInfo(ZONES[row["market"]])
+            start = datetime.combine(first, time.min, zone)
+            end = datetime.combine(last + timedelta(days=1), time.min, zone)
+            pending.append((row, series_fingerprint(query), zone.key, start, end))
     if not pending:
         return
-    observed = await (await conn.execute("""
-        WITH scope AS (
-            SELECT * FROM unnest(%s::text[],%s::text[],%s::date[],%s::date[],%s::timestamptz[])
-            AS s(fingerprint,zone,first_day,after_day,collected_at)
-        ), dates AS (
-            SELECT s.fingerprint,(f.source_time AT TIME ZONE s.zone)::date AS day
-            FROM scope s JOIN market_facts f ON f.owner_id=%s AND f.source_revision=%s
-                AND f.series_fingerprint=s.fingerprint
-                AND f.source_time >= (s.first_day::timestamp AT TIME ZONE s.zone)
-                AND f.source_time < (s.after_day::timestamp AT TIME ZONE s.zone)
-            JOIN market_source_pages p ON p.owner_id=f.owner_id AND p.id=f.page_id
-                AND p.observed_at<=s.collected_at
-        )
-        SELECT fingerprint,count(DISTINCT day) days,count(DISTINCT date_trunc('week',day::timestamp)) weeks,
-            count(DISTINCT date_trunc('month',day::timestamp)) months,
-            count(DISTINCT date_trunc('year',day::timestamp)) years
-        FROM dates GROUP BY fingerprint
-    """, (list(pending), [info[1] for info in pending.values()], [info[2] for info in pending.values()],
-          [info[3] for info in pending.values()], [info[0]["collected_at"] for info in pending.values()], owner, revision))).fetchall()
+
+    series = [entry[1] for entry in pending]
+    zones = [entry[2] for entry in pending]
+    starts = [entry[3] for entry in pending]
+    ends = [entry[4] for entry in pending]
+    # Bound optional statistics independently of the archive page. Roll back
+    # this read-only savepoint to restore the original statement timeout.
+    try:
+        async with conn.transaction(force_rollback=True):
+            await conn.execute("SET LOCAL statement_timeout = '1200ms'")
+            observed = await (await conn.execute("""
+                SELECT s.slot,counts.*
+                FROM unnest(%s::text[],%s::text[],%s::timestamptz[],%s::timestamptz[])
+                    WITH ORDINALITY AS s(fingerprint,zone,start_at,end_at,slot)
+                CROSS JOIN LATERAL (
+                    SELECT count(*) days,count(DISTINCT date_trunc('week',day::timestamp)) weeks,
+                        count(DISTINCT date_trunc('month',day::timestamp)) months,
+                        count(DISTINCT date_trunc('year',day::timestamp)) years
+                    FROM (
+                        SELECT DISTINCT (source_time AT TIME ZONE s.zone)::date AS day
+                        FROM market_facts
+                        WHERE owner_id=%s AND source_revision=%s AND series_fingerprint=s.fingerprint
+                          AND source_time>=s.start_at AND source_time<s.end_at
+                    ) dates
+                ) counts
+            """, (series, zones, starts, ends, owner, revision))).fetchall()
+    except QueryCanceled:
+        return
     for counts in observed:
-        row = pending[counts["fingerprint"]][0]
+        row = pending[counts["slot"] - 1][0]
         if row["days"] == counts["days"]:
             row.update({period: counts[period] for period in ("weeks", "months", "years")})
 
