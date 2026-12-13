@@ -9,7 +9,7 @@ export default function DataUnavailable({ title, detail, onRetry, retrying, acti
     <IconInfoCircle size={25} aria-hidden="true" />
     <strong>{title}</strong>{detail && <p>{detail}</p>}
     {(onRetry || action) && <div className="mt-1 flex flex-wrap justify-center gap-2">
-      {onRetry && <Capsule variant="secondary" size="sm" busy={retrying} onClick={onRetry}>{retrying ? "读取中…" : "重新读取"}</Capsule>}
+      {onRetry && <Capsule variant="secondary" size="sm" aria-busy={retrying} disabled={retrying} onClick={onRetry}>重新读取</Capsule>}
       {action}
     </div>}
   </div>;

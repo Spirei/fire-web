@@ -57,7 +57,7 @@ import { accountReadHeaders } from "@/lib/privateReadContext";
 import { startVisiblePolling } from "@/lib/visiblePolling";
 
 // 默认保留服务端渲染：刷新当前页仍随 HTML 直接呈现内容；仅客户端代码按页签拆包。
-// 已预读代码直接呈现；首次下载仅使用延迟显露的轻量占位，不显示打开提示。
+// 已预读的代码直接展示，首次下载只保留页面结构。
 const WatchlistView = preloadedWorkspace("watchlist", dynamic(() => import("@/components/views/WatchlistView"), { loading: WorkspaceLoading }));
 const HoldingsView = preloadedWorkspace("holdings", dynamic(() => import("@/components/views/HoldingsView"), { loading: WorkspaceLoading }));
 const AssetAnalysisView = preloadedWorkspace("assets", dynamic(() => import("@/components/views/AssetAnalysisView"), { loading: WorkspaceLoading }));
@@ -556,14 +556,19 @@ export default function RecordsApp({
     };
 
     if (visit !== "history" && key !== activeTabRef.current && !panels.current.has(key) && !preloadedView(key)) {
-      const loading = preloadView(key);
+      const loading = preloadView(key, { required: true });
       if (loading) {
         const controller = new AbortController();
         pendingWorkspaceOpen.current = controller;
+        const failed = () => {
+          pendingWorkspaceOpen.current = null;
+          showToast("页面暂时无法打开，请重试", "err");
+        };
         openWhenWorkspaceCodeIsReady(loading, controller.signal, () => {
+          if (!preloadedView(key)) { failed(); return; }
           pendingWorkspaceOpen.current = null;
           open();
-        });
+        }, failed);
         return;
       }
     }

@@ -118,7 +118,7 @@ async function checkColdNavigation() {
   const timers = new Map();
   let nextTimer = 0;
   const context = { exports: {}, window: {
-    setTimeout(callback, delay) { assert.equal(delay,180); const id = ++nextTimer; timers.set(id, callback); return id; },
+    setTimeout(callback, delay) { assert.equal(delay,12000); const id = ++nextTimer; timers.set(id, callback); return id; },
     clearTimeout(id) { timers.delete(id); },
   }};
   vm.runInNewContext(ts.transpileModule(source, {
@@ -127,11 +127,11 @@ async function checkColdNavigation() {
   const open = context.exports.openWhenWorkspaceCodeIsReady;
   const visits = [];
   const begin = name => {
-    let resolve;
-    const code = new Promise(done => { resolve = done; });
+    let resolve, reject;
+    const code = new Promise((done, fail) => { resolve = done; reject = fail; });
     const controller = new AbortController();
-    open(code, controller.signal, () => visits.push(name));
-    return { resolve, controller };
+    open(code, controller.signal, () => visits.push(name), () => visits.push(name + "-failed"));
+    return { resolve, reject, controller };
   };
   const quick = begin('quick');
   assert.deepEqual(visits, []);
@@ -146,11 +146,23 @@ async function checkColdNavigation() {
   await Promise.resolve();
   assert.equal(timers.size, 0);
   const slow = begin('slow');
-  [...timers.values()][0]();
+  assert.deepEqual(visits, ['quick']);
   slow.resolve();
   await Promise.resolve();
-  assert.deepEqual(visits, ['quick','slow']);
+  const timedOut = begin('timeout');
+  [...timers.values()][0]();
+  timedOut.resolve();
+  await Promise.resolve();
+  const broken = begin('broken');
+  broken.reject(Error('chunk unavailable'));
+  await Promise.resolve();
+  assert.deepEqual(visits, ['quick','slow','timeout-failed','broken-failed']);
   assert.equal(timers.size, 0);
-  console.log('PASS cold navigation retains the previous panel, opens fast or at the deadline and cancels superseded opens');
+  const css = fs.readFileSync(require.resolve('../app/globals.css'), 'utf8');
+  const placeholder = css.match(/\.quiet-loading\s*\{([^}]+)\}/)?.[1] || '';
+  assert.match(placeholder, /opacity:\s*0/);
+  assert.match(placeholder, /animation:\s*none/);
+  assert(!css.includes('loading-indicator-show'), 'the read status never appears after a timer');
+  console.log('PASS cold navigation retains the previous view, handles timeout and rejection, and never reveals a loading placeholder');
 }
 checkColdNavigation().catch(error => { console.error(error); process.exitCode = 1; });

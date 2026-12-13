@@ -1230,13 +1230,12 @@ export default function CelebsView({
     seeded.current = false;
     const controller = new AbortController();
     setDirectoryLoading(true);
-    setDirectoryError("");
     platformRequest<import("@/lib/celebsData").CelebsResult>("/api/celebs", { signal: controller.signal }, 12000)
       .then(value => {
         if (!Array.isArray(value?.celebs)) throw Error("名人持仓响应不完整，请重试");
         const data = normalizeCelebDirectory(value);
         if (controller.signal.aborted) return;
-        setCelebs(data.celebs); setDetail(data.detail); setSource(data.source);
+        setCelebs(data.celebs); setDetail(data.detail); setSource(data.source); setDirectoryError("");
       })
       .catch(error => { if (!controller.signal.aborted) setDirectoryError((error as Error).message); })
       .finally(() => { if (!controller.signal.aborted) setDirectoryLoading(false); });

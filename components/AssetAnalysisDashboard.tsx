@@ -32,7 +32,7 @@ import dynamic from "next/dynamic";
 // 图表按需加载：echarts 不小，等趋势卡片真正需要渲染时再拉这块 JS
 const PnlTrendChart = dynamic(() => import("@/components/PnlTrendChart"), {
   ssr: false,
-  loading: () => <div className="mx-4 mb-4 h-[330px] animate-pulse rounded-xl bg-bg-gray" />
+  loading: () => <div className="quiet-loading mx-4 mb-4 h-[330px] rounded-xl bg-bg-gray" />
 });
 import QuickTradeDialog from "@/components/QuickTradeDialog";
 import HoldingDividendDialog from "@/components/HoldingDividendDialog";
@@ -1060,7 +1060,7 @@ export default function AssetAnalysisDashboard({ initialModuleOrder, readSignatu
                 )}
               </div>
             </div>}
-            {trendLoading ? <div className="mx-4 mb-4 h-[330px] animate-pulse rounded-xl bg-bg-gray" aria-hidden /> : hasTrend ? <><PnlTrendChart points={EMPTY_CHART_POINTS} tab={chartTab} weighting={weighting} benchLabel={benchLabel} observed={chart} currency={displayCurrency} maskValues={!assetsVisible} />{!hasPersonalTrend && observed && <p className="px-4 pb-3 text-center text-xs text-muted">{trendGap}</p>}</> : <div className="flex h-[330px] flex-col items-center justify-center gap-3 px-8 text-center text-sm text-muted"><span>{trendGap}</span><button type="button" onClick={() => setRetryTick((tick) => tick + 1)} className="rounded-full border border-edge px-3.5 py-1.5 text-xs font-semibold text-ink-2 transition-colors hover:bg-brand-hover dark:border-white/20">重新获取</button></div>}
+            {trendLoading ? <div className="quiet-loading mx-4 mb-4 h-[330px] rounded-xl bg-bg-gray" aria-hidden /> : hasTrend ? <><PnlTrendChart points={EMPTY_CHART_POINTS} tab={chartTab} weighting={weighting} benchLabel={benchLabel} observed={chart} currency={displayCurrency} maskValues={!assetsVisible} />{!hasPersonalTrend && observed && <p className="px-4 pb-3 text-center text-xs text-muted">{trendGap}</p>}</> : <div className="flex h-[330px] flex-col items-center justify-center gap-3 px-8 text-center text-sm text-muted"><span>{trendGap}</span><button type="button" onClick={() => setRetryTick((tick) => tick + 1)} className="rounded-full border border-edge px-3.5 py-1.5 text-xs font-semibold text-ink-2 transition-colors hover:bg-brand-hover dark:border-white/20">重新获取</button></div>}
           </section>
           {renderModuleHandle("left", "trend")}
         </div>

@@ -269,8 +269,8 @@ function AssetMarketCapRanking({ pageSize, active = true }: { pageSize?: number;
         </div>
         {snapshot && <div className="flex w-full flex-none items-center gap-2 sm:w-auto">
           <CurrencySelect align="right" />
-          <Capsule variant="secondary" size="sm" busy={loading} onClick={retry} aria-label="重新读取榜单" title="重新读取榜单">
-            <IconRefresh size={16} className={loading ? "motion-safe:animate-spin" : undefined} aria-hidden="true" />
+          <Capsule variant="secondary" size="sm" aria-busy={loading} disabled={loading} onClick={retry} aria-label="重新读取榜单" title="重新读取榜单">
+            <IconRefresh size={16} aria-hidden="true" />
           </Capsule>
         </div>}
       </header>

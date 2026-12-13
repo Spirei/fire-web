@@ -238,7 +238,7 @@ export default function WatchlistView({ ownerId, initialSymbol, initialNow, reco
         <div className="watchlist-index-grid mb-6 grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
           {indicesLoading && !hasVisibleIndices &&
             Array.from({ length: 3 }).map((_, index) => (
-              <div key={index} className="h-[190px] animate-pulse rounded-[16px] border border-edge bg-bg-gray/70" />
+              <div key={index} className="quiet-loading h-[190px] rounded-[16px] border border-edge bg-bg-gray/70" />
             ))}
           {indicesError && !hasVisibleIndices && (
             <div className="col-span-full flex min-h-[120px] flex-col items-center justify-center gap-2 rounded-[16px] border border-edge bg-white text-center">

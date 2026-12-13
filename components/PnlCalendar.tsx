@@ -230,7 +230,7 @@ export default function PnlCalendar({
       {loading && days.every((cell) => !cell || cell.pnl === 0) ? (
         <div className="mt-4 grid grid-cols-7 gap-[3px] sm:gap-2" aria-hidden>
           {Array.from({ length: 28 }).map((_, i) => (
-            <div key={i} className="h-[52px] animate-pulse rounded-lg bg-bg-gray sm:h-16 sm:rounded-xl" />
+            <div key={i} className="quiet-loading h-[52px] rounded-lg bg-bg-gray sm:h-16 sm:rounded-xl" />
           ))}
         </div>
       ) : view === "year" ? (

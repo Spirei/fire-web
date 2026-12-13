@@ -346,7 +346,6 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
     if (loadedKeys.current.has(dataKey)) return; // 已核对的本月结果
     let cancelled = false;
     const controller = new AbortController();
-    setReadErrors(values => ({...values,[dataKey]:""}));
     // 请求进行时展示上次结果；成功返回的空目录也按真实结果更新。
     // 本地缓存秒出（上次访问过的月份立即展示，再后台刷新）
     try {
@@ -364,7 +363,8 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
       .then((data) => {
         if (cancelled) return;
         if (Array.isArray(data?.items)) {
-          const incoming = data.items as EarnRow[];
+          const incoming = data.items;
+          setReadErrors(values => ({...values,[dataKey]:""}));
           loadedKeys.current.add(dataKey); // 请求成功后标记，避免 StrictMode 双挂载重复请求
           setMonths((prev) => ({ ...prev, [dataKey]: incoming }));
           try {
@@ -711,7 +711,7 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
                   )
                 )}
               </div>
-              <div className="mt-3 h-3 w-40 mx-auto animate-pulse rounded bg-bg-gray" aria-hidden />
+              <div className="quiet-loading mt-3 h-3 w-40 mx-auto rounded bg-bg-gray" aria-hidden />
             </>
           ) : failed && !items?.length ? <DataUnavailable title="财报日历暂不可用" detail={readErrors[dataKey]} onRetry={retry} /> : emptyHint ? (
             <div className="py-16 text-center text-sm text-faint">

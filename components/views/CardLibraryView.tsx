@@ -1581,7 +1581,7 @@ export default function CardLibraryView({ ownerId, initial = null }: { ownerId: 
       <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-3">
         <div>
           <h2 className="text-lg font-extrabold">卡面库</h2>
-          <p className="mt-1 text-xs text-muted">
+          <p className={`mt-1 text-xs text-muted${loading ? " quiet-loading" : ""}`}>
             {loading ? "正在读取卡面" : hint ? "卡面暂时无法读取" : flat.length === 0
               ? "还没有卡面素材"
               : mode === "mine"
@@ -1993,7 +1993,7 @@ export default function CardLibraryView({ ownerId, initial = null }: { ownerId: 
 
       <div {...cardModeSwipe} className="space-y-4" style={{ touchAction: "pan-y pinch-zoom" }}>
       {loading ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+        <div className="quiet-loading grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4" role="status" aria-label="正在读取卡面">
           {Array.from({ length: 8 }).map((_, index) => (
             <div key={index} className="h-40 animate-pulse rounded-2xl bg-bg-gray" />
           ))}

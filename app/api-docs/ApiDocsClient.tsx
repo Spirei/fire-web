@@ -418,7 +418,7 @@ export default function ApiDocsClient({ initialDocument }: { initialDocument: Ap
         </section>
 
         {loading ? (
-          <div className="api-reference-loading rounded-lg border border-[#e9e9e7] bg-white p-8 dark:border-[#2b2b2b] dark:bg-[#191919]">
+          <div className="api-reference-loading quiet-loading rounded-lg border border-[#e9e9e7] bg-white p-8 dark:border-[#2b2b2b] dark:bg-[#191919]">
             <div className="h-4 w-40 animate-pulse rounded bg-bg-gray dark:bg-white/10" />
             <div className="mt-4 h-3 w-full animate-pulse rounded bg-bg-gray dark:bg-white/10" />
             <div className="mt-2 h-3 w-3/4 animate-pulse rounded bg-bg-gray dark:bg-white/10" />

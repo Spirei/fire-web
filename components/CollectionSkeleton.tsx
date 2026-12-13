@@ -7,10 +7,10 @@ export default function CollectionSkeleton({
   count?: boolean;
 }) {
   if (count)
-    return <span className="collection-count-skeleton" aria-hidden="true" />;
+    return <span className="collection-count-skeleton quiet-loading" aria-hidden="true" />;
   return (
     <div
-      className={`collection-skeleton ${grid ? "is-grid" : ""}`}
+      className={`collection-skeleton quiet-loading ${grid ? "is-grid" : ""}`}
       role="status"
       aria-label="正在加载素材"
       aria-busy="true"

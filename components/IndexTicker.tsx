@@ -231,7 +231,7 @@ export default function IndexTicker({configuration,ownerId=""}:{configuration?:T
   const current = items[idx];
   if (!current) {
     return (
-      <div className="flex h-[42px] w-full max-w-[300px] animate-pulse items-center gap-2.5 rounded-2xl bg-bg-gray px-3">
+      <div className="quiet-loading flex h-[42px] w-full max-w-[300px] items-center gap-2.5 rounded-2xl bg-bg-gray px-3">
         <span className="h-6 w-6 flex-none rounded bg-bg-gray" />
         <span className="h-3 w-20 rounded bg-bg-gray" />
         <span className="h-4 w-14 rounded bg-bg-gray" />

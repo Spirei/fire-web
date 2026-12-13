@@ -792,8 +792,8 @@ html[data-platform-reduced="true"] .site-pixel-tile { display: none; }
 .workspace-load-error { padding:24px; border:1px solid rgb(var(--site-edge)); border-radius:16px; background:rgb(var(--site-surface)); color:rgb(var(--site-ink)); }
 .workspace-load-error > p { font-size:14px; }
 .workspace-view-loading { min-height:260px; padding:12px 4px; }
-.quiet-loading { visibility:hidden; animation:loading-indicator-show 0s 240ms forwards; }
-@keyframes loading-indicator-show { to { visibility:visible; } }
+/* Reserve the layout and announce the read without painting a transient placeholder. */
+.quiet-loading { opacity:0 !important; animation:none !important; pointer-events:none; }
 .workspace-view-loading > div { display:grid; gap:24px; padding-top:12px; }
 .workspace-view-loading span { display:block; height:16px; width:80%; border-radius:8px; background:rgb(var(--site-ink) / .06); }
 .dark .workspace-view-loading span { background:rgb(var(--site-ink) / .08); }

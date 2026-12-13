@@ -275,7 +275,7 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
       </div>
     </header>
     {error && <div role="alert" className="rq-error">{error}{snapshot && " · 显示上次读取结果"}</div>}
-    {sorting && !error && <p role="status" className="rq-meta">正在更新排序</p>}
+    {sorting && !error && <p role="status" className="rq-meta quiet-loading">正在更新排序</p>}
     {!blocked && <>
       <div className="rq-filters" data-select-scroll>
         <AppSelect ariaLabel="请求入口" value={filters.entry} options={[
@@ -326,7 +326,7 @@ export default function ApiRequests({ standalone = false, initial }: { standalon
       <button type="button" className="rq-calendar-toggle" aria-expanded={showCalendar} aria-controls={calendarId}
         onClick={() => setShowCalendar(open => !open)}><IconChevronRight size={15} />年度请求热力图</button>
       <div id={calendarId} hidden={!showCalendar}>
-        {showCalendar && visibleQuery.has("heatmap") && <span className="rq-meta" role="status">正在读取年度统计</span>}
+        {showCalendar && visibleQuery.has("heatmap") && <span className="rq-meta quiet-loading" role="status">正在读取年度统计</span>}
         {showCalendar && !visibleQuery.has("heatmap") && snapshot && <RequestHeatmap counts={snapshot.heatmap} today={snapshot.today} filters={filters} onChange={change} />}
       </div>
     </>}

@@ -456,7 +456,7 @@ export default function SystemView({
               : "API 接口"}
         </h1>
         <div className="flex gap-3">
-          <IconButton label="刷新" busy={loading} framed onClick={() => void load()}><IconRefresh /></IconButton>
+          <IconButton label="刷新" aria-busy={loading} disabled={loading} framed onClick={() => void load()}><IconRefresh /></IconButton>
           {mode !== "migration" && (
             <Capsule variant="primary"
               className=""

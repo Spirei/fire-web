@@ -652,7 +652,7 @@ export default function AssetPnlAnalysis({
             <Capsule variant="secondary" size="sm" type="button" onClick={() => setReloadKey((key) => key + 1)} className="">重新加载</Capsule>
           </div>
         ) : loading ? (
-          <div className="grid gap-5">
+          <div className="quiet-loading grid gap-5" role="status" aria-label="正在读取资产盈亏">
             <div className="h-[380px] animate-pulse rounded-card bg-bg-gray" />
             <div className="h-[380px] animate-pulse rounded-card bg-bg-gray" />
           </div>
@@ -816,7 +816,7 @@ export default function AssetPnlAnalysis({
 
                 {/* 图表（资产分析-账户资产-收益率趋势图同款 PnlTrendChart） */}
                 {klineLoading && chartPoints.length < 2 ? (
-                  <div className="mt-4 flex h-[330px] flex-col justify-center gap-4 rounded-2xl bg-bg-gray px-10">
+                  <div className="quiet-loading mt-4 flex h-[330px] flex-col justify-center gap-4 rounded-2xl bg-bg-gray px-10">
                     {[92, 78, 64, 50].map((width, i) => (
                       <div key={i} className="h-4 animate-pulse rounded bg-white/50 dark:bg-white/10" style={{ width: `${width}%` }} />
                     ))}

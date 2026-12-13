@@ -789,10 +789,11 @@ export default function QuotesView({ ownerId = "", initialSymbol, initialNow, re
           <span
             className="inline-flex h-8 items-center gap-1.5 rounded-full border border-edge bg-bg-gray/50 px-3 text-[11px] text-muted"
             aria-live="polite"
+            aria-busy={refreshing}
             title={quoteAt ? `最后一次行情刷新：${quoteAt}` : lastRefreshAt ? `上次行情刷新：${lastRefreshAt}` : "尚未刷新行情"}
           >
-            <i className={`h-1.5 w-1.5 rounded-full ${refreshing ? "animate-pulse bg-[#3297f6]" : quoteAt ? "bg-down" : "bg-faint"}`} />
-            {refreshing ? "刷新中…" : quoteAt ? `更新于 ${quoteAt}` : lastRefreshAt ? `上次刷新 ${lastRefreshAt}` : "等待行情"}
+            <i className={`h-1.5 w-1.5 rounded-full ${quoteAt ? "bg-down" : "bg-faint"}`} />
+            {quoteAt ? `更新于 ${quoteAt}` : lastRefreshAt ? `上次刷新 ${lastRefreshAt}` : "等待行情"}
           </span>
           <RefreshButton busy={refreshing} onClick={() => scheduleRef.current?.manual()} title="立即刷新行情" className="h-8 w-8 rounded-[9px]" />
           <AppSelect value={intervalMs} onChange={(value) => setIntervalMs(Number(value))} options={INTERVALS.map((item) => ({ value: String(item.ms), label: `每 ${item.label}` }))} className="h-8 rounded-[9px] border border-edge bg-bg-gray px-2.5 text-[11px] font-semibold text-muted transition-colors hover:border-edge-strong" ariaLabel="刷新间隔" />

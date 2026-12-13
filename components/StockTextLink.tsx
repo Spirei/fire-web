@@ -115,7 +115,7 @@ function StockQuoteCard({
           </div>
         </div>
         {quote === undefined ? (
-          <div className="mt-3 space-y-2" aria-hidden>
+          <div className="quiet-loading mt-3 space-y-2" aria-hidden>
             <div className="flex items-baseline gap-2">
               <span className="h-7 w-[5.5rem] animate-pulse rounded-md bg-bg-gray dark:bg-white/10" />
               <span className="h-3 w-12 animate-pulse rounded-md bg-bg-gray dark:bg-white/10" />
