@@ -33,6 +33,25 @@ export function fmtLedgerUnitPrice(value: unknown, market: unknown) {
     .format((numeric === 0 ? 0 : original) as number | `${number}`);
 }
 
+const ledgerAmountFormat = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export function fmtLedgerAmount(value: unknown) {
+  const decimal = typeof value === "string" ? value.trim() : value;
+  if (typeof decimal !== "number" && (typeof decimal !== "string" || !decimal)) return "—";
+  const amount = Number(decimal);
+  if (!Number.isFinite(amount)) return "—";
+  const formatted = ledgerAmountFormat.format(decimal as number | `${number}`);
+  return formatted === "-0.00" ? "0.00" : formatted;
+}
+
+const ledgerQuantityFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 20 });
+
+export function fmtLedgerQuantity(value: unknown) {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return "未登记";
+  if (!Number.isFinite(Number(value))) return "未登记";
+  return ledgerQuantityFormat.format(value as number | `${number}`);
+}
+
 export function fmtQty(n: number | "") {
   if (n === "" || n === null || n === undefined || Number.isNaN(Number(n))) return "—";
   return Number(n).toLocaleString("zh-CN", { maximumFractionDigits: 4 });

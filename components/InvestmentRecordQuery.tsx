@@ -1,6 +1,6 @@
 "use client";
 
-import { fmtLedgerUnitPrice } from "@/lib/format";
+import { fmtLedgerAmount, fmtLedgerUnitPrice, fmtLedgerQuantity } from "@/lib/format";
 import { IconArrowsExchange, IconCalendarStats, IconChevronRight, IconRefresh } from "@tabler/icons-react";
 import { useEffect, type ReactNode, type Ref } from "react";
 import { IconButton } from "@/components/Capsule";
@@ -40,8 +40,6 @@ export function investmentRecordTitle(type: string, data: Data, display: Display
   return cashEventKind((data.event as { kind?: unknown } | null)?.kind);
 }
 
-const moneyFormat = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
 function MoneyAmount({ value, currency, signed }: { value: unknown; currency?: unknown; signed?: boolean }) {
   const decimal = typeof value === "string" ? value.trim() : value;
   if (typeof decimal !== "number" && (typeof decimal !== "string" || !decimal)) return <span>—</span>;
@@ -51,7 +49,7 @@ function MoneyAmount({ value, currency, signed }: { value: unknown; currency?: u
   const prefix = signed && amount > 0 ? "+" : "";
   const label = amount !== 0 && Math.abs(amount) < 0.01
     ? `${amount < 0 ? "−" : prefix}<0.01`
-    : `${prefix}${moneyFormat.format(amount === 0 ? 0 : decimal as number | `${number}`)}`;
+    : `${prefix}${fmtLedgerAmount(decimal)}`;
   const tone = signed ? (amount > 0 ? styles.orderBuy : amount < 0 ? styles.orderSell : undefined) : undefined;
   return <span className={tone}>{label}{typeof currency === "string" && currency && <small>{currency}</small>}</span>;
 }
@@ -111,7 +109,7 @@ export default function InvestmentRecordQuery({ ref, folder, label, rows, loadin
           const { data } = row;
           cells = <>
             <PositionIdentity data={data} display={display} icon={stockIcons[`${text(data.market).toUpperCase()}:${text(data.code).toUpperCase()}`]} />
-            <span>{display(data.qty)}</span>
+            <span>{fmtLedgerQuantity(data.qty)}</span>
             <span>{fmtLedgerUnitPrice(data.cost, data.market)}</span>
             <span><time dateTime={row.at}>{datePart(row.at)}</time>{!!data.deleted_at && <small>已归档移除</small>}</span>
           </>;
@@ -149,7 +147,7 @@ export function InvestmentLedgerSummary({ type, data, display }: { type: string;
   ] : [["流水类型", investmentRecordTitle(type, data, display)], ["账本版本", data.revision], ["登记时间", data.created_at]];
   const changes = nativeCashChanges(data);
   return <div className={`${styles.archivedOrders} ${styles.ledgerSummary}`}>
-    <dl>{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{type === "position" && label === "单位成本" ? fmtLedgerUnitPrice(value, data.market) : display(value)}</dd></div>)}</dl>
+    <dl>{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{type === "position" && label === "单位成本" ? fmtLedgerUnitPrice(value, data.market) : type === "position" && label === "数量" ? fmtLedgerQuantity(value) : display(value)}</dd></div>)}</dl>
     {type === "nativeCash" && changes.length > 0 && <table aria-label="原币余额变动">
       <thead><tr><th scope="col">币种/账户</th><th scope="col">变动前</th><th scope="col">变动后</th></tr></thead>
       <tbody>{changes.map((change, index) => <tr key={index}>

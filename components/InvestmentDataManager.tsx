@@ -8,6 +8,7 @@ import AppSelect from "@/components/AppSelect";
 import { Capsule } from "@/components/Capsule";
 import InvestmentRecordQuery, { InvestmentLedgerSummary, investmentRecordTitle, isVisualLedger, type DailyRow, type LedgerRow } from "@/components/InvestmentRecordQuery";
 import { copyText } from "@/lib/clipboard";
+import { fmtLedgerAmount } from "@/lib/format";
 import { MARKET_BADGE_ITEMS } from "@/lib/marketBadge";
 import { useWorkspaceActive } from "@/lib/workspacePanel";
 import { useWorkspaceForeground } from "@/lib/useWorkspaceForeground";
@@ -79,6 +80,7 @@ function directoryPath(folder: Folder, kind: AccountKind, { year, month }: Daily
   if (folder === "positions") {
     if (market !== undefined) params.set("market", market);
     else if (!query) params.set("groupBy", "market");
+    if (query) params.set("holdingOnly", "true");
   }
   if (typeof cursor === "string") params.set("before", cursor);
   if (Array.isArray(cursor)) {
@@ -88,7 +90,7 @@ function directoryPath(folder: Folder, kind: AccountKind, { year, month }: Daily
 }
 function detailPath(selection: Selection, kind: AccountKind) {
   if ("day" in selection) {
-    return `/daily-results?${new URLSearchParams({ kind, day: selection.day, revision: String(selection.revision) })}`;
+    return `/daily-results?${new URLSearchParams({ kind, day: selection.day, revision: String(selection.revision), report: "true" })}`;
   }
   const params = new URLSearchParams({ type: selection.type, id: selection.id });
   if (selection.revision !== undefined) params.set("revision", String(selection.revision));
@@ -105,7 +107,7 @@ type DailyDocument = DailyRow & {
   cashPostings: (Data & { id: string })[]; cashOpenings: Data[];
   cashByCurrency: Data; closeValueByCurrency: Data; externalFlowByCurrency: Data;
   fx: Record<string, Data>; cashPostingCount: number; cashPostingsSha256: string;
-  calendar?: { rows?: Data[] } | null;
+  calendar?: { rows?: Data[] } | null; verifiedPositionDailyRows?: Data[];
   missing: (Data & { reason: string })[];
 };
 type DailyDetail = DailyDocument & { revisions: number[]; stockConnectRecordIds?: string[] };
@@ -153,6 +155,7 @@ const REASONS: Record<string, string> = {
 const TRANSLATED: Record<string, string> = { same_currency: "同币种", native_per_usd: "每美元对应原币", same_day: "当日发布",
   weekend_carry_forward: "周末沿用周五报价", none: "不复权", REGULAR: "常规时段" };
 const display = (value: unknown): string => value == null || value === "" ? "—" : typeof value === "string" ? TRANSLATED[value] ?? LABELS[value] ?? value : typeof value === "number" || typeof value === "boolean" ? String(value) : JSON.stringify(value, null, 2);
+const dailyReason = (reason: string) => REASONS[reason] ?? "另有依据待核对";
 const datePart = (value: unknown) => typeof value === "string" ? value.slice(0, 10) : "—";
 const dailyFilename = (day: string) => `${day.replaceAll("-", "")}.json`;
 const status = (value: string) => LABELS[value] ?? value;
@@ -351,15 +354,15 @@ function amountTone(pnl: string) {
 }
 
 function DailySnapshot({ result }: { result: DailyDetail }) {
-  const missing = [...new Set((result.missing ?? []).map(item => status(item.reason)))];
+  const missing = [...new Set((result.missing ?? []).map(item => dailyReason(item.reason)))];
   return <div className={styles.result}>
     <div className={styles.resultPrimary}>
       <span>日终盈亏</span>
-      <strong className={result.pnl == null ? styles.incomplete : amountTone(result.pnl)}>{result.pnl ?? status(result.state)}</strong>
+      <strong className={result.pnl == null ? styles.incomplete : amountTone(result.pnl)}>{result.pnl == null ? status(result.state) : fmtLedgerAmount(result.pnl)}</strong>
       {result.pnl != null && <small>{result.currency}</small>}
     </div>
     <dl>{[["日终净值", result.equity], ["前一日净值", result.priorEquity], ["当日净入金", result.externalFlow]].map(([label, value]) =>
-      <div key={label}><dt>{label}</dt><dd>{display(value)}</dd></div>,
+      <div key={label}><dt>{label}</dt><dd>{fmtLedgerAmount(value)}</dd></div>,
     )}</dl>
     {result.pnl == null && missing.length > 0 && <p className={styles.notice}>{missing.join("、")}</p>}
   </div>;
@@ -370,7 +373,7 @@ function DailyEvidence({ result, choose }: { result: DailyDetail; choose: (item:
   previous.setUTCDate(previous.getUTCDate() - 1);
   return <>
     {result.missing.length > 0 && <section className={styles.gaps}><h4>待补依据</h4><ul>{result.missing.map((item, index) =>
-      <li key={index}>{REASONS[item.reason] ?? item.reason}{item.currency ? ` · ${display(item.currency)}` : ""}{typeof item.recordId === "string" && <button type="button" onClick={() => choose({ type: "position", id: String(item.recordId) })}>查看持仓</button>}</li>,
+      <li key={index}>{dailyReason(item.reason)}{item.currency ? ` · ${display(item.currency)}` : ""}{typeof item.recordId === "string" && <button type="button" onClick={() => choose({ type: "position", id: String(item.recordId) })}>查看持仓</button>}</li>,
     )}</ul></section>}
     <Evidence title={`持仓与收盘价 · ${result.positions.length}`}>
       {result.positions.map(({ recordId, close, ...position }) => <Evidence key={recordId} title={`${display(position.name)} · ${display(position.code)}`}>
@@ -498,7 +501,7 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
     path, foreground: listForeground, read: readDirectory, resetPage,
   });
   const { page: markets, accessBlocked: marketsBlocked, error: marketsError, recheck: recheckMarkets } = useInvestmentDirectoryPages({
-    path: queryFolder === "positions" ? directoryPath("positions", kind, {}, null) : null,
+    path: queryFolder === "positions" ? "/records?section=positions&groupBy=market&holdingOnly=true" : null,
     foreground: listForeground, read: readDirectory, resetPage,
   });
   const accessBlocked = listBlocked || (queryFolder === "positions" && marketsBlocked);
@@ -599,8 +602,8 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
         if (controller.signal.aborted) throw controller.signal.reason;
         const data: DailyDetail | LedgerDetail = JSON.parse(source);
         // Display-only account grouping is returned beside the sealed snapshot.
-        const original = "stockConnectRecordIds" in data
-          ? JSON.stringify(Object.fromEntries(Object.entries(data).filter(([key]) => key !== "stockConnectRecordIds")))
+        const original = "day" in data && ("stockConnectRecordIds" in data || "verifiedPositionDailyRows" in data)
+          ? JSON.stringify(Object.fromEntries(Object.entries(data).filter(([key]) => key !== "stockConnectRecordIds" && key !== "verifiedPositionDailyRows")))
           : source;
         const result: FileDetail = { path: selectedPath, scope: previewScope, data, source: original, readAt: Date.now() };
         if (source.length <= MAX_PREVIEW_LENGTH) {
@@ -846,7 +849,7 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
           return <button type="button" className={styles.listRow} key={daily ? row.day : `${row.type}:${row.id}`} aria-controls="investment-file-preview"
             onClick={(event) => openListRecord(item, event.currentTarget)}>
             <span className={styles.fileName}><IconFileDescription size={19} stroke={1.65} aria-hidden="true" />{title}</span>
-            {daily ? <span className={styles.amount}>{row.pnl === null ? <small>{status(row.state)}</small> : <><b className={amountTone(row.pnl)}>{row.pnl}</b> <small>{row.currency}</small></>}</span>
+            {daily ? <span className={styles.amount}>{row.pnl === null ? <small>{status(row.state)}</small> : <><b className={amountTone(row.pnl)}>{fmtLedgerAmount(row.pnl)}</b> <small>{row.currency}</small></>}</span>
               : <span className={styles.secondary}>{datePart(row.at)}</span>}
             <IconChevronRight size={16} aria-hidden="true" />
           </button>;
@@ -876,7 +879,7 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
         {(dailySelection || detail) && <div className={styles.previewToolbar}>
           <nav className={styles.previewNav} aria-label="文件视图">
             <button type="button" aria-pressed={view === "file"} onClick={() => showView("file")}>{dailySelection ? "持仓视图" : original ? "原始文件" : visualRecord ? "记录详情" : "文件内容"}</button>
-            {(dailySelection || original || visualRecord) && <button type="button" aria-pressed={view === "json"} onClick={() => showView("json")}>{dailySelection ? "原始 JSON" : "记录 JSON"}</button>}
+            {(dailySelection || original || visualRecord) && <button type="button" aria-pressed={view === "json"} onClick={() => showView("json")}>{dailySelection ? "快照 JSON" : "记录 JSON"}</button>}
             <button type="button" aria-pressed={view === "sources"} onClick={() => showView("sources")}>数据依据</button>
           </nav>
           {dailySelection && dailyVersions.length > 1 && <AppSelect ariaLabel="日终快照版本"
@@ -890,7 +893,7 @@ export default function InvestmentDataManager({ ownerId, sessionCsrf, archiveAct
         {!activeFile || !detail ? (!previewError && <p className={styles.notice} role="status">读取文件…</p>) : <>
             {snapshot && <DailySnapshot result={snapshot} />}
             {view === "file" && snapshot && <InvestmentSnapshotHoldings key={`${snapshot.day}:${snapshot.revision}`}
-              positions={snapshot.positions} calendar={snapshot.calendar} stockConnectRecordIds={snapshot.stockConnectRecordIds}
+              positions={snapshot.positions} calendar={snapshot.calendar} verifiedDailyRows={snapshot.verifiedPositionDailyRows} stockConnectRecordIds={snapshot.stockConnectRecordIds}
               onOpen={(id, revision) => choose({ type: "position", id, revision })}
               onProfit={openProfit} />}
             {view === "file" && visualRecord && <InvestmentLedgerSummary type={visualRecord.type} data={visualRecord.data} display={display} />}

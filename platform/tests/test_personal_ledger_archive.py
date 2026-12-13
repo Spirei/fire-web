@@ -1,6 +1,8 @@
 import json
 from datetime import UTC, datetime
 from decimal import Decimal
+
+from psycopg.types.json import Jsonb
 from hashlib import sha256
 from uuid import uuid4
 
@@ -254,3 +256,41 @@ async def test_position_folders_filter_before_paging(client, admin, db, settings
     assert (await client.get(path, params={"section": "funds", "market": "US"})).status_code == 400
     assert (await client.get(path, params={"section": "positions", "groupBy": "market"},
                              headers={"X-Alcor-Expected-Account": other})).status_code == 403
+
+
+async def test_position_quantity_sync_uses_record_identity_without_creating_rows(client, admin, db):
+    positions = [
+        {"recordId": rid, "market": "US", "accountMarket": "US", "code": "TEST", "name": "Synthetic",
+         "brokerAccountId": None, "quantity": qty, "unitCost": "9.125"}
+        for rid, qty in (("linked-position", "12.3456789"), ("native-only-opening", "1"))
+    ]
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute("""
+            INSERT INTO portfolio_records(owner_id,id,name,code,market,qty)
+            VALUES (%s,'linked-position','Synthetic','TEST','US',NULL),
+                   (%s,'distinct-position','Same symbol','TEST','US',0),
+                   (%s,'empty-tracker','Tracker','TEST','US',NULL)
+        """, (admin, admin, admin))
+        await conn.execute("""
+            INSERT INTO native_ledger_heads(owner_id,revision,snapshot) VALUES(%s,1,%s)
+        """, (admin, Jsonb({"positions": positions, "orders": []})))
+    path = "/api/personal-data-transfer/records"
+    archived = await client.get(path, params={"section": "positions"})
+    assert {item["id"] for item in archived.json()["items"]} == {"linked-position", "distinct-position", "empty-tracker"}
+    response = await client.get(path, params={"section": "positions", "holdingOnly": "true"})
+    assert response.status_code == 200, response.text
+    listed = {item["id"]: item["data"] for item in response.json()["items"]}
+    assert set(listed) == {"linked-position", "distinct-position"}
+    counted = await client.get(path, params={"section": "positions", "groupBy": "market", "holdingOnly": "true"})
+    assert counted.json()["items"] == [{"market": "US", "count": 2}]
+    assert listed["linked-position"]["qty"] == "12.3456789"
+    assert Decimal(listed["distinct-position"]["qty"]) == 0
+    detail = await client.get(path, params={"type": "position", "id": "linked-position"})
+    assert detail.json()["data"]["qty"] == "12.3456789"
+    assert detail.json()["data"]["cost"] == "9.125"
+    async with db.connection() as conn:
+        rows = await (await conn.execute("""
+            SELECT id,qty FROM portfolio_records WHERE owner_id=%s ORDER BY id
+        """, (admin,))).fetchall()
+    assert rows == [{"id": "distinct-position", "qty": Decimal(0)}, {"id": "empty-tracker", "qty": None},
+                    {"id": "linked-position", "qty": None}]

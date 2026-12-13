@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections import defaultdict
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
@@ -479,12 +479,99 @@ async def stock_connect_positions(conn, owner, result):
     return sorted(connected)
 
 
+async def report_position_rows(conn, authority, owner, kind, day, result):
+    """Recover independent, unchanged holdings from the snapshot's exact prior revision."""
+    if result.get("calendar") or not result["positions"] or not result["priorRevision"]:
+        return []
+    previous = await (await conn.execute("""
+        SELECT result FROM portfolio_daily_results WHERE owner_id=%s AND account_kind=%s
+        AND valuation_day=%s AND revision=%s
+    """, (owner, kind, day - DAY, result["priorRevision"]))).fetchone()
+    if previous is None:
+        return []
+    prior = previous["result"]
+    opening = {item["recordId"]: item for item in prior["positions"]}
+    keys = ("market", "code", "brokerAccountId", "quantity", "source", "tradeId",
+            "amendmentId", "feeProjectionId", "positionTransferEventId")
+    candidates = {}
+    for item in result["positions"]:
+        rid = item["recordId"]
+        before = opening.get(rid)
+        if (before and all(item.get(key) == before.get(key) for key in keys)
+                and item.get("quantity") is not None and Decimal(item["quantity"]) > 0
+                and item.get("value") is not None and before.get("value") is not None
+                and item.get("close") and before.get("close")
+                and item["close"]["tradeDay"] == str(day)
+                and item["close"]["currency"] == before["close"]["currency"]):
+            candidates[rid] = item
+    if not candidates:
+        return []
+    cutoff = boundary(day)
+    # Exclude any nearby fills or amendments, including trades crossing UTC midnight.
+    activity = await (await conn.execute("""
+        SELECT DISTINCT record_id FROM trade_ledger WHERE owner_id=%s AND account_kind=%s
+        AND record_id=ANY(%s) AND occurred_at>=%s AND occurred_at<%s
+    """, (owner, kind, list(candidates), cutoff - 2 * DAY, cutoff + DAY))).fetchall()
+    excluded = {row["record_id"] for row in activity}
+    start, end = prior.get("nativeLedgerRevision"), result.get("nativeLedgerRevision")
+    if start != end:
+        native_rows = {rid for rid, row in candidates.items() if row["source"] == "native_ledger"}
+        if native_rows:
+            if not start or not end or not 0 < end - start <= MAX_POSTINGS:
+                excluded.update(native_rows)
+            else:
+                events = await (await conn.execute("""
+                    SELECT event FROM native_ledger_transactions
+                    WHERE owner_id=%s AND revision>%s AND revision<=%s
+                """, (owner, start, end))).fetchall()
+                if len(events) != end - start or any(
+                    row["event"]["kind"] not in {"trade", "merge", "registered_void"} for row in events
+                ):
+                    excluded.update(native_rows)
+                else:
+                    for row in events:
+                        event = row["event"]
+                        excluded.update(item["recordId"] for item in [*event.get("positions", []), *event.get("orders", [])])
+
+    authorized = {}
+    rows = []
+    for rid, item in candidates.items():
+        if rid in excluded:
+            continue
+        before = opening[rid]
+        source = before["close"]["sourceRevision"]
+        if source not in authorized:
+            try:
+                await authority.config(conn, owner, source)
+                authorized[source] = True
+            except HTTPException:
+                authorized[source] = False
+        if authorized[source]:
+            capital = Decimal(before["value"])
+            rows.append({"recordId": rid, "currency": item["close"]["currency"],
+                         "profit": Decimal(item["value"]) - capital, "capital": capital})
+    return rows
+
+
+def daily_report(result):
+    amounts = {}
+    with localcontext() as ctx:
+        ctx.rounding = ROUND_HALF_UP
+        for key in ("pnl", "equity", "priorEquity", "externalFlow"):
+            raw = result.get(key)
+            value = Decimal(str(raw)) if raw is not None else None
+            amounts[key] = format(value, ".2f") if value is not None else None
+            if amounts[key] == "-0.00":
+                amounts[key] = "0.00"
+    return {**result, **amounts, "summaryAmountDecimals": 2}
+
+
 def mount_portfolio_daily(app, db, authority):
     @app.get("/api/v2/investment-files/daily-results", operation_id="native_investment_files_daily_results")
     @app.get("/api/personal-data-transfer/daily-results", operation_id="portfolio_daily_results")
     async def read(request: Request, kind: str = "real", before: date | None = None,
                    day: date | None = None, revision: int | None = None, folders: bool = False,
-                   year: int | None = None, month: int | None = None):
+                   year: int | None = None, month: int | None = None, report: bool = False):
         try:
             who = await investment_file_actor(request, db)
             assert_expected_account(request, who.id)
@@ -492,7 +579,8 @@ def mount_portfolio_daily(app, db, authority):
                     or (day and (before or folders or year is not None or month is not None))
                     or (year is not None and not 1 <= year <= 9998)
                     or (month is not None and (year is None or not 1 <= month <= 12 or folders))
-                    or (folders and before) or (year is not None and not folders and month is None)):
+                    or (folders and before) or (year is not None and not folders and month is None)
+                    or (report and (not day or request.url.path != "/api/personal-data-transfer/daily-results"))):
                 raise HTTPException(400, "日终记录查询参数无效")
             async with db.connection() as conn, locked_read_snapshot(conn):
                 await lock_read_identity(conn, who)
@@ -531,6 +619,11 @@ def mount_portfolio_daily(app, db, authority):
                              "inputSha256": selected["input_sha256"], "revisions": revisions}
                     if request.url.path == "/api/personal-data-transfer/daily-results":
                         value["stockConnectRecordIds"] = await stock_connect_positions(conn, who.id, selected["result"])
+                    if report:
+                        value = daily_report(value)
+                        position_rows = await report_position_rows(conn, authority, who.id, kind, day, selected["result"])
+                        if position_rows:
+                            value["verifiedPositionDailyRows"] = position_rows
                 else:
                     first = date(year, month, 1) if month is not None else None
                     end = (first.replace(day=28) + 4 * DAY).replace(day=1) if first else None

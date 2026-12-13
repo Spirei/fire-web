@@ -79,6 +79,10 @@ REVERSE = {
 LIMIT = 24
 # The archive groups the requested brokerage securities without changing their market or record IDs.
 POSITION_FOLDER = sql.SQL("CASE WHEN t.market = 'US' AND upper(t.code) IN ('IBKR','SCHW') THEN 'brokers' ELSE t.market END")
+HOLDING_EVIDENCE = sql.SQL("""
+    AND (t.qty IS NOT NULL OR t.cost IS NOT NULL OR t.broker_account_id IS NOT NULL
+         OR t.trade_tip_id IS NOT NULL OR t.position_transfer_id IS NOT NULL)
+""")
 ORIGINALS = {
     "statement": ("source_bytes", "source_sha256", "statement.xml"),
     "orderFile": ("raw", "sha256", None),
@@ -150,14 +154,37 @@ def decoded(row):
     return {**row, "data": json.loads(row["data"], parse_float=Decimal, parse_int=Decimal)}
 
 
-async def native_positions(conn, owner, head):
-    ids = sorted(changed_position_ids(head))
-    if not ids:
+async def native_positions(conn, owner, head, identifier=None):
+    if not head:
         return []
-    prior = await (await conn.execute(
-        "SELECT id,revision FROM portfolio_records WHERE owner_id=%s AND id=ANY(%s)", (owner, ids),
-    )).fetchall()
-    return position_rows(prior, head)
+    items = {item["recordId"]: item for item in head["snapshot"]["positions"]
+             if identifier is None or item["recordId"] == identifier}
+    if not items:
+        return []
+    original = await (await conn.execute("""
+        SELECT id,revision,market,code,broker_account_id,qty,cost,deleted_at FROM portfolio_records
+        WHERE owner_id=%s AND id=ANY(%s)
+    """, (owner, list(items)))).fetchall()
+    by_id = {row["id"]: row for row in original}
+    changed = changed_position_ids(head) & items.keys()
+    # A synced opening position may have no App fill yet. Match the saved
+    # holding's exact identity before using its quantity or unit cost.
+    opening = {rid for rid, item in items.items() if rid in by_id
+               and (row := by_id[rid])["deleted_at"] is None
+               and (row["market"], row["code"], row["broker_account_id"]) ==
+                   (item["market"], item["code"], item["brokerAccountId"])
+               and ((row["qty"] is None and item["quantity"] is not None)
+                    or (row["cost"] is None and item["unitCost"] is not None))}
+    projected = changed | opening
+    result = position_rows([{"id": row["id"], "revision": row["revision"]} for row in original if row["id"] in projected],
+                           head, projected_ids=projected)
+    for row in result:
+        if row["id"] in opening - changed:
+            current = by_id[row["id"]]
+            for field in ("qty", "cost"):
+                if current[field] is not None:
+                    row[field] = current[field]
+    return result
 
 
 def position_market(row):
@@ -183,12 +210,12 @@ def entry_key(row):
     return row["at"], row["type"], row["id"]
 
 
-async def list_position_folders(conn, owner, head):
+async def list_position_folders(conn, owner, head, *, holding_only=False):
     positions = await native_positions(conn, owner, head)
     rows = await (await conn.execute(sql.SQL(
         "SELECT {} AS market, COUNT(*) AS count FROM portfolio_records t "
-        "WHERE owner_id=%s AND NOT (id=ANY(%s)) GROUP BY 1"
-    ).format(POSITION_FOLDER), (owner, [row["id"] for row in positions]))).fetchall()
+        "WHERE owner_id=%s AND NOT (id=ANY(%s)) {} GROUP BY 1"
+    ).format(POSITION_FOLDER, HOLDING_EVIDENCE if holding_only else sql.SQL("")), (owner, [row["id"] for row in positions]))).fetchall()
     counts = {row["market"]: row["count"] for row in rows}
     for row in positions:
         market = position_market(row)
@@ -196,7 +223,7 @@ async def list_position_folders(conn, owner, head):
     return {"items": [{"market": market, "count": counts[market]} for market in sorted(counts)], "next": None}
 
 
-async def list_records(conn, owner, section, before, market=None, head=None):
+async def list_records(conn, owner, section, before, market=None, head=None, *, holding_only=False):
     kinds = {kind: spec for kind, spec in TYPES.items() if spec.section == section}
     if not kinds:
         raise HTTPException(400, "未知数据分类")
@@ -208,9 +235,12 @@ async def list_records(conn, owner, section, before, market=None, head=None):
     for kind, spec in kinds.items():
         query = summary_sql(kind, spec)
         params.append(owner)
-        if kind == "position" and positions:
-            query += sql.SQL(" AND NOT (t.id=ANY(%s))")
-            params.append([row["id"] for row in positions])
+        if kind == "position":
+            if holding_only:
+                query += HOLDING_EVIDENCE
+            if positions:
+                query += sql.SQL(" AND NOT (t.id=ANY(%s))")
+                params.append([row["id"] for row in positions])
         if kind in ("appOrder", "appFill", "trade") and native_order_ids:
             query += sql.SQL(" AND NOT ({}::text=ANY(%s))").format(sql.Identifier(spec.key))
             params.append(native_order_ids)
@@ -241,9 +271,9 @@ async def detail(conn, owner, kind, identifier, revision=None, head=None):
                     links = [{"type": "position", "id": item["recordId"], "field": "record_id"}]
                     return packed({"type": kind, "id": identifier, "data": {**data, "item": item}, "links": links})
         raise HTTPException(404, "找不到本人的这条记录")
-    if kind == "position" and identifier in changed_position_ids(head):
-        row = next(row for row in await native_positions(conn, owner, head) if row["id"] == identifier)
-        if revision is None or revision == row["revision"]:
+    if kind == "position" and head:
+        row = next(iter(await native_positions(conn, owner, head, identifier)), None)
+        if row and (revision is None or revision == row["revision"]):
             return packed({"type": kind, "id": identifier, "data": position_entry(row)["data"], "links": []})
     spec = TYPES.get(kind)
     if not spec:
@@ -340,7 +370,7 @@ def mount_ledger_trace(app, db):
     @app.get("/api/personal-data-transfer/records", operation_id="personal_ledger_records")
     async def read(request: Request, section: str = "", type: str = "", id: str = "",
                    beforeAt: datetime | None = None, beforeType: str = "", beforeId: str = "", revision: int | None = None,
-                   groupBy: str = "", market: str | None = None):
+                   groupBy: str = "", market: str | None = None, holdingOnly: bool = False):
         try:
             who = await investment_file_actor(request, db)
             assert_expected_account(request, who.id)
@@ -350,6 +380,7 @@ def mount_ledger_trace(app, db):
                     or (not section and not (type and id)) or (section and (type or id))
                     or (groupBy and (groupBy != "market" or section != "positions" or beforeAt or market is not None))
                     or (market is not None and (section != "positions" or not market or len(market) > 64))
+                    or (holdingOnly and (section != "positions" or not request.url.path.startswith("/api/personal-data-transfer/")))
                     or (revision is not None and (type != "position" or revision < 1))):
                 raise HTTPException(400, "记录或分页参数无效")
             async with db.connection() as conn, locked_read_snapshot(conn):
@@ -357,9 +388,9 @@ def mount_ledger_trace(app, db):
                 await lock_read_identity(conn, who)
                 head = await ledger_head(conn, who.id) if section in {"positions", "trades"} or type in {"position", NATIVE_ORDER} else None
                 if groupBy:
-                    value = await list_position_folders(conn, who.id, head)
+                    value = await list_position_folders(conn, who.id, head, holding_only=holdingOnly)
                 elif section:
-                    value = await list_records(conn, who.id, section, cursor, market, head)
+                    value = await list_records(conn, who.id, section, cursor, market, head, holding_only=holdingOnly)
                 else:
                     value = await detail(conn, who.id, type, id, revision, head)
             return wire_response(value, PRIVATE)

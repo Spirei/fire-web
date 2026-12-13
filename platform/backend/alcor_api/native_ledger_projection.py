@@ -23,11 +23,11 @@ def changed_position_ids(head):
     return recorded | {row['recordId'] for row in snapshot.get('registeredOrderVoids', {}).values()}
 
 
-def position_rows(rows, head):
+def position_rows(rows, head, *, projected_ids=None):
     if not head:
         return rows
     existing = {row['id']: row for row in rows}
-    changed = changed_position_ids(head)
+    changed = changed_position_ids(head) if projected_ids is None else projected_ids
     for item in head['snapshot']['positions']:
         identifier = item['recordId']
         if identifier not in changed:

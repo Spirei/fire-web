@@ -24,7 +24,7 @@ type Position = {
   close?: Record<string, unknown> | null;
   positionTransferEventId?: unknown;
 };
-type Orders = { orders: TradeOrder[]; coverage: { truncated: boolean } };
+type Orders = { orders: TradeOrder[]; coverage: { truncated: boolean; unknownDates?: number } };
 const periods = ["本月", "近1月", "近6月", "近1年", "全部"] as const;
 type Period = typeof periods[number];
 
@@ -96,13 +96,13 @@ export default function SnapshotPositionProfit({ position, day, cutoff, captured
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    const query = new URLSearchParams({ scope: "all", recordId: position.recordId, limit: "5000", includeAppOrders: "1", includeOrderHistory: "1" });
+    const query = new URLSearchParams({ recordId: position.recordId });
     setError("");
     setLoading(true);
-    void platformRequest<{ data: Orders }>(`/api/v1/orders?${query}`, { headers, signal: controller.signal }).then(response => {
+    void platformRequest<Orders>(`/api/fire/snapshot-position-orders?${query}`, { headers, signal: controller.signal }).then(response => {
       if (!controller.signal.aborted) {
-        if (!Array.isArray(response.data?.orders) || typeof response.data.coverage?.truncated !== "boolean") throw new Error("订单读取格式无效");
-        setOrderRead(response.data);
+        if (!Array.isArray(response?.orders) || typeof response.coverage?.truncated !== "boolean") throw new Error("订单读取格式无效");
+        setOrderRead(response);
       }
     }).catch(error => {
       if (!controller.signal.aborted) {
@@ -152,7 +152,7 @@ export default function SnapshotPositionProfit({ position, day, cutoff, captured
   );
   const crossCurrency = selected.some(order => !order.currency || order.currency !== currency
     || (order.settlementCurrency && order.settlementCurrency !== currency));
-  const complete = orderRead && !orderRead.coverage.truncated && orderRead.orders.length < 5000 && !error
+  const complete = orderRead && !orderRead.coverage.truncated && !orderRead.coverage.unknownDates && !error
     && !changedAfterCapture && !missingDate && !position.positionTransferEventId
     && !atCutoff.some(order => order.mergedFromOrderIds?.length || order.historicalCoverageKnown === false);
   const anchor = start && openingRead?.date === dateBefore(start) ? openingRead : null;
@@ -175,6 +175,15 @@ export default function SnapshotPositionProfit({ position, day, cutoff, captured
   const profit = complete && currency && close !== null && opening !== null && held !== null && quantity !== null
     && Math.abs(held - quantity) <= EPSILON && incoming !== null && outgoing !== null && fees !== null
     ? close - opening + incoming - outgoing - fees : null;
+  const pendingReason = !orderRead || error ? "" : orderRead.coverage.truncated ? "成交记录超过本次核对范围"
+    : missingDate || orderRead.coverage.unknownDates ? "部分成交缺少有效时间"
+    : changedAfterCapture ? "快照保存后有成交更正或补录"
+    : position.positionTransferEventId ? "转仓需要对应的期初与成交依据"
+    : opening === null ? "缺少所选区间的期初持仓"
+    : crossCurrency ? "跨币种成交缺少可比较的原币口径"
+    : held === null || quantity === null || Math.abs(held - quantity) > EPSILON ? "成交数量与期末持仓尚未对齐"
+    : !feesAvailable ? "缺少已核对的成交费用"
+    : close === null ? "缺少期末市值" : "成交依据尚不完整";
   const lines = selected.flatMap(order => {
     const incoming = order.side !== "buy";
     const title = order.side === "buy" ? "买入" : order.side === "sell" ? "卖出" : "股息";
@@ -216,7 +225,8 @@ export default function SnapshotPositionProfit({ position, day, cutoff, captured
     <div className={styles.snapshotProfitCard} aria-busy={loading}>
       <p className={styles.snapshotMuted}>{rangeStart && rangeStart !== day ? `${rangeStart} – ` : ""}{day}</p>
       <h4 className="mt-2 font-semibold">累计盈亏{currency ? ` (${currency})` : ""}</h4>
-      <strong className={`${styles.snapshotProfitHeadline} ${tone(profit)}`}>{profit === null ? (loading && !orderRead ? "读取中…" : "待核对") : amount(profit, true)}</strong>
+      <strong className={`${styles.snapshotProfitHeadline} ${tone(profit)}`}>{profit === null ? (error ? "暂无法读取" : loading && !orderRead ? "读取中…" : "待核对") : amount(profit, true)}</strong>
+      {profit === null && pendingReason && <p className={`mb-2 text-xs ${styles.snapshotMuted}`}>{pendingReason}</p>}
       <div className="flex justify-between gap-3 text-xs">期末持仓盈亏 <span className={tone(current)}>{amount(current, true)}</span></div>
     </div>
     <div className={styles.snapshotProfitCard}>

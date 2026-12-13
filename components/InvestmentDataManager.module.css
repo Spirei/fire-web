@@ -470,9 +470,8 @@
   --snapshot-panel: #f6f7f8;
   --snapshot-line: #dfe4e8;
   color: var(--snapshot-ink);
-  max-width: 680px;
+  min-width: 0;
   scroll-margin-block-start: 12px;
-  margin-inline: auto;
   padding: clamp(8px, 2vw, 14px);
   border-radius: 16px;
   background: var(--snapshot-panel);

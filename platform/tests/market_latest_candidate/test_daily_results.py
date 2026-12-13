@@ -157,6 +157,23 @@ async def test_daily_results_retain_exact_inputs_keep_versions_and_explain_a_gap
     other_headers = await native_headers(db, other)
     assert (await client.get(path, headers=other_headers)).json()["data"]["items"] == []
     assert (await client.get(path, headers={**other_headers, "x-alcor-expected-account": owner})).status_code == 403
+    # A separate account-level gap does not erase independently supported holding results.
+    async with db.connection() as conn, conn.transaction():
+        partial = {key: value for key, value in result.items() if key not in {"calendar", "revision"}}
+        partial.update(state="partial", pnl=None, missing=[{"reason": "native_period_not_verified"}])
+        await conn.execute("""
+            INSERT INTO portfolio_daily_results(owner_id,account_kind,valuation_day,revision,input_sha256,result)
+            VALUES(%s,'real',%s,2,%s,%s)
+        """, (owner, today, digest(partial), Jsonb(partial)))
+    report_request = {"day": str(today), "revision": 2, "report": "true"}
+    partial_report = await client.get(route, params=report_request)
+    assert partial_report.status_code == 200, partial_report.text
+    report_json = partial_report.json()
+    assert report_json["pnl"] is None and report_json["inputSha256"] == digest(partial)
+    [gain] = report_json["verifiedPositionDailyRows"]
+    assert gain["recordId"] == record["id"] and Decimal(gain["profit"]) == 6
+    assert "verifiedPositionDailyRows" not in (await client.get(route, params={"day": str(today), "revision": 2})).json()
+
     await submit(client, command(account, action="external_deposit", amount="1", occurredAt="2026-10-20T14:00:00Z"))
     stale = (await client.get(path, headers=headers, params={"day": "2026-10-20"})).json()["data"]["items"][0]
     assert stale["retired"] and stale["equity"] is None and stale["calendar"] is None
@@ -164,7 +181,8 @@ async def test_daily_results_retain_exact_inputs_keep_versions_and_explain_a_gap
     assert web_stale["retired"] and web_stale["equity"] is None
 
 
-async def test_web_trend_accepts_the_displayed_browser_session_through_proxy(app, admin):
+async def test_web_trend_accepts_the_displayed_browser_session_through_proxy(app, admin, client):
+    _, position = await setup(client, qty="2.125", cost="95")
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver",
                                  headers={"origin": "http://testserver"}) as browser:
@@ -179,6 +197,13 @@ async def test_web_trend_accepts_the_displayed_browser_session_through_proxy(app
         assert result.status_code == 200 and result.json()["accountId"] == admin
         assert (await browser.get(target, headers={**headers, "X-Alcor-Expected-Account": "another-user"})).status_code == 403
         assert (await browser.get(target, headers={**headers, "Sec-Fetch-Site": "cross-site"})).status_code == 403
+        order_url = "https://testserver/api/fire/snapshot-position-orders"
+        order_query = {"recordId": position["id"]}
+        orders = await browser.get(order_url, params=order_query, headers=headers)
+        assert orders.status_code == 200, orders.text
+        assert orders.json() == {"orders": [], "coverage": {"truncated": False, "unknownDates": 0}}
+        assert (await browser.get(order_url, params=order_query, headers={**headers, "X-Alcor-Expected-Account": "different"})).status_code == 403
+        assert (await browser.get(order_url, params=order_query, headers={**headers, "Sec-Fetch-Site": "cross-site"})).status_code == 403
         native = await browser.get("https://testserver/api/v2/account-assets/analysis-days", headers=headers)
         assert native.status_code == 403
 
@@ -236,6 +261,21 @@ async def test_same_day_fx_stays_frozen_when_cash_is_revised(market):  # noqa: F
     assert following["fx"]["HKD"]["observationId"] == str(next_id)
     assert following["fx"]["HKD"]["observationDay"] == str(next_day)
     assert Decimal(following["pnl"]) == -14
+    await submit(client, command(account, action="external_deposit", amount="1", currency="HKD",
+                                 occurredAt="2026-11-19T14:00:00Z"))
+    fractional = await capture_day(db, history, owner, "real", next_day, now=now)
+    route = "/api/personal-data-transfer/daily-results"
+    query = {"day": str(next_day), "revision": fractional["revision"]}
+    raw = (await client.get(route, params=query)).json()
+    report = await client.get(route, params={**query, "report": "true"})
+    assert report.status_code == 200, report.text
+    projected = report.json()
+    assert len(raw["equity"].split(".")[1]) > 60 and raw["equity"] == fractional["equity"]
+    assert projected == {**raw, "pnl": "-14.00", "equity": "100.12", "priorEquity": "114.00",
+                         "externalFlow": "0.12", "summaryAmountDecimals": 2}
+    assert (await client.get(route, params=query)).json() == raw
+    before = (await client.get(route, params={**query, "revision": following["revision"], "report": "true"})).json()
+    assert before["equity"] == "100.00" and before["externalFlow"] == "0.00"
 
 
 async def test_old_snapshot_uses_frozen_account_market(admin, db):

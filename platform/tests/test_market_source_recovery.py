@@ -261,6 +261,7 @@ async def test_prepare_rechecks_grant_after_single_admission(legacy, app, monkey
 
 async def test_web_app_and_ticker_share_typed_index_facts_and_reads_never_collect(legacy,app,monkeypatch):
     import time
+    from zoneinfo import ZoneInfo
     from alcor_api.market_indices import INDEXES,provider_index
     from alcor_api.market_worker import schedule,claim,execute
     from alcor_api.native_app_auth import issue_grant
@@ -275,6 +276,14 @@ async def test_web_app_and_ticker_share_typed_index_facts_and_reads_never_collec
     class Source:
         fixture=True
         async def read(self,policy,query,cursor):
+            if policy.source == 'tencent':
+                assert (query.market, query.code, query.instrument) == ('HK', 'HSTECH', 'index')
+                fields = [''] * 45
+                for index, value in {1: '恒生科技指数', 2: 'HSTECH', 3: '123.45', 4: '120', 5: '119',
+                                     30: datetime.now(ZoneInfo('Asia/Hong_Kong')).strftime('%Y%m%d%H%M%S'),
+                                     32: '2.875', 44: '55'}.items():
+                    fields[index] = value
+                return f'v_hkHSTECH="{"~".join(fields)}";'.encode('gbk'), 'http_response_body_gbk'
             assert policy.source=='eastmoney'
             from alcor_api.market_eastmoney_latest import symbol
             market,code=symbol(query).split('.',1)
@@ -304,6 +313,7 @@ async def test_web_app_and_ticker_share_typed_index_facts_and_reads_never_collec
     assert first['time']==ticker.json()['items'][0]['observedAt']
     hk = next(group for group in web.json()['groups'] if group['market'] == 'HK')
     assert [(row['name'], row['latest']) for row in hk['indices']] == [('恒生指数', 123.45), ('恒生科技指数', 123.45)]
+    assert hk['indices'][1]['source'] == 'tencent'
     assert provider_index('HK','HSTECH','eastmoney') == '124.HSTECH'
     assert web.json()['coverage']['observedCount']==len(INDEXES) and web.json()['coverage']['complete'] is True
     assert all(g['open'] is None for g in web.json()['groups']),'a quote does not prove a trading calendar status'

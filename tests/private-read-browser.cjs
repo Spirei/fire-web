@@ -9,24 +9,27 @@ const root=path.resolve(__dirname,'..');
  const record={id:'row-uuid',market:'HK',code:'00700',name:'Synthetic Holding',qty:10,cost:10,price:20,type:'holdings',watchlist:true,group:'Synthetic',updatedAt:'2026-10-01T00:00:00Z'};
  const order={id:'archive-fill',orderNo:'1000000042',recordId:'aapl',market:'US',code:'AAPL',name:'Daily Archive Apple Class A Fund',side:'buy',status:'filled',qty:10,price:15.0068,amount:150.068,fees:1,currency:'USD',settlementCurrency:'USD',settlementAmount:151.068,positionQtyBefore:0,positionQtyAfter:10,broker:'示例券商',createdAt:'2026-11-13T16:00:00Z',tradedAt:'2026-11-13T16:00:00Z',executionModel:'app_native_ledger',apiManaged:true,actualFeeKnown:true,orderType:'limit',orderPrice:15.0068,executedPrice:15.0068,filledQty:10,orderActivity:[{id:'fill',kind:'filled',timestamp:'2026-11-13T16:00:00Z',quantity:10,price:15.0068}]};
  window.archiveOrder=order;
+ Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.snapshotCopy=text;}}});
  const positions=[...Array.from({length:24},(_,i)=>({recordId:'fixture-'+i,market:'US',code:'TEST'+i,name:'Synthetic Holding '+i,quantity:'1',cost:'10',value:'10',close:{value:'10',currency:'USD'}})),
   {recordId:'aapl',market:'US',code:'AAPL',name:'Daily Archive Apple Class A Fund',quantity:'10',cost:'15',value:'200',close:{value:'20',currency:'USD'}}];
  const chart={date:'2026-11-12',source:'controlled',points:[{time:'09:30',price:10},{time:'09:31',price:15}]};
  localStorage.setItem(intradayCacheKey(window.owner),JSON.stringify({version:2,owner:'another-account',entries:{'row-uuid':{instrument:quoteInstrumentKey(record),chart,readAt:Date.now()}}}));
- window.fetch=async(input,init={})=>{window.reads++;const url=String(input);if(url.startsWith("/api/personal-data-transfer/")||url.startsWith("/api/v1/orders?"))window.investmentReads.push(url);if(init.method==='POST'&&['/api/v1/portfolio-series/prepare','/api/kline/prepare'].includes(url))return Response.json({error:'history preparation is not available in this fixture'},{status:405});if(init.method&&init.method!=='GET'&&!['/api/charts','/api/quotes'].includes(url)){window.writes++;window.writePaths.push(url);return Response.json({error:'test has no financial writes'},{status:405});}
+ window.fetch=async(input,init={})=>{window.reads++;const url=String(input);if(url.startsWith("/api/fire/snapshot-position-orders?")||url.startsWith("/api/personal-data-transfer/")||url.startsWith("/api/v1/orders?"))window.investmentReads.push(url);if(init.method==='POST'&&['/api/v1/portfolio-series/prepare','/api/kline/prepare'].includes(url))return Response.json({error:'history preparation is not available in this fixture'},{status:405});if(init.method&&init.method!=='GET'&&!['/api/charts','/api/quotes'].includes(url)){window.writes++;window.writePaths.push(url);return Response.json({error:'test has no financial writes'},{status:405});}
  if(url==='/api/charts'){window.chartReads++;const mode=window.chartMode;if(mode==='hold')return await new Promise(resolve=>window.releaseChart=()=>resolve(Response.json({charts:{'row-uuid':chart}})));if(mode==='denied')return Response.json({error:'已撤销'},{status:403});return Response.json({charts:mode==='empty'?{}:{'row-uuid':chart}});}
  if(url==='/api/quotes')return Response.json({quotes:{}});
  if(url==='/api/rates'){window.rateReads++;const data={base:'USD',rates:window.fixtureRates,quoted:Object.keys(window.fixtureRates),updatedAt:null};if(window.rateMode==='hold')return new Promise(resolve=>window.releaseRates=()=>{window.releaseRates=null;resolve(Response.json(data));});if(window.rateMode==='failed')return Response.json({message:'汇率服务暂时不可用'},{status:503});return Response.json(data);}
  if(url.includes('/funds')){if(window.fundFailure)return Response.json({message:'资金暂时无法读取'},{status:503});const balances=Object.fromEntries(FUND_CURRENCIES.map(c=>[c,c==='USD'?null:0]));const data={balances,cardCash:{USD:0},summaries:Object.fromEntries(FUND_CURRENCIES.map(c=>[c,{openingAsset:0,cashNetFlow:0,stockNetFlow:0,otherNetFlow:0}])),transactions:[],pagination:{total:0}};return Response.json(url==='/api/fire/funds'?{...data,exactBalances:{USD:'50.000000000000001'}}:{code:0,data});}
+ if(url.startsWith('/api/fire/snapshot-position-orders?')){const headers=new Headers(init.headers);if(headers.get('X-Alcor-Expected-Account')!==window.owner||headers.get('X-CSRF-Token')!=='fixture-binding')return Response.json({detail:'请先登录'},{status:401});return Response.json({orders:[window.archiveOrder],coverage:{truncated:false,unknownDates:0}});}
  if(url.startsWith('/api/v1/orders?')){const owner=new Headers(init.headers).get('X-Alcor-Expected-Account');if(owner!==window.owner)return Response.json({message:'账号已变化'},{status:403});const reviewed=url.includes('includeReviewedHistory=1')?window.reviewedStatementOrders??[]:[];const orders=[window.archiveOrder,...(window.extraArchiveOrders??[]),...reviewed];if(url.includes('download=json'))return Response.json({schema:1,orders},{headers:{'content-disposition':'attachment; filename="fire-orders.json"'}});return Response.json({code:0,data:{orders,coverage:{truncated:false}}});}
  if(url.startsWith('/api/personal-data-transfer/daily-results')){
   const params=new URL(url,location.origin).searchParams;
-  const day={day:'2026-11-13',revision:1,state:'complete',pnl:'5',equity:'200',currency:'USD'};
+  const preciseAmounts={pnl:'5.123412341234123412341234123412341234123412341234123412341234123412341234',equity:'200.987654321987654321',priorEquity:'195.864242073645313297',externalFlow:'0'};
+  const day={day:'2026-11-13',revision:1,state:'complete',...preciseAmounts,currency:'USD'};
   if(params.get('day')==='2026-10-31')return Response.json({day:'2026-10-31',equity:'100',positions:[]});
   if(params.has('day')&&window.denyFile)return new Promise(resolve=>{
     window.releaseDeniedFile=()=>resolve(Response.json({error:'此快照的权限已变更'},{status:409}));
   });
-  if(params.has('day'))return Response.json({...day,cutoff:'2026-11-14T00:00:00Z',capturedAt:'2026-11-14T00:30:00Z',revisions:[1],positions,cashPostings:[],cashOpenings:[],fx:{},missing:[]});
+  if(params.has('day'))return Response.json({...day,...(params.get('report')==='true'?{pnl:'5.12',equity:'200.99',priorEquity:'195.86',externalFlow:'0.00',summaryAmountDecimals:2}:{}),cutoff:'2026-11-14T00:00:00Z',capturedAt:'2026-11-14T00:30:00Z',revisions:[1],positions,cashPostings:[],cashOpenings:[],fx:{},verifiedPositionDailyRows:[{recordId:'aapl',currency:'USD',profit:'5.12',capital:'195.88'}],missing:[{reason:'unattributed_position_change',recordId:'fixture-1'}]});
   if(params.get('kind')==='simulated')return Response.json({items:[],next:null});
   if(params.has('folders'))return Response.json({items:params.has('year')?[{year:2026,month:11,count:1}]:[{year:2026,count:1}],next:null});
   if(params.has('month'))return Response.json({items:[day],next:null});
@@ -34,7 +37,7 @@ const root=path.resolve(__dirname,'..');
  }
  if(url.startsWith('/api/personal-data-transfer/records')){
   const params=new URL(url,location.origin).searchParams;
-  const position={id:'aapl',type:'position',at:'2026-11-13T16:00:00Z',data:{name:'Apple Position',code:'AAPL',market:'US',qty:'10',cost:'15.0068'}};
+  const position={id:'aapl',type:'position',at:'2026-11-13T16:00:00Z',data:{name:'Apple Position',code:'AAPL',market:'US',qty:'10.125',cost:'15.0068'}};
   const deposit={id:'fixture-deposit',type:'cash',at:'2026-11-13T16:00:00Z',data:{kind:'external_deposit',amount:'25.00000001',currency:'USD'}};
   const native={id:'fixture-native',type:'nativeCash',at:'2026-11-12T16:00:00Z',data:{revision:'2',event:{kind:'trade',cash:[{currency:'USD',balanceBefore:'25.00000001',balanceAfter:'0'},{currency:'HKD',brokerAccountId:'fixture-broker',balanceBefore:null,balanceAfter:'-12.3456789'}]}}};
   const moreFunds=window.longFunds?Array.from({length:20},(_,i)=>({...deposit,id:'extra-cash-'+i,data:{...deposit.data,amount:String(100+i)}})):[];
@@ -98,7 +101,7 @@ const root=path.resolve(__dirname,'..');
   assert((await page.getByRole('table').first().innerText()).includes('11.2500'));
   assert((await page.getByRole('table').first().innerText()).includes('成交于 2026/11/13'));
   assert((await page.getByRole('row').filter({hasText:'示例苹果'}).innerText()).includes('+5.00%'));
-  assert((await page.getByRole('row').filter({hasText:'示例亚马逊'}).innerText()).includes('—'));
+  assert((await page.getByRole('row').filter({hasText:'示例亚马逊'}).innerText()).includes('待核对'));
   assert(await page.getByText('260.77 USD',{exact:true}).isVisible(), 'market heading rounds monetary totals to cents');
   assert(await page.getByText('120.24 HKD',{exact:true}).isVisible());
   assert.equal(await page.getByRole('table',{name:'港股通持仓'}).getByText('示例港股通',{exact:true}).count(),1);
@@ -130,7 +133,7 @@ const root=path.resolve(__dirname,'..');
   await page.goto(base+'/?dailyfile');
   const dailyQuery=page.getByRole('region',{name:'盈亏查询'});
   await dailyQuery.getByRole('button',{name:/2026-11-13/}).waitFor();
-  assert.match(await dailyQuery.getByRole('button',{name:/2026-11-13/}).innerText(),/\+5\.00\s+USD/);
+  assert.match(await dailyQuery.getByRole('button',{name:/2026-11-13/}).innerText(),/\+5\.12\s+USD/);
   assert.deepEqual(await page.evaluate(()=>window.investmentReads),['/api/personal-data-transfer/daily-results?kind=real'],'first paint loads the flat daily query only');
   if(process.env.UI_CAPTURE_DIR)await dailyQuery.screenshot({path:path.join(process.env.UI_CAPTURE_DIR,'daily-query.png')});
   await dailyQuery.getByRole('button',{name:'下一页'}).click();
@@ -162,9 +165,13 @@ const root=path.resolve(__dirname,'..');
   await yearFolder.click();
   await page.getByRole('button',{name:/11 月/}).click();
   const archiveFile=page.getByRole('button',{name:/20261113.json/});
+  await archiveFile.getByText('5.12',{exact:true}).waitFor();
   const fileReads=()=>page.evaluate(()=>window.investmentReads.filter(url=>url.includes('day=2026-11-13&revision=1')).length);
   await archiveFile.click();
   await page.getByRole('button',{name:/Daily Archive Apple/}).waitFor();
+  for(const amount of ['5.12','200.99','195.86','0.00']) {
+    await page.getByText(amount,{exact:true}).filter({visible:true}).first().waitFor();
+  }
   assert.equal(await page.evaluate(()=>window.investmentReads.filter(url=>url.includes('folders=true&year=2026')).length),1,'opening a warmed directory shares its GET');
   assert.equal(await fileReads(),1);
   await page.getByRole('button',{name:'返回列表',exact:true}).click();
@@ -172,12 +179,23 @@ const root=path.resolve(__dirname,'..');
   await page.getByRole('button',{name:/Daily Archive Apple/}).waitFor();
   assert.equal(await fileReads(),1,'reopening a recent file uses the same response');
   assert.equal(await page.getByText('读取文件…',{exact:true}).count(),0);
+  const gains = page.getByRole('region',{name:'日终持仓分布'});
+  assert.match(await gains.getByRole('row').filter({hasText:'Daily Archive Apple'}).innerText(),/\+5\.12/);
+  await gains.getByRole('row').filter({hasText:'Synthetic Holding 1'}).first().getByText('待核对',{exact:true}).waitFor();
   assert.equal(await page.getByLabel('JSON 文件内容').count(),0);
   assert.equal(await page.getByRole('navigation',{name:'文件视图'}).evaluate(nav=>getComputedStyle(nav.parentElement).marginBottom),'15px');
-  await page.getByRole('button',{name:'原始 JSON',exact:true}).click();
+  await page.getByRole('button',{name:'快照 JSON',exact:true}).click();
   await page.getByLabel('JSON 文件内容').waitFor();
   assert((await page.getByLabel('JSON 文件内容').textContent()).includes('"recordId": "fixture-0"'));
   const rawSnapshot=await page.getByLabel('JSON 文件内容').textContent();
+  assert(rawSnapshot.includes('"pnl": "5.12"') && rawSnapshot.includes('"equity": "200.99"'));
+  assert(rawSnapshot.includes('"priorEquity": "195.86"') && rawSnapshot.includes('"externalFlow": "0.00"'));
+  assert(!rawSnapshot.includes('1234123412341234'));
+  assert(!rawSnapshot.includes('verifiedPositionDailyRows'));
+  await page.getByRole('button',{name:'复制 JSON',exact:true}).click();
+  await page.waitForFunction(()=>!!window.snapshotCopy);
+  assert.equal(await page.evaluate(()=>JSON.parse(window.snapshotCopy).priorEquity),'195.86');
+  assert(await page.evaluate(()=>window.investmentReads.some(url=>url.includes('day=2026-11-13&revision=1&report=true'))));
   await page.getByRole('button',{name:'持仓视图',exact:true}).click();
   await page.getByRole('button',{name:/Daily Archive Apple/}).click();
   const profitTrigger=page.getByRole('button',{name:'盈亏',exact:true});
@@ -192,6 +210,8 @@ const root=path.resolve(__dirname,'..');
   assert(await positionTitle.evaluate(el=>el===document.activeElement),'opening the P&L focuses the title');
   assert(await profitBack.evaluate(el=>{const box=el.getBoundingClientRect();return box.top>=0&&box.bottom<=innerHeight;}),'opening from a lower holding shows the P&L header');
   await profit.getByRole('heading',{name:'累计盈亏 (USD)'}).waitFor();
+  assert.equal(await profit.getByText('请先登录',{exact:true}).count(),0);
+  assert.equal(await page.evaluate(()=>window.investmentReads.filter(url=>url.includes('snapshot-position-orders?recordId=aapl')).length),1);
   await profit.getByText('+48.93',{exact:true}).first().waitFor();
   assert(await profit.getByRole('row').filter({hasText:'买入费用'}).isVisible());
   assert(await profit.getByText('15.0068',{exact:true}).isVisible(),'fractional prices retain their recorded precision');
@@ -225,10 +245,12 @@ const root=path.resolve(__dirname,'..');
   const desktopPosition=await desktopScroller.evaluate(el=>el.scrollTop);
   assert(desktopPosition>800,'desktop fixture scrolls its workspace');
   await profitTrigger.click();
+  assert(await profit.evaluate(el=>Math.abs(el.getBoundingClientRect().left-el.parentElement.getBoundingClientRect().left)<=1
+    && Math.abs(el.getBoundingClientRect().right-el.parentElement.getBoundingClientRect().right)<=1),'desktop P&L aligns with the preview');
   await profitBack.click();
   await profitTrigger.waitFor();
   assert(Math.abs((await desktopScroller.evaluate(el=>el.scrollTop))-desktopPosition)<=2,'returning restores workspace scroll');
-  await page.getByRole('button',{name:'原始 JSON',exact:true}).click();
+  await page.getByRole('button',{name:'快照 JSON',exact:true}).click();
   assert.equal(await page.getByLabel('JSON 文件内容').textContent(),rawSnapshot,'visual drill-down leaves the original JSON byte-for-byte unchanged');
   await page.evaluate(()=>{window.denyFile=true;window.dispatchEvent(new Event('fire:records-updated'));});
   await page.waitForFunction(()=>typeof window.releaseDeniedFile==='function');
@@ -377,6 +399,7 @@ const root=path.resolve(__dirname,'..');
   assert.equal(await queryCard.getByRole('button',{name:/查看 宝钢股份 订单详情/}).count(),1);
   await page.getByRole('button',{name:'持仓',exact:true}).click();
   const positionQuery=page.getByRole('region',{name:'持仓查询'});
+  await positionQuery.getByText('10.125',{exact:true}).waitFor();
   const positionRow=positionQuery.getByRole('button',{name:/Apple Position.*15\.01/});
   await positionRow.waitFor();
   await positionQuery.getByRole('button',{name:'持仓市场'}).click();

@@ -23,7 +23,7 @@ from .security import lock_mutation_identity, lock_read_identity
 
 
 class NativeOrders(InternalOrders):
-    async def listing(self, conn, who, *, scope='today', status='all', record_id=None, financial=False):
+    async def listing(self, conn, who, *, scope='today', status='all', record_id=None, financial=False, include_order_history=False):
         async with locked_read_snapshot(conn):
             await conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
             await lock_read_identity(conn,who,require_admin=False)
@@ -40,6 +40,7 @@ class NativeOrders(InternalOrders):
                 _, snapshot = await snapshot_in_transaction(
                     conn, who, strict=False, scope_record_id=record_id,
                     registered_order_read_model=True, orders_only=True,
+                    include_order_history=include_order_history,
                 )
                 legacy = snapshot['orders']
             now = datetime.now(UTC)
@@ -135,6 +136,23 @@ class NativeOrders(InternalOrders):
 def mount_legacy_native_orders(app):
     service = NativeOrders(app.state.db)
     app.state.legacy_native_orders = service
+
+    @app.get("/api/fire/snapshot-position-orders", operation_id="web_snapshot_position_orders")
+    async def snapshot_position_orders(request: Request, recordId: str):
+        from .fire_web import bound_member
+        from .security import assert_expected_account
+
+        assert_native_origin(request, service.db.settings, web_session_cookies=True)
+        who = await bound_member(request)
+        assert_expected_account(request, who.id)
+        if not 1 <= len(recordId) <= 200 or list(request.query_params.multi_items()) != [("recordId", recordId)]:
+            raise HTTPException(400, "持仓记录查询参数无效")
+        async with service.db.connection() as conn:
+            value = await service.listing(conn, who, scope="all", record_id=recordId, include_order_history=True)
+        return JSONResponse({
+            "orders": value["items"][:5000],
+            "coverage": {"truncated": value["count"] > 5000, "unknownDates": len(value["unknownDateOrderIds"])},
+        }, headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})
 
     def fee_detail(request, headers):
         detailed = request.headers.get('x-alcor-trade-fees')

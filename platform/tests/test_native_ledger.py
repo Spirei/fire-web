@@ -353,6 +353,11 @@ async def test_backdated_trade_changes_all_views_once_across_devices(client, adm
         archived = await web.get(records, params={'type': 'position', 'id': identifier})
         assert archived.status_code == 200, archived.text
         assert archived.json()['data']['qty'] == '33'
+        detail_orders = await web.get('/api/fire/snapshot-position-orders', params={'recordId': identifier})
+        assert detail_orders.status_code == 200, detail_orders.text
+        [placed] = detail_orders.json()['orders']
+        assert placed['id'] == fill['tradeId'] and placed['qty'] == 15
+        assert placed['orderActivity'][0]['kind'] == 'filled'
         folders = await web.get(records, params={'section': 'positions', 'groupBy': 'market'})
         assert folders.json()['items'] == [{'market': 'US', 'count': 1}]
         for section, expected_id in [('positions', identifier), ('trades', fill['tradeId']), ('funds', body['requestId'])]:

@@ -6,7 +6,7 @@ import EtfDoubleBadge from "@/components/EtfDoubleBadge";
 import MarketIcon from "@/components/MarketIcon";
 import SafeAssetImage from "@/components/SafeAssetImage";
 import { MARKET_CURRENCY } from "@/lib/currency";
-import { fmtLedgerUnitPrice } from "@/lib/format";
+import { fmtLedgerQuantity, fmtLedgerUnitPrice } from "@/lib/format";
 import { marketMeta } from "@/lib/types";
 import { ensureStockIcons, useAssetIcons } from "@/lib/useAssetIcons";
 import styles from "./InvestmentDataManager.module.css";
@@ -26,10 +26,6 @@ function decimal(value: unknown): number | null {
   if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
   const amount = Number(value);
   return Number.isFinite(amount) ? amount : null;
-}
-
-function amount(value: number | null, digits = 0) {
-  return value === null ? "—" : value.toLocaleString("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, 8) });
 }
 
 const money = (value: number | null) => value === null ? "—" : value.toLocaleString("zh-CN", {
@@ -52,9 +48,10 @@ function holdingValue(position: Position, currency: string) {
   return value === 0 || position.close?.currency === currency ? value : null;
 }
 
-export default function InvestmentSnapshotHoldings({ positions, calendar, stockConnectRecordIds, onOpen, onProfit }: {
+export default function InvestmentSnapshotHoldings({ positions, calendar, verifiedDailyRows, stockConnectRecordIds, onOpen, onProfit }: {
   positions: Position[];
   calendar?: { rows?: Data[] } | null;
+  verifiedDailyRows?: Data[];
   stockConnectRecordIds?: string[];
   onOpen: (id: string, revision?: number) => void;
   onProfit: (id: string, trigger: HTMLButtonElement) => void;
@@ -75,7 +72,7 @@ export default function InvestmentSnapshotHoldings({ positions, calendar, stockC
     }
     return groups;
   }, [positions, stockConnectRecordIds]);
-  const daily = useMemo(() => new Map((calendar?.rows ?? []).map(row => [row.recordId, row])), [calendar]);
+  const daily = useMemo(() => new Map((calendar?.rows ?? verifiedDailyRows ?? []).map(row => [row.recordId, row])), [calendar, verifiedDailyRows]);
 
   useEffect(() => {
     void ensureStockIcons(positions.flatMap(position => typeof position.code === "string" && typeof position.market === "string"
@@ -96,7 +93,10 @@ export default function InvestmentSnapshotHoldings({ positions, calendar, stockC
       <h4 className="px-3 pt-3 text-sm font-semibold sm:px-5">持仓分布</h4>
       {[...markets].map(([group, { market, label, rows }]) => {
         const currency = MARKET_CURRENCY[market] ?? "";
-        const profitRows = rows.map(row => daily.get(row.recordId)).filter(row => row?.currency === currency);
+        const dailyAmount = (id: string) => {
+          const row = daily.get(id);
+          return row?.currency === currency ? decimal(row?.profit) : null;
+        };
         const marketValue = total(rows.map(row => holdingValue(row, currency)));
         const holdingPnl = total(rows.map(position => {
           const value = holdingValue(position, currency);
@@ -104,10 +104,10 @@ export default function InvestmentSnapshotHoldings({ positions, calendar, stockC
           if (quantity === 0 && value === 0) return 0;
           return value !== null && quantity !== null && cost !== null ? value - quantity * cost : null;
         }));
-        const dailyPnl = total(profitRows.map(row => decimal(row?.profit)));
+        const dailyPnl = total(rows.map(row => dailyAmount(row.recordId)));
         const sort = sorts[group];
         const listed = sort ? [...rows].sort((left, right) => {
-          const value = (position: Position) => sort.key === "pnl" ? decimal(daily.get(position.recordId)?.profit)
+          const value = (position: Position) => sort.key === "pnl" ? dailyAmount(position.recordId)
             : sort.key === "close" ? decimal(position.close?.value) : holdingValue(position, currency);
           const a = value(left), b = value(right);
           if (a === null || b === null) return Number(a === null) - Number(b === null);
@@ -146,7 +146,7 @@ export default function InvestmentSnapshotHoldings({ positions, calendar, stockC
               const name = String(position.name || position.code || "—");
               const code = String(position.code || "—");
               const row = daily.get(position.recordId);
-              const profit = row?.currency === currency ? decimal(row?.profit) : null;
+              const profit = dailyAmount(position.recordId);
               const capital = decimal(row?.capital);
               const percent = profit !== null && capital !== null && capital > 0 ? profit / capital * 100 : null;
               const isExpanded = expanded === position.recordId;
@@ -169,13 +169,13 @@ export default function InvestmentSnapshotHoldings({ positions, calendar, stockC
                     </button>
                   </th>
                   <td className={`break-words py-2.5 pl-1 text-right ${styles.snapshotInk}`}>
-                    {money(decimal(position.value))}<small className={`block ${styles.snapshotMuted}`}>{amount(decimal(position.quantity))}</small>
+                    {money(decimal(position.value))}<small className={`block ${styles.snapshotMuted}`}>{fmtLedgerQuantity(position.quantity)}</small>
                   </td>
                   <td className={`break-words py-2.5 pl-1 text-right ${styles.snapshotInk}`}>
                     {fmtLedgerUnitPrice(position.close?.value, market)}<small className={`block ${styles.snapshotMuted}`}>{fmtLedgerUnitPrice(position.cost, market)}</small>
                   </td>
                   <td className={`break-words py-2.5 pl-1 text-right font-medium ${tone(profit)}`}>
-                    {signed(profit)}{percent !== null && <small className="block">{signed(percent, "%")}</small>}
+                    {profit === null ? <span title="缺少可核对的日终盈亏依据" className={styles.snapshotMuted}>待核对</span> : signed(profit)}{percent !== null && <small className="block">{signed(percent, "%")}</small>}
                   </td>
                 </tr>
                 {isExpanded && <tr><td colSpan={4} className="pb-3">
