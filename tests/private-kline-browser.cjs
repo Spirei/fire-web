@@ -285,7 +285,13 @@ createRoot(document.querySelector("main")).render(standalone
       await button("年 K").focus();
       await page.keyboard.press("Tab");
       assert.ok(await plot.evaluate(el => el === document.activeElement));
-      assert.equal(await plot.evaluate(el => getComputedStyle(el).outlineColor), "rgb(154, 156, 159)");
+      assert.equal(await plot.evaluate(el => getComputedStyle(el).outlineStyle), "none");
+      const range = await plot.getAttribute("aria-label");
+      await page.keyboard.press("ArrowLeft");
+      assert.notEqual(await plot.getAttribute("aria-label"), range);
+      await plot.click({ position: { x: 80, y: 80 } });
+      await plot.locator("[data-crosshair]").waitFor();
+      assert.equal(await plot.evaluate(el => getComputedStyle(el).outlineStyle), "none");
     };
     const snap = async (name) => {
       if (name.startsWith("09") || name.startsWith("10")) {

@@ -453,10 +453,6 @@
   touch-action: pan-y;
   outline: none;
 }
-.chart svg:focus-visible {
-  outline: 1px dashed var(--muted);
-  outline-offset: 3px;
-}
 .chart .axis {
   position: relative;
   min-width: 54px;
