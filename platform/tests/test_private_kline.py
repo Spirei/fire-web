@@ -118,6 +118,13 @@ async def test_archive_worker_routes_and_privacy(app, admin, client, legacy):
     archive = (await legacy.get(URL, params={"view": "archived", "day": "2026-12-12"})).json()
     assert archive["total"] == 1
     assert [archive["items"][0][key] for key in ("days", "weeks", "months", "years")] == [2, 1, 1, 1]
+    # An archive row created before period metadata was introduced remains readable.
+    async with a.db.connection() as conn, conn.transaction():
+        await conn.execute("DELETE FROM kline_archive_days WHERE owner_id=%s AND source_revision=%s", (admin, rev))
+    restored = (await legacy.get(URL, params={"view": "archived", "day": "2026-12-12"})).json()
+    assert restored == archive
+    async with a.db.connection() as conn:
+        assert (await (await conn.execute("SELECT count(*) FROM kline_archive_days")).fetchone())["count"] == 0
     for period, count in (("day", 2), ("week", 1), ("month", 1), ("year", 1)):
         result = await legacy.get(
             URL + "/series", params={"market": "US", "code": "TEST", "period": period, "source": rev}

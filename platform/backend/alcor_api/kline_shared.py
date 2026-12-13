@@ -81,6 +81,42 @@ async def catalogue_page(conn, owner, revision, markets, term, page, collector):
     return {"items": rows, "total": amount["n"], "page": page, "pages": pages}
 
 
+async def restore_period_counts(conn, owner, revision, rows):
+    # Older archive entries retained the latest daily coverage only. Derive
+    # period counts for the displayed page from the facts available at that archive time.
+    pending = {}
+    for row in rows:
+        first, last = row.pop("first_day"), row.pop("last_day")
+        if row["weeks"] is None and first and last:
+            query = daily(row["market"], row["code"], first, last)
+            pending[series_fingerprint(query)] = (row, ZONES[row["market"]], first, last + timedelta(days=1))
+    if not pending:
+        return
+    observed = await (await conn.execute("""
+        WITH scope AS (
+            SELECT * FROM unnest(%s::text[],%s::text[],%s::date[],%s::date[],%s::timestamptz[])
+            AS s(fingerprint,zone,first_day,after_day,collected_at)
+        ), dates AS (
+            SELECT s.fingerprint,(f.source_time AT TIME ZONE s.zone)::date AS day
+            FROM scope s JOIN market_facts f ON f.owner_id=%s AND f.source_revision=%s
+                AND f.series_fingerprint=s.fingerprint
+                AND f.source_time >= (s.first_day::timestamp AT TIME ZONE s.zone)
+                AND f.source_time < (s.after_day::timestamp AT TIME ZONE s.zone)
+            JOIN market_source_pages p ON p.owner_id=f.owner_id AND p.id=f.page_id
+                AND p.observed_at<=s.collected_at
+        )
+        SELECT fingerprint,count(DISTINCT day) days,count(DISTINCT date_trunc('week',day::timestamp)) weeks,
+            count(DISTINCT date_trunc('month',day::timestamp)) months,
+            count(DISTINCT date_trunc('year',day::timestamp)) years
+        FROM dates GROUP BY fingerprint
+    """, (list(pending), [info[1] for info in pending.values()], [info[2] for info in pending.values()],
+          [info[3] for info in pending.values()], [info[0]["collected_at"] for info in pending.values()], owner, revision))).fetchall()
+    for counts in observed:
+        row = pending[counts["fingerprint"]][0]
+        if row["days"] == counts["days"]:
+            row.update({period: counts[period] for period in ("weeks", "months", "years")})
+
+
 async def archived_page(conn, owner, revision, markets, day, page):
     size = 10
     active = """i.owner_id=%s AND i.source_revision=%s AND i.market=ANY(%s)
@@ -106,7 +142,7 @@ async def archived_page(conn, owner, revision, markets, day, page):
     rows = await (
         await conn.execute(
             f"""{NAME_CTE} SELECT i.market,i.code,{SYMBOL_NAME} AS name,i.collected_at,i.days,
-                i.weeks,i.months,i.years FROM (
+                i.weeks,i.months,i.years,i.first_day,i.last_day FROM (
                 SELECT i.*,coalesce(d.collected_at,i.last_collected) collected_at,
                   coalesce(d.day_count,i.day_count) days,d.week_count weeks,d.month_count months,d.year_count years
                 FROM kline_items i {join} WHERE {active}
@@ -115,6 +151,7 @@ async def archived_page(conn, owner, revision, markets, day, page):
             (REFERENCE_STOCK_NAMES, *params, size, (page - 1) * size),
         )
     ).fetchall()
+    await restore_period_counts(conn, owner, revision, rows)
     return {"items": rows, "total": amount["n"], "page": page, "pages": pages}
 
 
