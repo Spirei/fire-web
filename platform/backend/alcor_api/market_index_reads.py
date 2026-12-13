@@ -4,7 +4,7 @@ from .market_quote_reads import BatchQuotes
 from .market_contract import Query
 from fastapi import HTTPException
 
-NAMES={'dji':'道琼斯指数','spx':'标普500','ndx':'纳斯达克综合指数','hsi':'恒生指数','sse':'上证指数','szse':'深证成指','n225':'日经225','ks11':'韩国KOSPI','sti':'海峡时报指数'}
+NAMES={'dji':'道琼斯指数','spx':'标普500','ndx':'纳斯达克综合指数','hsi':'恒生指数','hstech':'恒生科技指数','sse':'上证指数','szse':'深证成指','n225':'日经225','ks11':'韩国KOSPI','sti':'海峡时报指数'}
 MARKETS={'US':'美股','HK':'港股','CN':'A股','JP':'日股','KR':'韩股','SG':'新加坡'}
 
 
@@ -39,5 +39,6 @@ async def read(authority,who):
         group=groups.setdefault(item['market'],{'market':item['market'],'label':MARKETS[item['market']],'flag':'','open':None,'indices':[]})
         group['indices'].append({'name':NAMES[item['id']],'open':quote.get('open'),'latest':quote.get('price'),'changePct':quote.get('changePct'),
             'time':quote.get('time',''),'source':quote.get('source'),'session':quote.get('session'),'cached':quote.get('cached'),
+            'displayStale':quote.get('displayStale'),
             'sourceRevision':result.get('quoteStates',{}).get(item['id'],{}).get('sourceRevision'),'marketStatusKnown':False})
     return {'groups':list(groups.values()),'coverage':{'scope':'same_private_index_quote_pool','complete':count==len(rows),'observedCount':count,'providerTotal':len(rows)},'collectionOnRead':False}

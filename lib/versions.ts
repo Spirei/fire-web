@@ -8665,6 +8665,7 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   changes: [
     { title: "行情数据库证券名称", desc: "富途及素材库名称缺失时，使用已登记的证券与 ETF 名称。证券详情、已归档及名称搜索共用这条查询规则。", kind: "fix" },
     { title: "证券详情布局与配色", desc: "工作区和独立页沿用站内配色，证券列表与 K 线卡片底边对齐，图表鼠标交互去除浏览器蓝框。", kind: "fix" },
+    { title: "自选股指数卡片", desc: "恢复恒生科技指数，三地卡片等高，报价时间带日期，未知涨跌幅显示为缺项。", kind: "fix" },
   ],
 };
 

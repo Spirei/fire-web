@@ -37,6 +37,7 @@ interface IndexQuote {
   latest: number | null;
   changePct: number | null;
   time: string;
+  displayStale?: boolean | null;
   extra?: string;
 }
 
@@ -235,7 +236,7 @@ export default function WatchlistView({ ownerId, initialSymbol, initialNow, reco
     <div>
       {/* 大盘指数卡片（个股详情打开时隐藏，避免详情页被指数区块挤压） */}
       {!detailOpen && (
-        <div className="watchlist-index-grid mb-6 grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="watchlist-index-grid mb-6 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {indicesLoading && !hasVisibleIndices &&
             Array.from({ length: 3 }).map((_, index) => (
               <div key={index} className="quiet-loading h-[190px] rounded-[16px] border border-edge bg-bg-gray/70" />
@@ -248,6 +249,9 @@ export default function WatchlistView({ ownerId, initialSymbol, initialNow, reco
           )}
           {indexGroups.map((g, i) => {
           if (!WATCHLIST_INDEX_MARKETS.has(g.market)) return null;
+          const headerQuote = g.indices.find((index) => index.latest != null && index.time);
+          const quoteTime = fmtQuoteTime(headerQuote?.time ?? "").replace(/^\d{4}-/, "");
+          const marketLive = g.open === true && headerQuote?.displayStale !== true;
           const fg = g.market === "F&G" ? g.indices[0] : null;
           const fgUp = (fg?.changePct ?? 0) >= 0;
           const fgBadge =
@@ -285,21 +289,12 @@ export default function WatchlistView({ ownerId, initialSymbol, initialNow, reco
                     <span className={`flex-none rounded-full px-2 py-0.5 text-[10px] font-bold ${fgBadge}`}>{fg.extra}</span>
                   )}
                 </span>
-                {g.indices[0]?.time && (
+                {headerQuote && (
                   <span className="flex flex-none items-center gap-1.5">
-                    {g.indices[0]?.latest != null && (
-                      <span
-                        title={g.open == null ? "交易状态待核对" : g.open ? "交易中" : "休市"}
-                        className={`h-2 w-2 flex-none rounded-full ${
-                          g.open
-                            ? `live-dot ${(g.indices[0]?.changePct ?? 0) >= 0 ? "bg-up" : "bg-down"}`
-                            : (g.indices[0]?.changePct ?? 0) >= 0
-                              ? "bg-up/50"
-                              : "bg-down/50"
-                        }`}
-                      />
-                    )}
-                    <span className="text-[11px] tabular-nums text-faint">{fmtQuoteTime(g.indices[0].time).slice(11)}</span>
+                    {marketLive && <span title="交易中" className="live-dot h-2 w-2 flex-none rounded-full bg-muted" />}
+                    <span className="text-[11px] tabular-nums text-faint" title={"行情源时间 " + headerQuote.time}>
+                      {quoteTime}
+                    </span>
                   </span>
                 )}
               </div>
@@ -319,8 +314,8 @@ export default function WatchlistView({ ownerId, initialSymbol, initialNow, reco
                   </div>
                 ) : (
                   g.indices.map((idx) => {
-                    const hasData = idx.latest !== null;
-                    const up = (idx.changePct ?? 0) >= 0;
+                    const change = idx.latest != null && idx.changePct != null ? idx.changePct : null;
+                    const moveColor = change == null ? "" : change >= 0 ? "text-up" : "text-down";
                     return (
                       <div key={idx.name} className="rounded-[12px] bg-bg-gray px-3.5 py-3">
                         <div className="flex items-center justify-between gap-2">
@@ -338,16 +333,16 @@ export default function WatchlistView({ ownerId, initialSymbol, initialNow, reco
                               {idx.extra}
                             </span>
                           )}
-                          <span className={`flex-none text-xs font-bold tabular-nums ${hasData ? (up ? "text-up" : "text-down") : "text-faint"}`}>
-                            {hasData ? `${up ? "+" : ""}${fmtPct((idx.changePct ?? 0) / 100)}` : "暂无数据"}
+                          <span className={`flex-none text-xs font-bold tabular-nums ${moveColor || "text-faint"}`}>
+                            {change == null ? "—" : `${change > 0 ? "+" : ""}${fmtPct(change / 100)}`}
                           </span>
                         </div>
                         <div className="mt-1 flex items-baseline justify-between gap-2">
-                          <b className={`text-[17px] font-extrabold tabular-nums ${hasData ? (up ? "text-up" : "text-down") : "text-faint"}`}>
-                            {hasData ? fmtNum(idx.latest as number) : "—"}
+                          <b className={`text-[17px] font-extrabold tabular-nums ${moveColor || (idx.latest != null ? "text-ink" : "text-faint")}`}>
+                            {fmtNum(idx.latest ?? "")}
                           </b>
                           <span className="text-[11px] text-faint">
-                            {hasData ? `开盘 ${fmtNum(idx.open as number)}` : "开盘 —"}
+                            开盘 {fmtNum(idx.open ?? "")}
                           </span>
                         </div>
                       </div>

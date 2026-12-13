@@ -38,9 +38,9 @@ window.fetch=async(input,init={})=>{
  if(url.pathname==='/api/fire/indices/demand')return new Promise(()=>{});
  if(method!=='GET')throw Error('Fixture forbids writes: '+method+' '+url.pathname);
  if(url.pathname==='/api/indices')return Response.json({groups:[
-  ['US','美股',['道琼斯','标普500','纳斯达克']],['HK','港股',['恒生']],['CN','A股',['上证','深证']],
+  ['US','美股',['道琼斯','标普500','纳斯达克']],['HK','港股',['恒生','恒生科技指数']],['CN','A股',['上证','深证']],
   ['JP','日股',['日经']],['KR','韩股',['KOSPI']],['SG','新加坡',['海峡时报']]
- ].map(([market,label,names])=>({market,label,flag:'',open:true,indices:names.map(name=>({name,open:1,latest:2,changePct:1,time:'2026-12-11T14:00:00Z'}))}))});
+ ].map(([market,label,names])=>({market,label,flag:'',open:market==='HK'?null:true,indices:names.map(name=>({name,open:1,latest:2,changePct:name==='恒生科技指数'?null:1,time:'2026-12-11T14:00:00Z'}))}))});
  if(url.pathname==='/api/cards'){
   if(!state.cardAsked){state.cardAsked=true;return new Promise(resolve=>{state.releaseCards=()=>resolve(Response.json({error:'temporary'},{status:503}));});}
   return Response.json({sourceState:'available',regions:[{label:'中国',banks:[{name:'示例银行',englishName:'',country:'中国',folder:'Fixture',cards:[{name:'示例卡面',type:'借记卡',file:'test.svg'}]}]}],holdings:[],typeOrder:['借记卡'],amounts:[],tags:{},details:{},covers:{},customCards:[],firstSeen:{},nowMs:Date.now()});
@@ -141,8 +141,13 @@ const workspaceMock = `import {createContext,useCallback,useContext,useMemo} fro
   for(const label of ['日股','韩股','新加坡'])assert.equal(await cards.filter({hasText:label}).count(),0);
   const frames=await Promise.all([0,1,2].map(index=>cards.nth(index).boundingBox()));
   assert(frames.every(frame=>frame && frame.y===frames[0].y),'desktop places the three index cards on one row');
-  assert(frames[0].height>frames[1].height,'shorter index cards keep their natural height');
-  console.log('PASS watchlist filters legacy extra markets and renders quotes while demand is pending');
+  assert(frames.every(frame=>frame.height===frames[0].height),'desktop aligns the bottoms of the three cards');
+  const hkCard=cards.filter({hasText:'港股'});
+  assert.equal(await hkCard.getByText('恒生科技指数',{exact:true}).count(),1);
+  assert.equal(await hkCard.getByText('12-11 14:00',{exact:true}).count(),1);
+  assert.equal(await hkCard.getByText('—',{exact:true}).count(),1,'unknown change is an absent value');
+  assert.equal(await hkCard.getByTitle('交易中').count(),0,'unknown session cannot show a live indicator');
+  console.log('PASS watchlist keeps all three markets aligned, shows source dates and renders quotes while demand is pending');
   await page.goto(base+'/?view=cards');
   await page.getByText('正在读取卡面',{exact:true}).waitFor();
   assert.equal(await page.getByText('还没有卡面素材',{exact:true}).count(),0);

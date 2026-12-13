@@ -280,8 +280,8 @@ async def test_web_app_and_ticker_share_typed_index_facts_and_reads_never_collec
             market,code=symbol(query).split('.',1)
             row={'f12':code,'f13':int(market),'f2':123.45 if query.instrument=='index' else 9.87,'f3':1.25,'f17':120,'f124':int(time.time())}
             return json.dumps({'rc':0,'data':{'diff':[row]}}).encode(),'http_response_body'
-    assert await schedule(authority)==9
-    for _ in range(9):
+    assert await schedule(authority)==len(INDEXES)
+    for _ in INDEXES:
         task=await claim(authority.db,uuid4(),kind='market.latest');assert task
         assert await execute(authority,task,Source())=='observed'
     presentation=[{'key':'dji','market':'US','secid':'100.DJIA','label':'道琼斯指数'}]
@@ -302,6 +302,9 @@ async def test_web_app_and_ticker_share_typed_index_facts_and_reads_never_collec
     assert first['latest']==ticker.json()['items'][0]['price']==123.45
     assert first['sourceRevision']==ticker.json()['items'][0]['sourceRevision']
     assert first['time']==ticker.json()['items'][0]['observedAt']
+    hk = next(group for group in web.json()['groups'] if group['market'] == 'HK')
+    assert [(row['name'], row['latest']) for row in hk['indices']] == [('恒生指数', 123.45), ('恒生科技指数', 123.45)]
+    assert provider_index('HK','HSTECH','eastmoney') == '124.HSTECH'
     assert web.json()['coverage']['observedCount']==len(INDEXES) and web.json()['coverage']['complete'] is True
     assert all(g['open'] is None for g in web.json()['groups']),'a quote does not prove a trading calendar status'
     async with app.state.db.connection() as conn:

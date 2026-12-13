@@ -7,6 +7,7 @@ INDEXES = {
     'spx': ('US', 'SPX', '^GSPC', '100.SPX'),
     'ndx': ('US', 'IXIC', '^IXIC', '100.NDX'),
     'hsi': ('HK', 'HSI', '^HSI', '100.HSI'),
+    'hstech': ('HK', 'HSTECH', 'HSTECH.HK', '124.HSTECH'),
     'sse': ('CN', '000001', '000001.SS', '1.000001'),
     'szse': ('CN', '399001', '399001.SZ', '0.399001'),
     'n225': ('JP', 'N225', '^N225', '100.N225'),
