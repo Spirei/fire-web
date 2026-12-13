@@ -11,6 +11,7 @@ import type { StockRecord } from "@/lib/types";
 import { ensureStockIcons, useAssetIcons } from "@/lib/useAssetIcons";
 import { pickStockIcon } from "@/lib/stockIconKey";
 import MarketIcon from "@/components/MarketIcon";
+import SafeAssetImage from "@/components/SafeAssetImage";
 import { usePersistedState } from "@/lib/usePersistedState";
 
 interface EarnRow {
@@ -213,52 +214,18 @@ function PillGroup({
   );
 }
 
-const LOGO_BASE = "https://g.foolcdn.com/art/companylogos/square/";
-const PARQET_BASE = "https://assets.parqet.com/logos/symbol/";
-
-function logoUrl(symbol: string, market: string, usBase: string, cnBase: string): string {
-  if (market === "CN") {
-    const c = symbol.trim().toUpperCase();
-    const ex = /^6/.test(c) ? "SS" : /^[03]/.test(c) ? "SZ" : "";
-    return ex ? `${cnBase}${c}.${ex}` : "";
-  }
-  const clean = symbol.replace(/[.^/]/g, "").toUpperCase();
-  return clean ? `${usBase}${clean}.png` : "";
-}
-
-function Fireo({
-  symbol,
-  name,
-  market = "US",
-  className,
-  usBase = LOGO_BASE,
-  cnBase = PARQET_BASE
-}: {
-  symbol: string;
-  name: string;
-  market?: string;
-  className?: string;
-  usBase?: string;
-  cnBase?: string;
-}) {
-  const [err, setErr] = useState(false);
-  const { stockIcons } = useAssetIcons(["stock"]);
-  const url = logoUrl(symbol, market, usBase, cnBase);
-  const custom = pickStockIcon(stockIcons, market, symbol);
-  if (err || (!custom && !url)) {
-    return (
-      <span className={`${className} flex items-center justify-center rounded-full bg-brand-light text-[11px] font-bold text-brand-deep`}>
-        {(name || symbol).trim().slice(0, 1).toUpperCase()}
-      </span>
-    );
-  }
+function EarningsStockLogo({ name, src, className }: { name: string; src?: string; className: string }) {
   return (
-    <img
-      src={custom || url}
-      alt=""
+    <SafeAssetImage
+      src={src}
       loading="lazy"
-      onError={() => setErr(true)}
+      showFallbackWhileLoading={false}
       className={`${className} rounded-full bg-bg-gray object-cover`}
+      fallback={
+        <span className={`${className} grid place-items-center rounded-full bg-brand-light text-[11px] font-bold text-brand-deep`}>
+          {name.trim().slice(0, 1).toUpperCase()}
+        </span>
+      }
     />
   );
 }
@@ -267,7 +234,7 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
   const [months, setMonths] = useState<Record<string, EarnRow[] | null>>({});
   const [readErrors, setReadErrors] = useState<Record<string,string>>({});
   const [readAttempt, setReadAttempt] = useState(0);
-  const [logoBases, setLogoBases] = useState<{ us: string; cn: string } | null>(null);
+  const { stockIcons } = useAssetIcons(["stock"]);
   const [timeKey, setTimeKey] = usePersistedState<TimeKey>("fire:earnings-time", "all");
   const [capKey, setCapKey] = usePersistedState<CapKey | CapKeyCN>("fire:earnings-cap", "all");
   const canUseWorkspaceUrl = useWorkspaceLocationGuard();
@@ -360,10 +327,6 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
       .then((data) => {
         if (cancelled) return;
         if (data?.settings) {
-          setLogoBases({
-            us: data.settings.usLogoApiUrl || LOGO_BASE,
-            cn: data.settings.cnLogoApiUrl || PARQET_BASE
-          });
           if (Array.isArray(data.settings.assetMarketOrder)) {
             const valid = (data.settings.assetMarketOrder as string[]).filter((k) => MARKETS.some((m) => m.key === k)) as MarketKey[];
             if (valid.length > 0) setMarketOrder(valid);
@@ -808,7 +771,7 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
                         {cell.rows.map((row) => (
                           <span data-earnings-row key={row.symbol} className="flex min-w-0 items-center gap-1 overflow-hidden text-[10px] font-medium leading-[1.3] text-ink-2 sm:text-[10.5px]">
                             <span data-earnings-logo className="flex h-3.5 w-3.5 flex-none overflow-hidden rounded-full">
-                              <Fireo symbol={row.symbol} name={row.nameZh || row.name} market={row.market} usBase={logoBases?.us} cnBase={logoBases?.cn} className="h-3.5 w-3.5 flex-none" />
+                              <EarningsStockLogo name={row.nameZh || row.name || row.symbol} src={pickStockIcon(stockIcons, row.market, row.symbol)} className="h-3.5 w-3.5 flex-none" />
                             </span>
                             <span data-earnings-name className="min-w-0 flex-1 truncate">{row.nameZh || row.name}</span>
                             <span data-earnings-dot className={`ml-auto h-1.5 w-1.5 flex-none rounded-full ${TIME_DOT[timeKind(row.time)]}`} />
@@ -833,7 +796,7 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
                             {cell.rows.map((row) => (
                               <div key={row.symbol} className="flex items-center justify-between gap-1 rounded-md px-1 py-0.5 transition-colors duration-200 hover:bg-brand-hover">
                                 <div className="flex min-w-0 items-center gap-1">
-                                  <Fireo symbol={row.symbol} name={row.nameZh || row.name} market={row.market} usBase={logoBases?.us} cnBase={logoBases?.cn} className="h-4 w-4" />
+                                  <EarningsStockLogo name={row.nameZh || row.name || row.symbol} src={pickStockIcon(stockIcons, row.market, row.symbol)} className="h-4 w-4" />
                                   <div className="min-w-0 leading-[1.2]">
                                     <div className="truncate text-[10px] font-semibold text-ink">{row.nameZh || row.name}</div>
                                     <div className="truncate text-[9px] text-faint">
@@ -903,7 +866,7 @@ export default function EarningsCalendarView({ records = [], canManage = false, 
                         className="earnings-result-row grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-edge px-4 py-2 transition-colors duration-200 last:border-b-0 hover:bg-brand-hover/40 dark:border-[#2a2f3a] dark:hover:bg-white/5 md:grid-cols-[minmax(0,420px)_112px_80px_112px] md:gap-4 lg:grid-cols-[minmax(0,420px)_112px_80px_112px_112px]"
                       >
                         <div className="flex min-w-0 items-center gap-3">
-                          <Fireo symbol={row.symbol} name={row.nameZh || row.name} market={row.market} usBase={logoBases?.us} cnBase={logoBases?.cn} className="h-9 w-9" />
+                          <EarningsStockLogo name={row.nameZh || row.name || row.symbol} src={pickStockIcon(stockIcons, row.market, row.symbol)} className="h-9 w-9" />
                           <div className="min-w-0 leading-[1.35]">
                             <div className="truncate text-sm font-semibold text-ink">{row.nameZh || row.name}</div>
                             <div className="text-xs text-muted">

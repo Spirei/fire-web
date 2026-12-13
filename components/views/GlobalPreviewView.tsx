@@ -30,7 +30,6 @@ interface TopAsset extends RankedAsset {
   marketCap: number;
   price: number | null;
   changePct: number | null;
-  logo: string;
 }
 
 type MarketCapSnapshot = { items: TopAsset[]; at: number; changes: (number | null)[]; comparedAt?: number };
@@ -162,8 +161,7 @@ const MiniKline = memo(function MiniKline({ market, code, active }: { market: st
 
 // ---------- Logo（素材库优先，404 自动回退首字母） ----------
 function AssetLogo({ item, custom }: { item: TopAsset; custom?: string }) {
-  const src = custom || item.logo;
-  return <SafeAssetImage src={src} loading="lazy" className="h-8 w-8 rounded-full object-cover" fallback={
+  return <SafeAssetImage src={custom} showFallbackWhileLoading={false} loading="lazy" className="h-8 w-8 rounded-full object-cover" fallback={
       <span className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-brand-light text-xs font-bold text-brand-deep">
         {zhName(item).slice(0, 1)}
       </span>

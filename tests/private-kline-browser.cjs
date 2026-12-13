@@ -119,7 +119,11 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
     const fixtureIcon =
       "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'%3E%3Ccircle cx='15' cy='15' r='14' fill='%23765bd6'/%3E%3C/svg%3E";
     const deployments = items.map((i) => ({ ...i, type: "stock", url: icons[i.code] || fixtureIcon }));
-    const brokerAssets = ["富途证券", "东方财富"].map((name) => ({ type: "broker", name, url: fixtureIcon }));
+    const brokerAssets = ["富途证券", "东方财富", "雅虎行情"].map((name) => ({
+      type: "broker",
+      name,
+      url: fixtureIcon,
+    }));
     let member = false,
       seriesHold,
       rankFailure = "";
@@ -259,7 +263,7 @@ createRoot(document.querySelector("main")).render(location.search ? <Ranking pag
     assert.equal(await page.getByRole("dialog").count(), 0, "archive opens as the workspace itself");
     await page.getByText("市场覆盖").waitFor();
     const sources = page.locator('section[aria-label="行情源"]');
-    for (const name of ["富途", "腾讯", "东方财富"]) {
+    for (const name of ["富途", "腾讯", "东方财富", "Yahoo"]) {
       const logo = sources
         .locator("div")
         .filter({ has: page.getByText(name, { exact: true }) })

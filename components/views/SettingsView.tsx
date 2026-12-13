@@ -167,14 +167,14 @@ function defaultAnchorFor(sub: SubKey): string {
 const SETTINGS_CATEGORIES = [
   { key: "account", label: "账号与安全", icon: "account", desc: "管理个人资料、密码和登录方式。", anchors: ["profile", "password", "totp", "passkeys", "authorizations", "passkey-config"] },
   { key: "website", label: "外观与网站", icon: "website", desc: "设置网站形象、配色与首页内容。", anchors: ["palette", "info", "appearance", "ticker", "nav", "app-nav", "mobile-nav"] },
-  { key: "investing", label: "投资与行情", icon: "stocks", desc: "管理券商、行情来源与金额显示。", anchors: ["groups", "market-badges", "currency-display", "trade", "quote-sources", "sources", "source-reports", "source-icons", "source-content"] },
+  { key: "investing", label: "投资与行情", icon: "stocks", desc: "管理券商、行情来源与金额显示。", anchors: ["groups", "market-badges", "currency-display", "trade", "quote-sources", "sources", "source-reports", "source-content"] },
   { key: "services", label: "功能与模型", icon: "model", desc: "配置模型服务与内容更新。", anchors: ["translation", "trading-square"] },
   { key: "social", label: "通知与配置", icon: "social", desc: "配置企业微信、Telegram、飞书、QQ、Discord、WebPush 和邮件。", anchors: ["wechat", "telegram", "feishu", "qq", "discord", "webpush", "mail", "mail-templates"] },
   { key: "system", label: "数据与系统", icon: "data", desc: "管理备份、定时任务和账户数据。", anchors: ["cron", "backups", "danger", "delete-account"] },
   { key: "developer", label: "开发与关于", icon: "api", desc: "查看接口文档、版本与技术信息。", anchors: ["api", "about"] }
 ];
 const SETTINGS_ANCHORS = SETTINGS_SEARCH_INDEX.map((item) => item.anchor);
-const SOURCE_DETAIL_ANCHORS = new Set(["sources", "source-reports", "source-icons", "source-content"]);
+const SOURCE_DETAIL_ANCHORS = new Set(["sources", "source-reports", "source-content"]);
 const EDITABLE_DETAIL_ANCHORS = new Set(["info","appearance", "ticker", "nav", "app-nav", "groups", "market-badges", ...SOURCE_DETAIL_ANCHORS, "translation", "trade", "profile", "trading-square"]);
 
 function persistSettingsAnchor(sub: SubKey, anchor: string): boolean {
@@ -591,7 +591,7 @@ function ModelProviderIcon({ provider, icon, className = "h-10 w-10" }: { provid
 
 // 股票来源接口的卡片元数据（顺序即展示顺序）
 const SOURCE_FIELDS: {
-  key: "quoteApiUrl" | "searchApiUrl" | "chartApiUrl" | "currencyApiUrl" | "earningsApiUrl" | "cnEarningsApiUrl" | "hkEarningsApiUrl" | "usLogoApiUrl" | "cnLogoApiUrl" | "trumpArchiveApiUrl" | "translationApiUrl" | "deepseekApiUrl" | "deepseekModel" | "deepseekApiKey" | "translationProvider";
+  key: "quoteApiUrl" | "searchApiUrl" | "chartApiUrl" | "currencyApiUrl" | "earningsApiUrl" | "cnEarningsApiUrl" | "hkEarningsApiUrl" | "trumpArchiveApiUrl" | "translationApiUrl" | "deepseekApiUrl" | "deepseekModel" | "deepseekApiKey" | "translationProvider";
   name: string;
   desc: string;
   placeholder: string;
@@ -604,8 +604,6 @@ const SOURCE_FIELDS: {
   { key: "earningsApiUrl", name: "美股财报", desc: "直接拼接日期 YYYY-MM-DD", placeholder: "https://api.nasdaq.com/api/calendar/earnings?date=", icon: "cal" },
   { key: "cnEarningsApiUrl", name: "A股财报", desc: "东方财富预约披露，自动拼接报表参数", placeholder: "https://datacenter.eastmoney.com/securities/api/data/v1/get", icon: "cn" },
   { key: "hkEarningsApiUrl", name: "港股财报", desc: "雪球财报日历（需配置雪球 Cookie），按 begin_date / end_date 取整月", placeholder: "https://stock.xueqiu.com/v5/stock/screener/earnings_calendar/hk/list.json", icon: "hk" },
-  { key: "usLogoApiUrl", name: "美股公司图标", desc: "直接拼接代码 .png", placeholder: "https://g.foolcdn.com/art/companylogos/square/", icon: "us" },
-  { key: "cnLogoApiUrl", name: "A股公司图标", desc: "自动拼接 代码.SS / 代码.SZ", placeholder: "https://assets.parqet.com/logos/symbol/", icon: "logo" },
   { key: "trumpArchiveApiUrl", name: "特朗普平台归档", desc: "交易广场公开动态来源", placeholder: "https://trumpstruth.org/", icon: "trump" },
   { key: "translationProvider", name: "翻译提供商", desc: "mymemory / deepseek / openai-compatible", placeholder: "deepseek", icon: "translate" },
   { key: "translationApiUrl", name: "动态翻译接口", desc: "免费或自建翻译接口", placeholder: "https://api.mymemory.translated.net/get", icon: "translate" },
@@ -617,7 +615,6 @@ const SOURCE_FIELDS: {
 const SOURCE_SECTIONS = [
   { id: "sources", icon: "plug", title: "行情与汇率接口", desc: "实时行情、搜索、分时走势与汇率换算", keys: ["quoteApiUrl", "searchApiUrl", "chartApiUrl", "currencyApiUrl"] },
   { id: "source-reports", icon: "source-reports", title: "财报接口", desc: "美股、A 股与港股财报日历数据源", keys: ["earningsApiUrl", "cnEarningsApiUrl", "hkEarningsApiUrl"] },
-  { id: "source-icons", icon: "source-icons", title: "公司图标接口", desc: "美股与 A 股公司图标数据源", keys: ["usLogoApiUrl", "cnLogoApiUrl"] },
   { id: "source-content", icon: "source-content", title: "公开内容接口", desc: "原公开动态与翻译数据源", keys: ["trumpArchiveApiUrl", "translationApiUrl"] }
 ] as const;
 
