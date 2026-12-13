@@ -590,6 +590,8 @@ def create_app(settings: Settings | None = None):
     from .market_source_tests import mount as mount_market_source_tests
     from .fire_current_web import member as fire_web_member
     mount_market_source_tests(app, settings, app.state.market_authority, _market_transport, fire_web_member)
+    from .kline_api import mount as mount_kline
+    mount_kline(app, settings, app.state.market_authority, fire_web_member, _market_transport)
     # Fixed cash collection routes precede the broker account-id route.
     from .legacy_cash_assets import mount_legacy_cash_assets
     mount_legacy_cash_assets(app, rate_limit)

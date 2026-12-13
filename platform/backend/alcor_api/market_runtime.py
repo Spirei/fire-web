@@ -134,6 +134,8 @@ async def loop(db, stop, current=lambda: True):
     from .portfolio_latest import loop as held_loop
     held = asyncio.create_task(held_loop(authority, stop, current))
     historical = asyncio.create_task(history_lane())
+    from .kline_worker import loop as archive_loop
+    archive = asyncio.create_task(archive_loop(authority, stop, current))
     try:
         while not stop.is_set():
             progressed = False
@@ -151,5 +153,6 @@ async def loop(db, stop, current=lambda: True):
     finally:
         held.cancel()
         historical.cancel()
-        await asyncio.gather(historical, held, return_exceptions=True)
+        archive.cancel()
+        await asyncio.gather(historical, held, archive, return_exceptions=True)
         await transport.close()

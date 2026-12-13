@@ -497,6 +497,26 @@
       "owner": "platform"
     },
     {
+      "path": "/api/fire/kline-archive",
+      "method": "GET",
+      "owner": "platform"
+    },
+    {
+      "path": "/api/fire/kline-archive",
+      "method": "POST",
+      "owner": "platform"
+    },
+    {
+      "path": "/api/fire/kline-archive/compare",
+      "method": "POST",
+      "owner": "platform"
+    },
+    {
+      "path": "/api/fire/kline-archive/series",
+      "method": "GET",
+      "owner": "platform"
+    },
+    {
       "path": "/api/fire/session",
       "method": "GET",
       "owner": "platform"

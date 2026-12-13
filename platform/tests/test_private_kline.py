@@ -1,0 +1,415 @@
+"""Local PG and synthetic SDK only. No real upstream data or credentials."""
+
+# ruff: noqa: F811  (shared pytest web fixture)
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from alcor_api.kline_archive import choose_interval, floor_day, in_slot, sessions
+from alcor_api.kline_directory import parse
+from alcor_api.kline_worker import tick
+from alcor_api.market_authority import Policy
+from alcor_api.market_calendar import Calendars
+from alcor_api.market_worker import claim, execute, schedule
+from test_legacy_site_settings import legacy  # noqa: F401
+
+URL = "/api/fire/kline-archive"
+AT = datetime(2026, 12, 12, 0, 40, tzinfo=UTC)
+
+
+class Synthetic:
+    fixture = True
+
+    def __init__(self):
+        self.calls = []
+        self.left = 80
+
+    async def diagnostic(self, policy, action):
+        assert action == "futu.quota"
+        return {"historyKl": {"used_quota": 20, "remain_quota": self.left}}
+
+    async def read(self, policy, query, cursor):
+        self.calls.append(query)
+        records = [
+            {
+                "code": "US.TEST",
+                "time_key": d + " 00:00:00",
+                "open": 10,
+                "high": 12,
+                "low": 9,
+                "close": 11,
+                "volume": 10,
+            }
+            for d in ("2026-12-09", "2026-12-11")
+            if query.start <= d <= query.through
+        ]
+        return json.dumps(
+            {"records": records, "nextCursor": None}
+        ).encode(), "sdk_json_representation_not_wire_bytes"
+
+
+async def configure(app, admin, client, legacy):
+    a = app.state.market_authority
+    a.policy_provider = None
+    a.clock = lambda: AT
+    a.policies = (
+        Policy(
+            "isolated",
+            "futu",
+            "futu-sdk-records-v1",
+            "fixture",
+            "f" * 64,
+            admin,
+            "test",
+            ("bars.day", "futu.quota"),
+            ("US", "HK", "CN"),
+            True,
+        ),
+    )
+    await Calendars(a.db).ensure_builtin()
+    cfg = await client.post("/api/market/sources", json={"request_id": str(uuid4()), "policy_id": "isolated"})
+    assert cfg.status_code == 200, cfg.text
+    rev = cfg.json()["revision"]
+    resp = await legacy.get(URL)
+    assert resp.status_code == 200, resp.text
+    meta = resp.json()
+    assert meta["config"]["dailyLimit"] is None
+    assert meta["sourceRevision"] == rev and not meta["config"]["enabled"]
+    payload = dict(action="save", revision=0, requestId=str(uuid4()), sourceRevision=rev, **meta["config"])
+    payload.update(enabled=True, expandCatalog=False)
+    res = await legacy.post(URL, json=payload)
+    assert res.status_code == 200, res.text
+    assert (await legacy.post(URL, json=payload)).json() == res.json()
+    assert (await legacy.post(URL, json={**payload, "dailyLimit": 9})).status_code == 409
+    ask = {
+        "action": "request",
+        "revision": 1,
+        "requestId": str(uuid4()),
+        "sourceRevision": rev,
+        "market": "US",
+        "code": "TEST",
+    }
+    assert (await legacy.post(URL, json=ask)).status_code == 200
+    return a, rev, payload
+
+
+async def test_archive_worker_routes_and_privacy(app, admin, client, legacy):
+    a, rev, payload = await configure(app, admin, client, legacy)
+    fake = Synthetic()
+    assert (await legacy.get(URL, headers={"x-alcor-expected-account": "someone-else"})).status_code == 403
+    assert (await legacy.get(URL, headers={"authorization": "Bearer not-web"})).status_code == 403
+    assert await tick(a, fake) == "check_quota"
+    a.clock = lambda: AT + timedelta(seconds=5)
+    assert await tick(a, fake) == "running"
+    assert await tick(a, fake) == "idle"
+    assert await schedule(a) == 1
+    task = await claim(a.db, uuid4(), kind="market.history")
+    assert await execute(a, task, fake) == "complete"
+    assert len(fake.calls) == 1
+    a.clock = lambda: AT + timedelta(seconds=15)
+    await tick(a, fake)
+    res = await legacy.get(URL)
+    assert res.status_code == 200, res.text
+    assert "no-store" in res.headers["cache-control"]
+    assert res.json()["issues"][0]["code"] == "TEST"
+    item = res.json()["items"][0]
+    assert item["day_count"] == 2 and item["gaps"] == ["2026-12-10"], item
+    for period, count in (("day", 2), ("week", 1), ("month", 1), ("year", 1)):
+        result = await legacy.get(
+            URL + "/series", params={"market": "US", "code": "TEST", "period": period, "source": rev}
+        )
+        assert result.status_code == 200, result.text
+        series = result.json()
+        assert len(series["bars"]) == count and series["count"] == 2
+        assert series["bars"][0]["c"] == 11
+    assert len(fake.calls) == 1
+    from datetime import date
+
+    from alcor_api.kline_archive import daily, reusable_stream
+
+    async with a.db.connection() as conn:
+        # A narrower closed-day request reuses the same stream. An earlier gap cannot be hidden.
+        end = date(2026, 12, 11)
+        assert await reusable_stream(conn, admin, rev, daily("US", "TEST", end, end), 1, AT)
+        assert not await reusable_stream(conn, admin, rev, daily("US", "TEST", date(2026, 12, 9), end), 2, AT)
+    pause = {**payload, "revision": 1, "enabled": False, "requestId": str(uuid4())}
+    assert (await legacy.post(URL, json=pause)).status_code == 200
+    assert await tick(a, fake) == "idle"
+    assert await schedule(a) == 0
+    revoked = await client.request("DELETE", "/api/market/sources/" + rev, json={"request_id": str(uuid4())})
+    assert revoked.status_code == 200
+    assert (await legacy.get(URL)).json()["items"] == []
+    assert (
+        await legacy.get(URL + "/series", params={"market": "US", "code": "TEST", "source": rev})
+    ).status_code == 403
+
+
+async def test_quota_and_calendar(app, admin, client, legacy):
+    a, _rev, _payload = await configure(app, admin, client, legacy)
+    fake = Synthetic()
+    fake.left = 1
+    assert await tick(a, fake) == "check_quota"
+    a.clock = lambda: AT + timedelta(seconds=3)
+    assert await tick(a, fake) == "reserved"
+    assert await schedule(a) == 0 and not fake.calls
+    async with a.db.connection() as conn:
+        days = await sessions(conn, "US", AT)
+    end = next(iter(days))
+    summary = end, end, end, 1, []
+    assert choose_interval(days, summary, [], AT, deep=False) == (None, "current")
+    first, why = choose_interval(days, summary, [], AT, deep=True)
+    assert why == "early" and first[0] == floor_day(end)
+    following, _ = choose_interval(
+        days,
+        (first[0], end, end, 20, []),
+        [{"lo": first[0], "hi": first[1], "created_at": AT}],
+        AT,
+        deep=True,
+    )
+    assert following[0] == first[1] + timedelta(days=1)
+
+
+def test_directory_roundtrip_and_cross_midnight():
+    rows = parse(
+        "HK", [["HK.00700", "示例", "555"], ["HK.00700", "示例", "555"], ["US.SKIP", "别的市场", "888"]]
+    )
+    assert len(rows) == 1 and rows[0]["code"] == "00700"
+    plan = {"start_minute": 1430, "duration": 35}
+    assert in_slot(plan, datetime(2026, 12, 12, 16, 3, tzinfo=UTC))
+    assert not in_slot(plan, datetime(2026, 12, 12, 16, 25, tzinfo=UTC))
+
+
+async def test_comparison_is_transient(app, admin, client, legacy, monkeypatch):
+    from alcor_api.market_transport import Transport
+    from alcor_api.market_yahoo_history import VERSION
+
+    a, rev, _ = await configure(app, admin, client, legacy)
+    fake = Synthetic()
+    await tick(a, fake)
+    a.clock = lambda: AT + timedelta(seconds=5)
+    await tick(a, fake)
+    assert await schedule(a) == 1
+    assert await execute(a, await claim(a.db, uuid4(), kind="market.history"), fake) == "complete"
+    info = {"market": "US", "code": "TEST", "source": rev, "year": 2026}
+    assert (await legacy.post(URL + "/compare", json=info)).status_code == 409
+    a.policies += (
+        Policy("ref", "yahoo", VERSION, "reference", "b" * 64, admin, "test", ("bars.day",), ("US",), True),
+    )
+    cfg = await client.post("/api/market/sources", json={"request_id": str(uuid4()), "policy_id": "ref"})
+    assert cfg.status_code == 200, cfg.text
+    calls = []
+
+    async def reference(self, policy, query, cursor):
+        assert policy.source == "yahoo" and query.code == "TEST" and cursor is None
+        calls.append(1)
+        quotes = {"open": [3, 3], "high": [5, 5], "low": [1, 1], "close": [4, 4]}
+        return json.dumps(
+            {
+                "chart": {
+                    "error": None,
+                    "result": [
+                        {
+                            "meta": {"symbol": "TEST", "instrumentType": "EQUITY", "currency": "USD"},
+                            "timestamp": [
+                                int(datetime(2026, 12, d, 15, tzinfo=UTC).timestamp()) for d in (9, 10)
+                            ],
+                            "indicators": {"quote": [quotes]},
+                        }
+                    ],
+                }
+            }
+        ).encode(), "http_response_body"
+
+    monkeypatch.setattr(Transport, "read", reference)
+    assert (
+        await legacy.post(URL + "/compare", json=info, headers={"x-alcor-expected-account": "other"})
+    ).status_code == 403
+    res = await legacy.post(URL + "/compare", json=info)
+    assert res.status_code == 200, res.text
+    assert calls == [1] and "no-store" in res.headers["cache-control"]
+    assert res.json() == {
+        "year": 2026,
+        "through": "2026-12-11",
+        "onlyLocal": ["2026-12-11"],
+        "onlyYahoo": ["2026-12-10"],
+    }
+    async with a.db.connection() as conn:
+        facts = await (
+            await conn.execute("SELECT source_revision FROM market_facts WHERE owner_id=%s", (admin,))
+        ).fetchall()
+        assert len(facts) == 2 and all(str(r["source_revision"]) == rev for r in facts)
+        assert (
+            await (
+                await conn.execute(
+                    "SELECT count(*) AS n FROM market_source_pages WHERE owner_id=%s", (admin,)
+                )
+            ).fetchone()
+        )["n"] == 1
+
+
+async def test_directory_and_limits(app, admin, client, legacy, monkeypatch):
+    from alcor_api import kline_directory
+
+    a, _rev, payload = await configure(app, admin, client, legacy)
+    payload.update(revision=1, expandCatalog=True, dailyLimit=0, requestId=str(uuid4()))
+    assert (await legacy.post(URL, json=payload)).status_code == 200
+    calls = []
+
+    async def fetch(t, p, venue):
+        calls.append(venue)
+        return parse(venue, [["US.TEST", "样本", "500", "2003-01-03"], ["US.OTHER", "样本二", "501"]])
+
+    monkeypatch.setattr(kline_directory, "fetch", fetch)
+    fake = Synthetic()
+    assert await tick(a, fake) == "waiting"
+    data = (await legacy.get(URL)).json()
+    assert calls == ["US"] and len(data["items"]) == 2 and not fake.calls
+    assert data["directory"]["US"]["count"] == 2
+    assert (await legacy.get(URL + "?search=test")).json()["items"][0]["listing_day"] == "2003-01-03"
+    assert (await legacy.get(URL + "?search=other")).json()["items"][0]["name"] == "样本二"
+    assert await schedule(a) == 0
+
+
+async def test_new_year_calendar_is_local_to_plan(app, admin, client, legacy, monkeypatch):
+    from alcor_api import kline_directory
+
+    a, rev, _ = await configure(app, admin, client, legacy)
+    fake = Synthetic()
+    now = datetime(2027, 1, 5, 0, 40, tzinfo=UTC)
+    a.clock = lambda: now
+    assert await tick(a, fake) == "calendar_US"
+
+    async def fetch(t, p, m, first, last):
+        assert m == "US" and first < now.date() < last
+        return [now.date() - timedelta(days=1)]
+
+    monkeypatch.setattr(kline_directory, "trading_days", fetch)
+    a.clock = lambda: now + timedelta(seconds=6)
+    assert await tick(a, fake) == "calendar_HK"
+    meta = (await legacy.get(URL)).json()
+    assert meta["markets"][0]["end"] == "2027-01-04" and not meta["markets"][1]["end"]
+    assert not fake.calls
+    async with a.db.connection() as conn:
+        assert not await sessions(conn, "US", now, "other", rev)
+
+
+def test_unchanged_close_reuses_exact_receipt():
+    end = AT.date() - timedelta(days=1)
+    days = {end: AT - timedelta(hours=2)}
+    single = [{"lo": end, "hi": end, "created_at": AT, "point_count": 1}]
+    assert choose_interval(days, (end, end, None, 1, []), single, AT, deep=False) == (None, "current")
+    assert choose_interval(days, (end, end, None, 1, []), [], AT, deep=False) == ((end, end), "close")
+
+
+async def test_logged_in_shared_history_does_not_grant_collection(app, settings, admin, client, legacy):
+    import httpx
+    from alcor_api.cli import create_user
+
+    a, rev, payload = await configure(app, admin, client, legacy)
+    fake = Synthetic()
+    await tick(a, fake)
+    a.clock = lambda: AT + timedelta(seconds=5)
+    await tick(a, fake)
+    assert await schedule(a) == 1
+    assert await execute(a, await claim(a.db, uuid4(), kind="market.history"), fake) == "complete"
+    a.clock = lambda: AT + timedelta(seconds=15)
+    await tick(a, fake)
+    await create_user(settings, "KlineReader", "Synthetic9Pass", role="user")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"origin": "http://testserver"},
+    ) as peer:
+        assert (await peer.get(URL)).status_code == 401
+        query = {"source": rev, "market": "US", "code": "TEST"}
+        assert (await peer.get(URL + "/series", params=query)).status_code == 401
+        assert (
+            await peer.post("/api/auth/login", json={"username": "KlineReader", "password": "Synthetic9Pass"})
+        ).status_code == 200
+        listing = (await peer.get(URL)).json()
+        assert listing["owner"] != admin and listing["canManage"] is False
+        assert listing["sourceRevision"] == rev
+        assert not {"quota", "directory", "config", "markets", "lastRun", "issues"} & listing.keys()
+        assert len(listing["items"]) == 1
+        (total,) = listing["totals"]
+        assert set(total) == {"market", "stored", "bars", "bytes", "last_update"}
+        assert total["stored"] == 1 and total["bytes"] > 0 and total["last_update"]
+        assert not {"priority", "last_attempt", "state", "owner_id"} & listing["items"][0].keys()
+        for period in ("day", "week", "month", "year"):
+            q = {**query, "period": period}
+            received = await peer.get(URL + "/series", params=q)
+            assert received.status_code == 200, received.text
+            public = received.json()
+            assert public["bars"] == (await legacy.get(URL + "/series", params=q)).json()["bars"]
+            assert "priority" not in public["item"] and "no-store" in received.headers["cache-control"]
+        assert (await peer.post(URL, json=payload)).status_code == 403
+        assert (await peer.post(URL + "/compare", json={**query, "year": 2026})).status_code == 403
+        assert (await peer.get(URL + "/series", params={**query, "source": str(uuid4())})).status_code == 403
+        assert (await peer.get(URL + "/series", params={**query, "code": "NOPE"})).status_code == 404
+        assert len(fake.calls) == 1
+        pause = {**payload, "revision": 1, "enabled": False, "requestId": str(uuid4())}
+        assert (await legacy.post(URL, json=pause)).status_code == 200
+        assert (await peer.get(URL + "/series", params=query)).status_code == 200
+        await client.request("DELETE", "/api/market/sources/" + rev, json={"request_id": str(uuid4())})
+        assert not (await peer.get(URL)).json()["items"]
+        assert (await peer.get(URL + "/series", params=query)).status_code == 403
+
+
+def test_adaptive_budget():
+    from alcor_api.kline_archive import daily_budget
+
+    plan = {"quota_at": AT, "quota_left": 160, "reserve": 20, "daily_limit": None}
+    assert daily_budget(plan, 0) == 20
+    assert daily_budget(dict(plan, quota_left=150), 10) == 20
+    assert daily_budget(dict(plan, quota_left=19), 0) == 0
+    assert daily_budget(dict(plan, quota_left=21), 0) == 1
+    assert daily_budget(dict(plan, quota_left=90), 0) == 10
+    assert daily_budget(dict(plan, quota_at=None), 0) is None
+    assert daily_budget(dict(plan, daily_limit=3), 0) == 3
+
+
+def test_listing_hint_never_overrides_actual_history():
+    from datetime import date
+
+    end = date(2026, 12, 11)
+    hint = date(2015, 4, 1)
+    days = {end: AT}
+    window, reason = choose_interval(days, (end, end, end, 1, []), [], AT, deep=True, listing=hint)
+    assert reason == "early" and window[0] == hint
+    # The next page follows the first, instead of starting years before IPO.
+    following, _ = choose_interval(
+        days,
+        (hint, end, end, 2, []),
+        [{"lo": hint, "hi": window[1], "created_at": AT}],
+        AT,
+        deep=True,
+        listing=hint,
+    )
+    assert following[0] == window[1] + timedelta(days=1)
+    older, _ = choose_interval(
+        days, (hint - timedelta(days=1), end, end, 2, []), [], AT, deep=True, listing=hint
+    )
+    assert older[0] == floor_day(end)
+
+
+async def test_budget_changes_after_quota_refresh(app, admin, client, legacy):
+    a, rev, _ = await configure(app, admin, client, legacy)
+    fake = Synthetic()
+    async with a.db.connection() as conn, conn.transaction():
+        await conn.execute(
+            """INSERT INTO kline_items(owner_id,source_revision,market,code,admitted_on,next_due)
+          VALUES (%s,%s,'US','PREVIOUS',%s,%s)""",
+            (admin, rev, AT.date(), AT + timedelta(days=1)),
+        )
+    fake.left = 26
+    assert await tick(a, fake) == "check_quota"
+    a.clock = lambda: AT + timedelta(seconds=4)
+    assert await tick(a, fake) == "waiting"
+    assert (await legacy.get(URL)).json()["quota"]["budget"] == 1
+    assert await schedule(a) == 0
+    fake.left = 160
+    a.clock = lambda: AT + timedelta(minutes=3)
+    assert await tick(a, fake) == "check_quota"
+    a.clock = lambda: AT + timedelta(minutes=3, seconds=4)
+    assert await tick(a, fake) == "running"
+    assert await schedule(a) == 1

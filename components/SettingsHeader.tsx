@@ -5,6 +5,7 @@ import { createContext, useContext } from "react";
 export const SettingsSectionSelection = createContext<{ active: string; anchors: readonly string[] } | null>(null);
 
 const ICON_PATHS: Record<string, React.ReactNode> = {
+  "kline-archive": (<><path d="M5 3v4m0 9v5M12 4v7m0 7v2M19 2v3m0 8v6"/><rect x="3" y="7" width="4" height="9" rx="1"/><rect x="10" y="11" width="4" height="7" rx="1"/><rect x="17" y="5" width="4" height="8" rx="1"/></>),
   "quote-sources": (<><path d="M3 6h7m4 0h7M3 12h3m4 0h11M3 18h11m4 0h3"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></>),
   "backup-recovery": (<><ellipse cx="9" cy="5" rx="6" ry="3"/><path d="M3 5v12c0 1.7 2.7 3 6 3m6-15v7M3 11c0 1.7 2.7 3 6 3"/><path d="M12 18h9m-3-3 3 3-3 3"/></>),
   "profile-home": (<><circle cx="12" cy="12" r="9"/><circle cx="12" cy="9" r="3"/><path d="M5.5 18.3a7 7 0 0 1 13 0"/></>),

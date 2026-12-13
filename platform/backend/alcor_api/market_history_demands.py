@@ -57,6 +57,10 @@ async def prepare(authority,who,request_id,items,days=330,*,minute=False,adjust=
                     break
                 if row['status'] not in ('holiday', 'weekend'):
                     break
+        archive_revision = None
+        if not minute:
+            from .kline_archive import observe
+            archive_revision = await observe(conn, who.id, items, datetime.now(UTC))
         streams=[];unavailable=[]
         for item in items:
             query=Query('price_series' if minute else 'bars',item['market'],item['code'],frame='minute' if minute else 'day',adjust=adjust if not minute and item.get('instrument','equity')=='equity' else 'none',session='ALL' if minute and item['market']=='US' else 'REGULAR',instrument=item.get('instrument','equity'),start=begin.isoformat(),through=end.isoformat()).validate()
@@ -110,7 +114,11 @@ async def prepare(authority,who,request_id,items,days=330,*,minute=False,adjust=
                 not minute and days >= 330 and query.market == 'US' and query.adjust == 'qfq'
                 and source_revision is None
             ) else []
-            if bulk:
+            archive = [v for v in usable if v[0] == archive_revision and v[1].source == 'futu'
+                       and query.instrument == 'equity' and query.adjust == 'none']
+            if archive:
+                usable = archive
+            elif bulk:
                 usable = bulk
             elif existing:
                 usable = [v for v in usable if v[0] == existing['source_revision']]
@@ -121,6 +129,12 @@ async def prepare(authority,who,request_id,items,days=330,*,minute=False,adjust=
             if len(usable)!=1:raise HTTPException(409,'历史来源不唯一，请先核对行情源配置')
             revision,policy=usable[0]
             query=queries[revision]
+            if archive:
+                from .kline_archive import clock, reusable_stream
+                cached = await reusable_stream(conn, who.id, revision, query, days, clock(authority))
+                if cached:
+                    streams.append(str(cached))
+                    continue
             if settled and query.market == 'US' and policy.source == 'futu':
                 historical = replace(query, kind='bars', start=(settled-timedelta(days=1)).isoformat(),
                                      through=settled.isoformat()).validate()

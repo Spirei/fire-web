@@ -8641,9 +8641,10 @@ const V0_1_102_ENTRY: VersionEntry = {
 
 export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ...V0_1_102_ENTRY,
-  version: "v0.1.103", date: "2026-12-13", summary: "扩充券商和市场图标，显示旗帜中文名",
+  version: "v0.1.103", date: "2026-12-13", summary: "新增行情数据库并扩充券商和市场图标",
   software: V0_1_102_ENTRY.software.map(item => ({ ...item, version: "v0.1.103" })),
   changes: [
+    { title: "行情数据库", desc: "登录后可查看美股、港股和 A 股日线与历史缺口，管理员可按富途额度安排补采。", kind: "feature" },
     { title: "素材库图标", desc: "新增 41 家国内券商的高清图标，9 个市场可复用对应旗帜。", kind: "feature" },
     { title: "旗帜中文名", desc: "国家和地区旗帜显示中文名称，保留原代码并支持中文搜索。", kind: "fix" },
   ],
