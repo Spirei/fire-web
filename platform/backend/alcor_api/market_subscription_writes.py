@@ -91,9 +91,15 @@ class Subscriptions:
         return approved[0]
 
     async def fastest_plan(self, conn, who, items, configs, session, instrument):
+        from .market_source_failures import cooldowns_for_demands
         from .market_source_speed import PROVIDERS, read_samples, score
 
         samples = await read_samples(conn, who.id)
+        futu_revisions = [revision for revision, policy in configs if policy.source == "futu"]
+        futu_cooldowns = await cooldowns_for_demands(conn, who.id, futu_revisions, [
+            (item["market"], item["code"], instrument or "equity")
+            for item in items if item["market"] != "ASSET"
+        ])
         rows = await (await conn.execute(
             """SELECT s.query->>'market' AS market,s.query->>'code' AS code,s.query->>'session' AS session,s.source_revision,f.sequence
                  FROM unnest(%s::text[],%s::text[]) AS requested(market,code)
@@ -136,7 +142,11 @@ class Subscriptions:
                 if policy.source in choices:
                     ambiguous.add(policy.source)
                 choices[policy.source] = (revision, score(samples, revision, market, query.session), query.session)
-            ranked = sorted((value for provider, value in choices.items() if provider not in ambiguous),
+            available = {
+                provider: value for provider, value in choices.items()
+                if provider not in ambiguous and (market, code, value[0], value[2]) not in futu_cooldowns
+            }
+            ranked = sorted(available.values(),
                             key=lambda value: (value[1] is None, value[1] or (0, 0), str(value[0])))
             ranked_revisions = [revision for revision, _, _ in ranked]
             stable = next((revision for revision, sample, _ in ranked if sample is not None), None)
@@ -152,6 +162,12 @@ class Subscriptions:
                 cold_budget -= 1
             else:
                 selected = ranked_revisions[:1]
+            # Both batch readers prefer a fresh licensed Futu observation.
+            # Keep requesting it once its cooldown ends, even when the backup
+            # is already serving quotes and wins the measured speed ranking.
+            futu = available.get("futu")
+            if futu is not None and futu[0] not in selected:
+                selected.insert(0, futu[0])
             plan[market, code] = selected
         return plan
 

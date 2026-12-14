@@ -928,6 +928,90 @@ async def test_fastest_visible_quotes_register_independent_approved_sources(mark
     assert invalid.status_code == 400
 
 
+@pytest.mark.parametrize("selection", [
+    {"preferFastSources": True},
+    {"marketSourceOrder": ["futu", "tencent", "eastmoney", "yahoo"]},
+], ids=["automatic", "manual"])
+async def test_batch_requests_retry_futu_with_a_working_backup(market, monkeypatch, selection):
+    from zoneinfo import ZoneInfo
+
+    from alcor_api.market_observation_receipts import observation_bucket
+    from alcor_api.market_tencent_latest import VERSION as tencent_version
+    from f31_settings_candidate.test_tencent_protocol import original as tencent_snapshot
+
+    client, app, authority, transport, _ = market
+    base = authority.policies[0]
+    futu = replace(base, id="recovery-futu", source="futu", source_version="futu-sdk-records-v1")
+    tencent = replace(base, id="recovery-tencent", source="tencent", source_version=tencent_version)
+    authority.policies += (futu, tencent)
+    revisions = {}
+    for policy in (futu, tencent):
+        configured = await client.post("/api/market/sources", json={"request_id": str(uuid4()), "policy_id": policy.id})
+        assert configured.status_code == 200, configured.text
+        revisions[policy.source] = configured.json()["revision"]
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    authority.clock = lambda: now
+    monkeypatch.setattr("alcor_api.legacy_quote_api.requested_session", lambda: "REGULAR")
+    monkeypatch.setattr("alcor_api.market_source_speed.score",
+                        lambda _samples, revision, _market, _session:
+                        (0, 10) if str(revision) == revisions["tencent"] else None)
+    async with app.state.db.connection() as conn:
+        owner = await (await conn.execute("SELECT * FROM users WHERE username='MarketReader'")).fetchone()
+        grant = await issue_grant(conn, owner, "portfolio.read portfolio.write", "Batch recovery fixture")
+
+    futu_outage = True
+
+    async def collect(policy, _query, _cursor):
+        if policy.source == "tencent":
+            return tencent_snapshot((now - timedelta(seconds=3)).isoformat()), "http_response_body_gbk"
+        assert policy.source == "futu"
+        if futu_outage:
+            raise ValueError("synthetic_futu_outage")
+        stamp = now.astimezone(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %H:%M:%S")
+        snapshot = {"records": [{"code": "US.AAPL", "last_price": "341.5", "update_time": stamp}]}
+        return canonical(snapshot).encode(), "sdk_json_representation_not_wire_bytes"
+
+    async def batch():
+        response = await client.post("/api/v2/quotes", json={**body(), **selection}, headers={
+            "authorization": "Bearer " + grant["access_token"],
+            "x-alcor-register-demand": "true",
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["tracking"]["tracked"] is True
+        return response.json()["data"]["quotes"]["known"]
+
+    transport.read = collect
+    await demand(client, revisions["tencent"])
+    assert await schedule(authority) == 1
+    backup_task = await claim(app.state.db, uuid4(), kind="market.latest")
+    assert backup_task and await execute(authority, backup_task, transport) == "observed"
+    assert (await batch())["source"] == "tencent"
+    assert await schedule(authority) == 1  # The ready, faster backup must not exclude Futu.
+    async with app.state.db.connection() as conn:
+        await conn.execute(
+            "UPDATE market_streams SET next_due=clock_timestamp()+interval '5 minutes' WHERE source_revision=%s",
+            (revisions["tencent"],),
+        )
+    failed = await claim(app.state.db, uuid4(), kind="market.latest")
+    assert failed and await execute(authority, failed, transport) == "source_outcome_unknown"
+
+    assert (await batch())["source"] == "tencent"
+    assert await schedule(authority) == 0  # Requests keep the backup warm during the cooldown.
+    async with app.state.db.connection() as conn:
+        await conn.execute("UPDATE tasks SET finished_at=clock_timestamp()-interval '61 seconds' WHERE id=%s",
+                           (failed["id"],))
+    monkeypatch.setattr("alcor_api.market_observation_receipts.observation_bucket",
+                        lambda at: observation_bucket(at + timedelta(seconds=61)))
+    futu_outage = False
+    assert (await batch())["source"] == "tencent"
+    assert await schedule(authority) == 1
+    recovery = await claim(app.state.db, uuid4(), kind="market.latest")
+    assert recovery and await execute(authority, recovery, transport) == "observed"
+    quote = await batch()
+    assert (quote["source"], quote["price"], quote["time"]) == ("futu", 341.5, now.isoformat())
+
+
 async def test_recovery_only_counts_the_last_published_page(quoted):
     from alcor_api.market_source_failures import recent_failed_sources, recent_failed_quote_streams
 

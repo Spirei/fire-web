@@ -8658,7 +8658,7 @@ const V0_1_103_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+export const V0_1_104_ENTRY: VersionEntry = {
   ...V0_1_103_ENTRY,
   version: "v0.1.104", date: "2026-12-14", summary: "补齐证券名称并调整行情数据库布局",
   software: V0_1_103_ENTRY.software.map(item => ({ ...item, version: "v0.1.104" })),
@@ -8671,10 +8671,20 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_104_ENTRY,
+  version: "v0.1.105", date: "2026-12-15", summary: "恢复富途批量行情自动切回",
+  software: V0_1_104_ENTRY.software.map(item => ({ ...item, version: "v0.1.105" })),
+  changes: [
+    { title: "富途批量行情自动恢复", desc: "富途临时失败时使用已有备用报价。冷却结束后恢复采集，收到新的有效富途报价时自动切回。", kind: "fix" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_104_ENTRY,
   V0_1_103_ENTRY,
   V0_1_102_ENTRY,
   V0_1_101_ENTRY,
