@@ -18,7 +18,7 @@ from .fx_provider_parser import unique
 from .passwords import DUMMY_HASH, verify_password
 from .security import COOKIE, Identity, digest, trusted_origin, identity, csrf_token
 from .identity_service import FACTOR_COOKIE, lock_password_login_user
-from .native_app_auth import ACCOUNT_SESSION, SELF_CREDENTIALS, CLIENT, REDIRECT, BASE_SCOPE, SCOPES, authenticate, issue_grant, active_grant, rotate, identity_from_grant, parse_scopes, security_stamp, opaque, remember_consent, consent_descriptor
+from .native_app_auth import ACCOUNT_SESSION, REFRESH_ATTEMPT_HEADER, SELF_CREDENTIALS, CLIENT, REDIRECT, BASE_SCOPE, SCOPES, authenticate, issue_grant, active_grant, rotate, identity_from_grant, parse_scopes, security_stamp, opaque, remember_consent, consent_descriptor
 from . import native_device_approval as device_approval
 
 WEB_COOKIE='fire_session'
@@ -456,6 +456,9 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
     async def native_token_operation(version: int, request: Request, response: Response):
         assert_native_origin(request, settings)
         await budget(request, 'native-token', 60)
+        attempts = request.headers.getlist(REFRESH_ATTEMPT_HEADER)
+        if attempts and (len(attempts) != 1 or not re.fullmatch(r'[A-Za-z0-9_-]{43}', attempts[0])):
+            raise LegacyError(400, 40002, '无效的令牌请求')
         if request.headers.get('content-type', '').startswith('application/x-www-form-urlencoded'):
             raw = await request.body()
             if len(raw) > 8192:
@@ -479,9 +482,10 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
                 if policy is not None and (version != 2 or policy != ACCOUNT_SESSION):
                     raise LegacyError(400, 40002, '无效的令牌请求')
                 result = await rotate(conn, data.get('client_id', ''), data.get('refresh_token', ''),
-                                      account_session=policy == ACCOUNT_SESSION)
+                                      account_session=policy == ACCOUNT_SESSION,
+                                      attempt=attempts[0] if attempts else None)
             elif data.get('grant_type') == 'authorization_code':
-                if 'account_session' in data:
+                if 'account_session' in data or attempts:
                     raise LegacyError(400, 40002, '无效的令牌请求')
                 if data.get('client_id') != CLIENT or data.get('redirect_uri') != REDIRECT or (not re.fullmatch('fac_[A-Za-z0-9_-]{43}', data.get('code', ''))) or (not re.fullmatch('[A-Za-z0-9._~-]{43,128}', data.get('code_verifier', ''))):
                     raise LegacyError(400, 40002, '无效的令牌请求')
@@ -500,6 +504,7 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
                 raise LegacyError(400, 40002, '无效的令牌请求')
         if not result:
             raise LegacyError(401, 40102, '连接凭据无效或已使用')
+        response.headers['Cache-Control'] = 'no-store'
         return result
 
     @app.post('/api/v{version}/auth/token', tags=['legacy-native-identity'])

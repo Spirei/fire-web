@@ -8671,7 +8671,7 @@ export const V0_1_104_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+export const V0_1_105_ENTRY: VersionEntry = {
   ...V0_1_104_ENTRY,
   version: "v0.1.105", date: "2026-12-15", summary: "恢复富途批量行情自动切回，修复历史订单重复识别",
   software: V0_1_104_ENTRY.software.map(item => ({ ...item, version: "v0.1.105" })),
@@ -8681,10 +8681,20 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_105_ENTRY,
+  version: "v0.1.106", date: "2026-12-16", summary: "恢复中断的 App 登录续期",
+  software: V0_1_105_ENTRY.software.map(item => ({ ...item, version: "v0.1.106" })),
+  changes: [
+    { title: "App 登录续期恢复", desc: "续期响应丢失时，App 可用同一次请求取回已签发的令牌，避免因重新提交旧令牌而退出登录。", kind: "fix" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_105_ENTRY,
   V0_1_104_ENTRY,
   V0_1_103_ENTRY,
   V0_1_102_ENTRY,

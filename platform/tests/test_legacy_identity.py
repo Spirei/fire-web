@@ -1,3 +1,4 @@
+import asyncio
 import time
 import copy
 import hashlib
@@ -7,6 +8,8 @@ import pytest
 from psycopg.conninfo import conninfo_to_dict
 from alcor_api.identity_import import import_trial_snapshot
 from alcor_api.native_identity import totp_code
+from alcor_api.native_app_auth import REFRESH_ATTEMPT_HEADER, issue_grant
+from alcor_api.security import digest
 from test_identity_import import snapshot
 
 async def test_trial_copy_preserves_existing_web_session_without_mutating_source(db,settings,client):
@@ -84,6 +87,47 @@ async def test_native_v2_login_has_no_cookie_coupling_and_tokens_rotate_without_
     replay=await client.post('/api/v2/auth/token',data={'grant_type':'refresh_token','client_id':'fire-ios','refresh_token':pair['refresh_token']})
     assert replay.status_code==401
     assert (await client.get('/api/v2/auth/me',headers={'authorization':'Bearer '+next_pair['access_token']})).status_code==401
+
+async def test_native_refresh_recovers_lost_response_without_weakening_reuse_detection(db,settings,client):
+    await prepare(db, settings)
+    async with db.connection() as conn, conn.transaction():
+        user = await (await conn.execute("SELECT * FROM users WHERE id='source-user-001'")).fetchone()
+        original = await issue_grant(conn, user, 'portfolio.read portfolio.write', 'QA iOS')
+
+    async def rotate(pair, proof):
+        return await client.post('/api/app/auth/token', headers={REFRESH_ATTEMPT_HEADER: proof}, json={
+            'grant_type': 'refresh_token', 'client_id': 'fire-ios', 'refresh_token': pair['refresh_token'],
+        })
+
+    attempt = 'a' * 43
+    responses = await asyncio.gather(rotate(original, attempt), rotate(original, attempt))
+    assert [r.status_code for r in responses] == [200, 200]
+    issued, recovered = (r.json()['data'] for r in responses)
+    assert recovered['access_token'] == issued['access_token']
+    assert recovered['refresh_token'] == issued['refresh_token']
+    assert recovered['grant_id'] == original['grant_id']
+    assert 0 < recovered['expires_in'] <= 900
+    assert responses[0].headers['cache-control'] == 'no-store'
+
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute('UPDATE identity_app_access_tokens SET expires_at=clock_timestamp() WHERE token_hash=%s',
+                           (digest(issued['access_token']),))
+    after_restart = await rotate(original, attempt)
+    assert after_restart.status_code == 200
+    assert after_restart.json()['data']['refresh_token'] == issued['refresh_token']
+    assert after_restart.json()['data']['expires_in'] == 0
+
+    next_response = await rotate(after_restart.json()['data'], 'b' * 43)
+    assert next_response.status_code == 200
+    next_pair = next_response.json()['data']
+    headers = {'authorization': 'Bearer ' + next_pair['access_token']}
+    assert (await rotate(original, attempt)).status_code == 401
+    assert (await client.get('/api/app/auth/me', headers=headers)).status_code == 200
+
+    assert (await rotate(issued, 'c' * 43)).status_code == 401
+    assert (await client.get('/api/app/auth/me', headers=headers)).status_code == 401
+    assert (await rotate(issued, 'b' * 43)).status_code == 401
+
 
 async def test_legacy_v1_ticket_and_bearer_shape_do_not_become_v2_cookie_fallback(db,settings,client):
     await prepare(db,settings)

@@ -1,8 +1,10 @@
 """Native fire-ios grant/token semantics; independent of legacy backend availability."""
+import json
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import HTTPException
 
 from .security import Identity, digest
@@ -11,6 +13,7 @@ CLIENT='fire-ios'
 REDIRECT='com.fire.app:/oauth/callback'
 BASE_SCOPE='portfolio.read portfolio.write'
 ACCOUNT_SESSION='native-sync-v1'
+REFRESH_ATTEMPT_HEADER = 'x-alcor-refresh-attempt'
 SELF_CREDENTIALS='account.self-credentials'
 ACCOUNT_SCOPES=frozenset({
     SELF_CREDENTIALS,
@@ -151,7 +154,32 @@ async def authenticate(conn,token,scope=None,*,lock=False,shared=False):
     return grant
 
 
-async def rotate(conn,client_id,refresh,*,account_session=False):
+def refresh_receipt_cipher(refresh, attempt):
+    # The random attempt secret is held by the client. The database stores
+    # only its hash and authenticated ciphertext, never the returned tokens.
+    return AESGCM(bytes.fromhex(digest(f'fire-ios-refresh-v1:{refresh}:{attempt}')))
+
+
+async def recovered_rotation(conn, row, grant, refresh, attempt):
+    receipt = row['rotation_receipt']
+    if receipt is None:
+        # A delayed retry of the exact attempt cannot revoke a newer rotation.
+        return None
+    nonce, ciphertext = receipt[:12], receipt[12:]
+    result = json.loads(refresh_receipt_cipher(refresh, attempt).decrypt(
+        nonce, ciphertext, grant['id'].encode(),
+    ))
+    expiration = await (await conn.execute('''SELECT greatest(0,floor(
+        extract(epoch FROM expires_at-clock_timestamp())))::int AS remaining
+        FROM identity_app_access_tokens WHERE token_hash=%s AND grant_id=%s''',
+        (digest(result['access_token']), grant['id']))).fetchone()
+    # The client can save the valid successor refresh token and immediately
+    # renew again if the original access token has aged out.
+    result['expires_in'] = expiration['remaining'] if expiration else 0
+    return result
+
+
+async def rotate(conn,client_id,refresh,*,account_session=False,attempt=None):
     if client_id!=CLIENT or not re.fullmatch(r'frt_[A-Za-z0-9_-]{43}',refresh):return None
     token_hash=digest(refresh)
     candidate=await (await conn.execute('SELECT grant_id FROM identity_app_refresh_tokens WHERE token_hash=%s',(token_hash,))).fetchone()
@@ -159,12 +187,16 @@ async def rotate(conn,client_id,refresh,*,account_session=False):
     # dependent tokens. Use the same order, then reread the exact refresh token.
     grant=await active_grant(conn,candidate['grant_id'],lock=True,rotating=True) if candidate else None
     if not grant:return None
-    row=await (await conn.execute('SELECT used_at FROM identity_app_refresh_tokens WHERE token_hash=%s AND grant_id=%s FOR UPDATE',(token_hash,grant['id']))).fetchone()
+    row=await (await conn.execute('''SELECT used_at,rotation_attempt_hash,rotation_receipt
+        FROM identity_app_refresh_tokens WHERE token_hash=%s AND grant_id=%s FOR UPDATE''',
+        (token_hash,grant['id']))).fetchone()
     if not row:return None
+    attempt_hash = digest(attempt) if attempt else None
     if row['used_at']:
+        if attempt_hash and row['rotation_attempt_hash'] and secrets.compare_digest(attempt_hash, row['rotation_attempt_hash']):
+            return await recovered_rotation(conn, row, grant, refresh, attempt)
         await conn.execute('UPDATE identity_app_grants SET revoked_at=clock_timestamp() WHERE id=%s',(grant['id'],))
         return None
-    await conn.execute('UPDATE identity_app_refresh_tokens SET used_at=clock_timestamp() WHERE token_hash=%s',(token_hash,))
     scope = account_session_scope(grant['scope']) if account_session else grant['scope']
     if scope != grant['scope']:
         # Access tokens created under the previous policy cannot inherit the
@@ -173,7 +205,19 @@ async def rotate(conn,client_id,refresh,*,account_session=False):
     await conn.execute("""UPDATE identity_app_grants SET scope=%s,
         expires_at=LEAST(created_at+interval '90 days',clock_timestamp()+interval '30 days'),
         last_used_at=clock_timestamp() WHERE id=%s""", (scope, grant['id']))
-    return {**await token_pair(conn,grant['id']),'scope':scope}
+    result = {**await token_pair(conn,grant['id']),'scope':scope}
+    receipt = None
+    if attempt:
+        nonce = secrets.token_bytes(12)
+        receipt = nonce + refresh_receipt_cipher(refresh, attempt).encrypt(
+            nonce, json.dumps(result).encode(), grant['id'].encode(),
+        )
+    await conn.execute('''UPDATE identity_app_refresh_tokens SET rotation_receipt=NULL
+        WHERE grant_id=%s AND rotation_receipt IS NOT NULL''', (grant['id'],))
+    await conn.execute('''UPDATE identity_app_refresh_tokens
+        SET used_at=clock_timestamp(),rotation_attempt_hash=%s,rotation_receipt=%s WHERE token_hash=%s''',
+        (attempt_hash, receipt, token_hash))
+    return result
 
 
 async def lock_native_mutation(conn,who):
