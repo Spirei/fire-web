@@ -8687,6 +8687,7 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   software: V0_1_105_ENTRY.software.map(item => ({ ...item, version: "v0.1.106" })),
   changes: [
     { title: "App 登录续期恢复", desc: "续期响应丢失时，App 可用同一次请求取回已签发的令牌，避免因重新提交旧令牌而退出登录。", kind: "fix" },
+    { title: "App 登录有效期延长", desc: "设备授权在连续 90 天未续期或从首次登录起满 180 天后到期。仍有效的授权在下次续期时采用新期限。", kind: "fix" },
   ],
 };
 

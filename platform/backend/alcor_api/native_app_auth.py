@@ -14,6 +14,8 @@ REDIRECT='com.fire.app:/oauth/callback'
 BASE_SCOPE='portfolio.read portfolio.write'
 ACCOUNT_SESSION='native-sync-v1'
 REFRESH_ATTEMPT_HEADER = 'x-alcor-refresh-attempt'
+APP_GRANT_IDLE_DAYS = 90
+APP_GRANT_MAX_DAYS = 180
 SELF_CREDENTIALS='account.self-credentials'
 ACCOUNT_SCOPES=frozenset({
     SELF_CREDENTIALS,
@@ -75,12 +77,12 @@ async def issue_grant(conn,user,scope,device_name,passkey_id=None,preserve_grant
     grant_id=opaque('fg_')
     await conn.execute('''INSERT INTO identity_app_grants(id,user_id,client_id,scope,device_name,security_stamp,session_version,passkey_id,created_at,last_used_at,expires_at,
         approval_public_key,pending_until,qr_activation_hash)
-        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',(grant_id,user['id'],CLIENT,scope,device_name,await security_stamp(conn,user),user['session_version'],passkey_id,now,now,now+timedelta(days=30),approval_key,pending_until,activation_hash))
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',(grant_id,user['id'],CLIENT,scope,device_name,await security_stamp(conn,user),user['session_version'],passkey_id,now,now,now+timedelta(days=APP_GRANT_IDLE_DAYS),approval_key,pending_until,activation_hash))
     return {**await token_pair(conn,grant_id),'scope':scope}
 
 
-_GRANT_PROOF = '''SELECT g.*,u.username,u.email,u.password_hash,u.role,u.active,u.session_version AS current_version,
-        g.pending_until IS NULL AND g.expires_at>clock_timestamp() AND g.created_at+interval '90 days'>clock_timestamp() AS valid,
+_GRANT_PROOF = f'''SELECT g.*,u.username,u.email,u.password_hash,u.role,u.active,u.session_version AS current_version,
+        g.pending_until IS NULL AND g.expires_at>clock_timestamp() AND g.created_at+interval '{APP_GRANT_MAX_DAYS} days'>clock_timestamp() AS valid,
         s.source_stamp,s.totp_enabled,s.totp_secret_ciphertext,s.user_id AS security_present,
         (g.passkey_id IS NULL OR EXISTS(
           SELECT 1 FROM identity_passkeys p WHERE p.id=g.passkey_id AND p.user_id=g.user_id)) AS passkey_present
@@ -203,8 +205,8 @@ async def rotate(conn,client_id,refresh,*,account_session=False,attempt=None):
         # expanded grant. The new pair is issued after this change commits.
         await conn.execute('DELETE FROM identity_app_access_tokens WHERE grant_id=%s', (grant['id'],))
     await conn.execute("""UPDATE identity_app_grants SET scope=%s,
-        expires_at=LEAST(created_at+interval '90 days',clock_timestamp()+interval '30 days'),
-        last_used_at=clock_timestamp() WHERE id=%s""", (scope, grant['id']))
+        expires_at=LEAST(created_at+(%s * interval '1 day'),clock_timestamp()+(%s * interval '1 day')),
+        last_used_at=clock_timestamp() WHERE id=%s""", (scope, APP_GRANT_MAX_DAYS, APP_GRANT_IDLE_DAYS, grant['id']))
     result = {**await token_pair(conn,grant['id']),'scope':scope}
     receipt = None
     if attempt:

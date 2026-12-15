@@ -129,6 +129,36 @@ async def test_native_refresh_recovers_lost_response_without_weakening_reuse_det
     assert (await rotate(issued, 'b' * 43)).status_code == 401
 
 
+async def test_native_grant_renews_for_90_idle_days_with_a_180_day_limit(db,settings,client):
+    await prepare(db, settings)
+    async with db.connection() as conn, conn.transaction():
+        user = await (await conn.execute("SELECT * FROM users WHERE id='source-user-001'")).fetchone()
+        pair = await issue_grant(conn, user, 'portfolio.read portfolio.write', 'QA iOS')
+        grant_id = pair['grant_id']
+        lifetime = await (await conn.execute('SELECT expires_at-created_at AS lifetime FROM identity_app_grants WHERE id=%s',
+                                             (grant_id,))).fetchone()
+        assert lifetime['lifetime'] == timedelta(days=90)
+        await conn.execute("UPDATE identity_app_grants SET created_at=clock_timestamp()-interval '100 days' WHERE id=%s",
+                           (grant_id,))
+
+    async def rotate(refresh):
+        return await client.post('/api/v2/auth/token', json={
+            'grant_type': 'refresh_token', 'client_id': 'fire-ios', 'refresh_token': refresh,
+        })
+
+    result = await rotate(pair['refresh_token'])
+    assert result.status_code == 200, result.text
+    next_pair = result.json()['data']
+    async with db.connection() as conn, conn.transaction():
+        lifetime = await (await conn.execute('SELECT expires_at-created_at AS lifetime FROM identity_app_grants WHERE id=%s',
+                                             (grant_id,))).fetchone()
+        assert lifetime['lifetime'] == timedelta(days=180)
+        await conn.execute("UPDATE identity_app_grants SET created_at=clock_timestamp()-interval '180 days' WHERE id=%s",
+                           (grant_id,))
+    assert (await rotate(next_pair['refresh_token'])).status_code == 401
+    assert (await client.get('/api/v2/auth/me', headers={'authorization': 'Bearer ' + next_pair['access_token']})).status_code == 401
+
+
 async def test_legacy_v1_ticket_and_bearer_shape_do_not_become_v2_cookie_fallback(db,settings,client):
     await prepare(db,settings)
     first=await client.post('/api/v1/auth/login',json={'username':'SourceAdmin','password':'SyntheticSource9'})
