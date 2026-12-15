@@ -37,12 +37,15 @@ def time_text(value, market):
     when = datetime.fromisoformat(value)
     if market in ZONES:
         zone, suffix = ZONES[market]
-        return when.astimezone(ZoneInfo(zone)).strftime("%Y-%m-%d %H:%M:%S") + suffix
+        local = when.astimezone(ZoneInfo(zone))
+        if local.replace(fold=0).utcoffset() != local.replace(fold=1).utcoffset():
+            return local.isoformat()
+        return local.replace(tzinfo=None).isoformat(sep=" ") + suffix
     return when.astimezone(UTC).isoformat()
 
 
 def workbook(orders, detail, *, include_fees=False, longbridge_layout=False):
-    rows = [HEADERS + ["费用", "券商", "券商账户标识", "原券商订单号"] if include_fees else HEADERS]
+    rows = [HEADERS + ["费用", "券商", "券商账户标识", "原券商订单号", "成交时间"] if include_fees else HEADERS]
     details = [DETAIL]
     longbridge_orders = [LONGBRIDGE_HEADERS + HEADERS[21:] + ["费用", "成交时间", "来源", "原券商订单号", "券商账户标识"]]
     longbridge_log = [LONGBRIDGE_LOG]
@@ -99,7 +102,8 @@ def workbook(orders, detail, *, include_fees=False, longbridge_layout=False):
             order.get("settlementAmount"),
         ]
         if include_fees:
-            row.extend([fee, order.get("broker"), order.get("brokerAccountId"), order.get("originalOrderNo")])
+            row.extend([fee, order.get("broker"), order.get("brokerAccountId"), order.get("originalOrderNo"),
+                        order["tradedAt"] if filled else None])
         rows.append(row)
         if longbridge_layout:
             # Fire's recorded fill time is authoritative only as a Fire receipt.

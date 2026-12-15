@@ -291,6 +291,7 @@ class OrderImport:
                 number = workbook_identifier(row.get("订单号", row.get("T")))
                 fire_export = not longbridge and ("原券商订单号" in row or row.get("_sourceFormat") == "fire-order-export")
                 original = workbook_identifier(row.get("原券商订单号")) if fire_export else number
+                receipt = original if longbridge or fire_export else ""
                 broker_id = workbook_identifier(row.get("券商账户标识"))
                 if longbridge:
                     booked = Decimal(amount(stated_amount, positive=True))
@@ -304,27 +305,30 @@ class OrderImport:
                 if (row.get("币种", row.get("J", ""))).strip().upper() != MARKET_CURRENCY.get(market):
                     raise ValueError("原件币种缺失或与证券原币不一致，不能按当前账户补填")
                 mapped = mappings.get(str(index))
-                matching = [o for o in original_orders.get(original, []) if longbridge and o.get("status") == "filled"
-                            and o.get("side") == side and o.get("market") == market and code(o.get("code", "")) == symbol]
-                match_basis = "original_order_number"
-                if longbridge and not matching:
-                    match_basis = "matching_original_terms"
-                    signature = (market, symbol, side, Decimal(qty), Decimal(price), booked)
-                    matching = [o for o in economic_orders[signature] if at(o["tradedAt"]) in (when, result["orderSubmittedAt"])]
-                if longbridge and len(matching) == 1:
-                    result.update(existingOrderId=matching[0]["id"], matchBasis=match_basis)
+                numbered = [o for o in original_orders.get(receipt, ()) if o.get("status") == "filled"]
                 if mapped is not None:
                     if not isinstance(mapped, dict) or set(mapped) != {"recordId"}:
                         raise ValueError("逐行归属映射无效")
                     record = known.get(mapped["recordId"])
                     candidates = [record] if record else []
                 else:
-                    matched_ids = {o["recordId"] for o in matching}
-                    candidates = [r for r in security_records[market, symbol] if not matched_ids or r["id"] in matched_ids]
+                    candidates = security_records[market, symbol]
                 if broker_id:
                     candidates = [r for r in candidates if r["broker_account_id"] == broker_id]
                     if not candidates:
                         raise ValueError("原件券商账户标识与本人证券账户不一致，请核对原件和归属")
+                if longbridge:
+                    candidate_ids = {r["id"] for r in candidates}
+                    matching = [o for o in numbered if o["recordId"] in candidate_ids]
+                    match_basis = "original_order_number"
+                    if not matching:
+                        match_basis = "matching_original_terms"
+                        signature = (market, symbol, side, Decimal(qty), Decimal(price), booked)
+                        matching = [o for o in economic_orders[signature] if o["recordId"] in candidate_ids
+                                    and at(o["tradedAt"]) in (when, result["orderSubmittedAt"])]
+                    if matching:
+                        matched_ids = {o["recordId"] for o in matching}
+                        candidates = [r for r in candidates if r["id"] in matched_ids]
                 if len(candidates) != 1:
                     raise ValueError("未找到唯一已登记证券，请明确本人账户下的recordId")
                 record = candidates[0]
@@ -336,6 +340,12 @@ class OrderImport:
                 ):
                     raise ValueError("证券市场、代码或稳定账户关系尚未核对")
                 result["recordId"] = record["id"]
+                # The original number belongs to the brokerage account. Check
+                # it before a different symbol or side can hide a conflict.
+                issued = [o for o in numbered if o.get("brokerAccountId") == record["broker_account_id"]]
+                if any(o["recordId"] != record["id"] or o.get("side") != side or o.get("market") != market
+                       or code(o.get("code", "")) != symbol for o in issued):
+                    raise ValueError("同一原订单号已有不同成交，请核对后更正原成交")
                 raw_fee = row.get("费用", row.get("手续费"))
                 has_paid_fee = raw_fee is not None and raw_fee.strip() not in ("", "—", "--")
                 if longbridge:
@@ -344,7 +354,7 @@ class OrderImport:
                         raise ValueError("同一长桥订单号命中多笔已登记成交，须逐笔核对")
                     if bound:
                         existing = bound[0]
-                        result["existingOrderId"] = existing["id"]
+                        result.update(existingOrderId=existing["id"], matchBasis=match_basis)
                         if existing.get("brokerAccountId") != record["broker_account_id"]:
                             raise ValueError("原成交的券商账户关联尚未核实")
                         fee_matches = not has_paid_fee or (
@@ -421,7 +431,6 @@ class OrderImport:
                 legacy_hash = hashlib.sha256(packed(terms).encode()).hexdigest()
                 # Distinct broker receipts can have identical economic terms to
                 # the second. Keep the old unnumbered hash for existing ledgers.
-                receipt = original if longbridge or fire_export else ""
                 content = hashlib.sha256(packed([*terms, receipt]).encode()).hexdigest() if receipt else legacy_hash
                 prior_number = prior_hashes.get(legacy_hash)
                 legacy_duplicate = prior_number is not None and (
@@ -431,8 +440,9 @@ class OrderImport:
                 identical = next(
                     (
                         o
-                        for o in view["orders"]
+                        for o in (issued or view["orders"])
                         if o["recordId"] == record["id"]
+                        and o.get("status") == "filled"
                         and (not receipt or workbook_identifier(o.get("originalOrderNo")) in ("", receipt))
                         and o["side"] == side
                         and at(o["tradedAt"]) == when
@@ -441,10 +451,7 @@ class OrderImport:
                     ),
                     None,
                 )
-                if fire_export and receipt and not identical and any(
-                    o.get("brokerAccountId") == record["broker_account_id"] and o.get("status") == "filled"
-                    for o in original_orders.get(receipt, ())
-                ):
+                if issued and (not identical or len(issued) != 1):
                     raise ValueError("同一原订单号已有不同成交，请核对后更正原成交")
                 if identical and (
                     identical.get("fees") is None or Decimal(str(identical["fees"])) != Decimal(fees)
@@ -457,20 +464,27 @@ class OrderImport:
                     raise ValueError("相同成交的实际净结算未核实或不同，请走原成交更正")
                 # When only some otherwise identical rows have broker numbers,
                 # there is no evidence that the unnumbered fill is independent.
-                if numbered_terms.setdefault(legacy_hash, bool(receipt)) != bool(receipt):
+                # Keep persisted hashes byte-compatible with prior imports,
+                # but compare workbook cells by value, including trailing zeros.
+                fill = (record["broker_account_id"], record["id"], when, side, Decimal(qty), Decimal(price))
+                if numbered_terms.setdefault(fill, bool(receipt)) != bool(receipt):
                     raise ValueError("同一成交部分缺少原券商订单号，请核对后再导入")
-                observed_terms=(fees,actual_settlement)
-                if content in seen and seen[content]!=observed_terms:
+                observed_terms = (Decimal(fees), Decimal(actual_settlement) if actual_settlement is not None else None)
+                key = (fill, receipt)
+                if key in seen and seen[key] != observed_terms:
                     raise ValueError("原件相同成交对应不同实付费用或净结算，不能跳过冲突")
-                if legacy_duplicate or content in prior_hashes or content in seen or identical:
+                if original:
+                    order_key = (record["broker_account_id"], original)
+                    previous, first_row = order_numbers.setdefault(order_key, (fill, result))
+                    if previous != fill:
+                        reason = "同一原订单号对应不同成交内容，请核对分笔成交"
+                        if first_row["state"] == "ready":
+                            first_row.update(state="blocked", reason=reason)
+                        raise ValueError(reason)
+                if legacy_duplicate or content in prior_hashes or key in seen or identical:
                     result.update(state="duplicate", reason="existing_original_fill")
                     continue
-                order_key = (record["broker_account_id"], original)
-                if original and order_key in order_numbers and order_numbers[order_key] != content:
-                    raise ValueError("同一原订单号对应不同成交内容，请核对分笔成交")
-                if original:
-                    order_numbers[order_key] = content
-                seen[content]=observed_terms
+                seen[key] = observed_terms
                 result["state"] = "ready"
             except (ValueError, TypeError, KeyError) as exc:
                 result["reason"] = str(exc)
@@ -796,7 +810,8 @@ def mount_order_import(app, db):
     async def receipt(request: Request, request_id: UUID):
         return await service.receipt(await order_identity(request, db), request_id)
 
-    @app.api_route("/api/trading/history/import/longbridge-archive/{digest}", methods=["GET", "PUT"])
+    @app.get("/api/trading/history/import/longbridge-archive/{digest}")
+    @app.put("/api/trading/history/import/longbridge-archive/{digest}")
     async def longbridge_archive(request: Request, digest: str):
         writing = request.method == "PUT"
         who = await order_identity(request, db, write=writing)

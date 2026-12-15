@@ -8,10 +8,10 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from alcor_api.legacy_order_export import workbook
-from alcor_api.legacy_order_import import OrderImport, longbridge_execution, verified_longbridge_archive
+from alcor_api.legacy_order_export import time_text, workbook
+from alcor_api.legacy_order_import import OrderImport, at, longbridge_execution, verified_longbridge_archive
 from alcor_api.legacy_order_workbooks import LONGBRIDGE_HEADERS, LONGBRIDGE_LOG, build_xlsx, read_sheet
-from test_legacy_trade_corrections import native_headers
+from test_legacy_trade_corrections import draft, native_headers
 
 
 def order_values(status="已撤销"):
@@ -409,6 +409,101 @@ async def test_fire_export_preserves_broker_identity_and_original_number(client,
     assert (await preview_book(client, headers, book(account)))["duplicated"] == 1
     conflicting = await preview_book(client, headers, book(account, stamp="2026-08-21T13:31:02+00:00"))
     assert conflicting["rows"][0]["state"] == "blocked"
+
+
+async def test_broker_receipt_conflict_is_scoped_to_the_account(client, admin, db):
+    from test_trading import setup
+
+    account, first = await setup(client, code="TEST", amount="20000")
+    other, record = await setup(client, code="TEST", amount="20000", name="Other brokerage")
+    headers = await native_headers(db, admin)
+
+    def book(direction, stamp):
+        order = order_values() + ["1.83"]
+        trade = event(stamp, "80")
+        order[LONGBRIDGE_HEADERS.index("方向")] = trade[LONGBRIDGE_LOG.index("方向")] = direction
+        return build_xlsx([("Orders", [LONGBRIDGE_HEADERS + ["费用"], order]),
+                           ("Trade Log", [LONGBRIDGE_LOG, trade])])
+
+    buy = book("买", "2026-08-21 09:31:01 ET")
+    original = await preview_book(client, headers, buy, mappings={"1": {"recordId": first["id"]}})
+    assert (await submit_book(client, headers, original))["imported"] == 1
+    reverse = await preview_book(client, headers, book("卖", "2026-08-21 09:31:02 ET"))
+    assert reverse["rows"][0]["state"] == "blocked" and "原订单号" in reverse["rows"][0]["reason"]
+    assert (await submit_book(client, headers, reverse))["imported"] == 0
+    snapshot = (await client.get("/api/v2/account-assets/trading", headers=headers)).json()["data"]
+    assert sum(p["qty"] for p in snapshot["positions"]) == 80 and len(snapshot["orders"]) == 1
+    assert snapshot["cash"]["nativeBalancesByCurrency"]["USD"] == 36398.17
+
+    second = await preview_book(client, headers, buy, mappings={"1": {"recordId": record["id"]}})
+    assert second["rows"][0]["state"] == "ready" and "existingOrderId" not in second["rows"][0]
+    assert (await submit_book(client, headers, second))["imported"] == 1
+    snapshot = (await client.get("/api/v2/account-assets/trading", headers=headers)).json()["data"]
+    assert {o["brokerAccountId"] for o in snapshot["orders"]} == {account, other}
+    assert len({o["originalOrderNo"] for o in snapshot["orders"]}) == 1
+
+
+@pytest.mark.parametrize("longbridge_layout", [False, True])
+async def test_identical_numbers_with_different_decimal_scales(client, admin, db, longbridge_layout):
+    from test_trading import setup
+
+    account, _ = await setup(client, code="TEST", amount="20000")
+    headers = await native_headers(db, admin)
+    first = {"id": "fire_1", "market": "US", "code": "TEST", "name": "Synthetic", "side": "buy", "status": "filled",
+             "qty": "5", "price": "45", "amount": "225", "fees": "1.83", "orderNo": "22460001", "originalOrderNo": None,
+             "brokerAccountId": account, "tradedAt": "2026-08-21T13:31:01+00:00"}
+    second = {**first, "id": "fire_2", "orderNo": "22460002", "qty": "5.0", "price": "45.00", "fees": "1.830"}
+
+    async def preview(*rows):
+        return await preview_book(client, headers, workbook(rows, False, include_fees=True, longbridge_layout=longbridge_layout))
+
+    numbered = {**second, "originalOrderNo": "1234"}
+    for pair in ((first, numbered), (numbered, first), (first, {**second, "fees": "1.84"})):
+        plan = await preview(*pair)
+        assert [row["state"] for row in plan["rows"]] == ["blocked", "blocked"]
+        assert (await submit_book(client, headers, plan))["imported"] == 0
+    for pair in (({**first, "originalOrderNo": "1234"}, numbered), (first, second)):
+        plan = await preview(*pair)
+        assert [row["state"] for row in plan["rows"]] == ["ready", "duplicate"]
+    assert (await submit_book(client, headers, plan))["imported"] == 1
+    assert (await preview(second))["duplicated"] == 1
+    snapshot = (await client.get("/api/v2/account-assets/trading", headers=headers)).json()["data"]
+    assert snapshot["positions"][0]["qty"] == 5
+    assert snapshot["cash"]["nativeBalancesByCurrency"]["USD"] == 19773.17
+
+
+async def test_history_export_round_trips_subsecond_fills(client, admin, db):
+    from test_trading import setup
+
+    _, record = await setup(client, code="TEST")
+    headers = await native_headers(db, admin)
+    trading = "/api/v2/account-assets/trading"
+    initial = (await client.get(trading, headers=headers)).json()["data"]
+    command = draft(admin, record, initial, tradedAt="2026-09-01T12:00:00.123Z")
+    checked = await client.post(trading + "/preview", headers=headers, json=command)
+    assert checked.status_code == 200, checked.text
+    posted = await client.post(trading + "/submissions", headers=headers, json={**command, "requestId": str(uuid4())})
+    assert posted.status_code == 200, posted.text
+    for query in ("", "?format=longbridge"):
+        exported = await client.get("/api/trading/history/export" + query, headers=headers)
+        assert exported.status_code == 200
+        row, = read_sheet(exported.content)
+        assert at(row["成交时间"]) == at(command["tradedAt"])
+        plan = await preview_book(client, headers, exported.content)
+        assert plan["duplicated"] == 1
+        assert (await submit_book(client, headers, plan))["imported"] == 0
+
+
+@pytest.mark.parametrize("stamp", [
+    "2026-09-01T12:00:00.123456Z", "2026-11-01T05:30:00.1Z", "2026-11-01T06:30:00.1Z",
+])
+def test_local_export_time_preserves_microseconds_and_dst_offset(stamp):
+    assert at(time_text(stamp, "US")) == at(stamp)
+
+
+async def test_archive_operation_ids_distinguish_read_and_write(app):
+    path = app.openapi()["paths"]["/api/trading/history/import/longbridge-archive/{digest}"]
+    assert path["get"]["operationId"] != path["put"]["operationId"]
 
 
 async def test_preview_name_is_not_archive_identity(client, admin, db):

@@ -8673,10 +8673,11 @@ export const V0_1_104_ENTRY: VersionEntry = {
 
 export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ...V0_1_104_ENTRY,
-  version: "v0.1.105", date: "2026-12-15", summary: "恢复富途批量行情自动切回",
+  version: "v0.1.105", date: "2026-12-15", summary: "恢复富途批量行情自动切回，修复历史订单重复识别",
   software: V0_1_104_ENTRY.software.map(item => ({ ...item, version: "v0.1.105" })),
   changes: [
     { title: "富途批量行情自动恢复", desc: "富途临时失败时使用已有备用报价。冷却结束后恢复采集，收到新的有效富途报价时自动切回。", kind: "fix" },
+    { title: "历史订单导入与导出", desc: "按券商账户核对原订单号，拦截方向或证券冲突。数量和价格末尾的零不再影响重复识别，导出后重新导入时保留完整成交时间。", kind: "fix" },
   ],
 };
 
