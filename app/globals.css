@@ -6037,6 +6037,19 @@ button.PhotoView-Slider__toolbarIcon {
 .sc-detail-dialog .settings-signout-option input[type="checkbox"] { appearance:none; -webkit-appearance:none; width:20px; height:20px; min-height:20px; flex:none; margin:0; padding:0; border:1px solid var(--sc-dialog-border-strong); border-radius:6px; background:transparent; cursor:pointer; transition:background-color .15s,border-color .15s; }
 .sc-detail-dialog .settings-signout-option input[type="checkbox"]:checked { border-color:var(--sc-dialog-primary); background-color:var(--sc-dialog-primary); background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m6.5 12 3.5 3.5 7.5-7.5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-size:100% 100%; }
 @media (prefers-reduced-motion:reduce) { .sc-detail-dialog .settings-signout-option input[type="checkbox"] { transition:none; } }
+.settings-futu-markets { display:inline-flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; }
+.settings-futu-market-option { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:8px; border:1px solid var(--sv-border-strong); background:var(--sv-surface-2); color:var(--sv-text-2); font-size:12px; font-weight:500; line-height:1.4; cursor:pointer; user-select:none; transition:border-color .15s,background-color .15s,color .15s; }
+.settings-futu-market-option:hover { border-color:var(--sv-accent, #0866ff); }
+.settings-futu-market-option.is-checked { border-color:color-mix(in srgb, var(--sv-accent, #0866ff) 45%, transparent); background:color-mix(in srgb, var(--sv-accent, #0866ff) 10%, var(--sv-surface-2)); color:var(--sv-text-1); }
+.settings-futu-market-option.is-locked { opacity:.75; cursor:default; }
+.settings-futu-market-option input[type="checkbox"] { appearance:none; -webkit-appearance:none; width:15px; height:15px; min-height:15px; flex:none; margin:0; padding:0; border:1px solid var(--sv-border-strong); border-radius:4px; background:transparent; cursor:pointer; transition:background-color .15s,border-color .15s; }
+.settings-futu-market-option input[type="checkbox"]:checked { border-color:var(--sv-accent, #0866ff); background-color:var(--sv-accent, #0866ff); background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m6.5 12 3.5 3.5 7.5-7.5' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-size:100% 100%; }
+.settings-futu-market-option input[type="checkbox"]:disabled { cursor:default; }
+.dark .settings-futu-market-option { border-color:rgba(255,255,255,.14); background:rgba(255,255,255,.04); color:#d2d7e0; }
+.dark .settings-futu-market-option:hover { border-color:var(--sv-accent, #0866ff); }
+.dark .settings-futu-market-option.is-checked { border-color:color-mix(in srgb, var(--sv-accent, #0866ff) 55%, transparent); background:color-mix(in srgb, var(--sv-accent, #0866ff) 16%, rgba(255,255,255,.04)); color:#f5f7fa; }
+.dark .settings-futu-market-option input[type="checkbox"] { border-color:rgba(255,255,255,.26); }
+@media (prefers-reduced-motion:reduce) { .settings-futu-market-option, .settings-futu-market-option input[type="checkbox"] { transition:none; } }
 .sc-detail-dialog[data-detail="mail"] .settings-section-body { padding:0; border:0; background:transparent; }
 .mail-settings { display:flex; flex-direction:column; gap:14px; }
 .mail-settings-fields { display:flex; flex-direction:column; gap:14px; min-width:0; margin:0; padding:0; border:0; }

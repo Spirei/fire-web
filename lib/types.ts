@@ -263,6 +263,8 @@ export interface SiteSettings {
   futuHost: string;
   /** 富途 OpenD 网关端口 */
   futuPort: string;
+  /** 富途 OpenD 启用的市场列表（可勾选 US / HK / CN） */
+  futuMarkets?: ("US" | "HK" | "CN")[];
   footerDesc: string;
   quoteApiUrl: string;
   searchApiUrl: string;

@@ -595,3 +595,75 @@ async def test_source_order_and_explicit_quote_tests_persist_without_automatic_p
     state=(await legacy.get(P)).json()
     rejected=await legacy.put(P,json={'requestId':str(uuid4()),'revision':state['revision'],'privateRevision':state['privateRevision'],'currentPassword':'Synthetic9Pass','quoteSourceOrder':['futu']*4})
     assert rejected.status_code==422 and (await legacy.get(P)).json()['settings']['quoteSourceOrder']==order
+
+
+async def test_futu_markets_configurable_skips_unchecked_cn_and_preserves_purposes(legacy, app, monkeypatch):
+    import json
+    from alcor_api.market_transport import Transport
+    monkeypatch.setattr('alcor_api.market_source_tests.requested_session', lambda: 'REGULAR')
+    reads = []
+
+    async def diagnostic(self, policy, action):
+        return {
+            'responded': True, 'qotLogined': True, 'quotePermissionVerified': True,
+            'quote': {'code': 'US.AAPL', 'price': 210.25},
+        }
+
+    async def quote_read(self, policy, query, cursor):
+        reads.append((policy.source, query.market))
+        if query.market == 'CN':
+            raise AssertionError('Unchecked CN market must never be probed on Futu')
+        return json.dumps({
+            'records': [{'code': 'HK.00700', 'last_price': 412.0, 'update_time': '2026-01-02 15:59:00'}]
+        }).encode(), 'sdk_json_representation_not_wire_bytes'
+
+    monkeypatch.setattr(Transport, 'diagnostic', diagnostic)
+    monkeypatch.setattr(Transport, 'read', quote_read)
+
+    # 1. Initial OpenD save without futuMarkets defaults to US/HK/CN.
+    state = (await legacy.get(P)).json()
+    first = await legacy.put(P, json={
+        'requestId': str(uuid4()), 'revision': state['revision'], 'privateRevision': state['privateRevision'],
+        'currentPassword': 'Synthetic9Pass', 'futuHost': '192.0.2.41', 'futuPort': '11111',
+        'futuApproved': True, 'quoteSource': 'auto',
+    })
+    assert first.status_code == 200, first.text
+    loaded = (await legacy.get(P)).json()
+    assert loaded['settings']['futuMarkets'] == ['US', 'HK', 'CN']
+
+    # 2. Invalid market lists are rejected with 422.
+    for invalid in ([], ['JP'], ['US', 'US']):
+        bad = await legacy.put(P, json={
+            'requestId': str(uuid4()), 'revision': loaded['revision'], 'privateRevision': loaded['privateRevision'],
+            'currentPassword': 'Synthetic9Pass', 'futuHost': '192.0.2.41', 'futuPort': '11111',
+            'futuMarkets': invalid, 'futuApproved': True,
+        })
+        assert bad.status_code == 422, (invalid, bad.text)
+
+    # 3. Narrow OpenD to US + HK only (uncheck CN); verify settings projection & probe skip CN.
+    narrowed = await legacy.put(P, json={
+        'requestId': str(uuid4()), 'revision': loaded['revision'], 'privateRevision': loaded['privateRevision'],
+        'currentPassword': 'Synthetic9Pass', 'futuHost': '192.0.2.41', 'futuPort': '11111',
+        'futuMarkets': ['HK', 'US'], 'futuApproved': True, 'quoteSource': 'auto',
+    })
+    assert narrowed.status_code == 200, narrowed.text
+    after = (await legacy.get(P)).json()
+    assert after['settings']['futuMarkets'] == ['US', 'HK']
+    futu_policies = [p for p in app.state.db.settings.market_data_policies if p.get('source') == 'futu']
+    assert len(futu_policies) == 1 and tuple(futu_policies[0]['markets']) == ('US', 'HK')
+
+    tested = await legacy.post('/api/fire/market-sources/tests', json={'provider': 'futu', 'requestId': str(uuid4())})
+    assert tested.status_code == 200, tested.text
+    body_json = tested.json()
+    assert body_json['state'] == 'available'
+    assert set(body_json['markets']) == {'US', 'HK'}
+    assert reads == [('futu', 'HK')]
+
+    # 4. Re-saving host/port without futuMarkets preserves the checked US/HK selection.
+    resaved = await legacy.put(P, json={
+        'requestId': str(uuid4()), 'revision': after['revision'], 'privateRevision': after['privateRevision'],
+        'currentPassword': 'Synthetic9Pass', 'futuHost': '192.0.2.42', 'futuPort': '11112',
+        'futuApproved': True,
+    })
+    assert resaved.status_code == 200, resaved.text
+    assert (await legacy.get(P)).json()['settings']['futuMarkets'] == ['US', 'HK']

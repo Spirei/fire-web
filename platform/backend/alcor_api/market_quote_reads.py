@@ -590,15 +590,27 @@ class BatchQuotes:
                                 except HTTPException:continue
                         from .market_subscription_writes import Subscriptions
                         confirmed = set(current_policy_ids)
+                        confirmed_ids = {candidate.id for candidate in configured_policies} | current_policy_ids
+                        alternate_covers_security = False
                         for candidate in configured_policies:
-                            if candidate.id not in retained_policy_ids - confirmed:continue
-                            try:self.authority.validate_query(candidate, Subscriptions.query({'market':market,'code':symbol},query_instrument,session or preferred_session,candidate))
-                            except (HTTPException,ValueError):continue
-                            confirmed.add(candidate.id)
-                        # Auto selection may use a currently authorized alternate
-                        # even when a different old provider no longer covers
-                        # this security. Never return that old provider's fact.
-                        authorized_alternate = source_preference in ("auto", "fastest") and bool(candidates)
+                            covers = False
+                            try:
+                                self.authority.validate_query(candidate, Subscriptions.query({'market':market,'code':symbol},query_instrument,session or preferred_session,candidate))
+                                covers = True
+                            except (HTTPException,ValueError):
+                                covers = False
+                            if covers:
+                                alternate_covers_security = True
+                                if candidate.id in retained_policy_ids - confirmed:
+                                    confirmed.add(candidate.id)
+                        # Auto/fastest selection may use a currently authorized alternate
+                        # even when a different old provider no longer covers this security,
+                        # or when a reconfirmed provider was intentionally narrowed to fewer
+                        # markets while another authorized provider covers this security.
+                        authorized_alternate = source_preference in ("auto", "fastest") and (
+                            bool(candidates)
+                            or (retained_policy_ids <= confirmed_ids and alternate_covers_security)
+                        )
                         if not retained_policy_ids <= confirmed and not authorized_alternate:
                             raise HTTPException(403, "行情来源的当前许可已变化，请撤下旧报价")
                     friday = weekend_after_date(now) if include_historical_extended and preferred_session == 'REGULAR' and market == 'US' else None

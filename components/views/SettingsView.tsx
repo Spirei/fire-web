@@ -440,6 +440,18 @@ const TAB_HINTS: Record<string, string> = {
   settings: "设置"
 };
 
+const FUTU_MARKET_OPTIONS = [
+  { code: "US" as const, label: "美股" },
+  { code: "HK" as const, label: "港股" },
+  { code: "CN" as const, label: "A股" },
+];
+type FutuMarketCode = (typeof FUTU_MARKET_OPTIONS)[number]["code"];
+function normalizeFutuMarkets(raw?: readonly string[]): FutuMarketCode[] {
+  if (!Array.isArray(raw)) return ["US", "HK", "CN"];
+  const picked = FUTU_MARKET_OPTIONS.map((item) => item.code).filter((code) => raw.includes(code));
+  return picked.length > 0 ? picked : ["US", "HK", "CN"];
+}
+
 const DEFAULT_SETTINGS: SiteSettings = {
   domain: "",
   title: "",
@@ -468,6 +480,7 @@ const DEFAULT_SETTINGS: SiteSettings = {
   quoteSource: "auto",
   futuHost: "127.0.0.1",
   futuPort: "11111",
+  futuMarkets: ["US", "HK", "CN"],
   footerDesc: "",
   quoteApiUrl: "",
   searchApiUrl: "",
@@ -1414,7 +1427,7 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
         }, "模型服务已保存");
         if (ok) setEditingModel(false);
       } else if (activeAnchor === "trade") {
-        const ok = await saveBlock("futu", { futuHost: site.futuHost, futuPort: site.futuPort, quoteSource: site.quoteSource }, "交易与行情源设置已保存");
+        const ok = await saveBlock("futu", { futuHost: site.futuHost, futuPort: site.futuPort, futuMarkets: normalizeFutuMarkets(site.futuMarkets), quoteSource: site.quoteSource }, "交易与行情源设置已保存");
         if (ok) setEditingFutu(false);
       } else if (activeAnchor === "profile") {
         await saveProfile();
@@ -2937,7 +2950,7 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
                   action={editingFutu ? <div className="flex items-center gap-2">{EDIT_CANCEL_BUTTON}<Capsule variant="secondary" size="sm" type="button" onClick={() => { void saveActiveEdit(); }} className="">保存</Capsule></div> : undefined}
                 >
                   <SettingsManagedGroup scope="trade" inline editing={editingFutu}>
-                    <SettingsManagedPane name="connection" title="OpenD 连接" summary={`${site.futuHost || "127.0.0.1"}:${site.futuPort || "11111"} · ${futuStatusLabel}`}>
+                    <SettingsManagedPane name="connection" title="OpenD 连接" summary={`${site.futuHost || "127.0.0.1"}:${site.futuPort || "11111"} · ${normalizeFutuMarkets(site.futuMarkets).map((code) => FUTU_MARKET_OPTIONS.find((item) => item.code === code)?.label || code).join("/")} · ${futuStatusLabel}`}>
                       <div className={`sw-row ${editingFutu ? "" : "settings-inline-row"}`}>
                         <div className="sw-row-label"><b>OpenD 主机</b><span>填写运行 OpenD 的设备地址</span></div>
                         <input className={`sw-row-input ${editingFutu ? "" : "pointer-events-none !border-transparent !bg-transparent !shadow-none"}`} value={site.futuHost} readOnly={!editingFutu} onChange={(e) => setSiteField("futuHost", e.target.value)} placeholder="127.0.0.1" />
@@ -2945,6 +2958,38 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
                       <div className="sw-row settings-inline-row settings-port-row">
                         <div className="sw-row-label"><b>端口</b></div>
                         <input className={`sw-row-input ${editingFutu ? "" : "pointer-events-none !border-transparent !bg-transparent !shadow-none"}`} value={site.futuPort} readOnly={!editingFutu} onChange={(e) => setSiteField("futuPort", e.target.value)} placeholder="11111" inputMode="numeric" />
+                      </div>
+                      <div className="sw-row settings-inline-row">
+                        <div className="sw-row-label"><b>适用市场</b><span>仅对勾选市场使用富途行情</span></div>
+                        {editingFutu ? (
+                          <div className="ctrl settings-futu-markets" role="group" aria-label="富途适用市场">
+                            {FUTU_MARKET_OPTIONS.map((option) => {
+                              const current = normalizeFutuMarkets(site.futuMarkets);
+                              const checked = current.includes(option.code);
+                              const lastChecked = checked && current.length === 1;
+                              return (
+                                <label key={option.code} className={`settings-futu-market-option ${checked ? "is-checked" : ""} ${lastChecked ? "is-locked" : ""}`}>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={lastChecked}
+                                    onChange={(event) => {
+                                      const next = event.target.checked
+                                        ? normalizeFutuMarkets([...current, option.code])
+                                        : current.filter((code) => code !== option.code);
+                                      if (next.length > 0) setSite((s) => ({ ...s, futuMarkets: next }));
+                                    }}
+                                  />
+                                  <span>{option.label}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="settings-detail-value">
+                            {normalizeFutuMarkets(site.futuMarkets).map((code) => FUTU_MARKET_OPTIONS.find((item) => item.code === code)?.label || code).join(" · ")}
+                          </span>
+                        )}
                       </div>
                     <div className="sw-row settings-inline-row">
                       <div className="sw-row-label"><b>连接状态</b>{futuSkipped && <span title="本地开发服务默认不连接 OpenD；如需启用，设置 STOCKLOG_FUTU=on 后重启。">本地默认跳过，测试仍会连接</span>}</div>
@@ -2995,7 +3040,7 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
                   </SettingsManagedGroup>
                 </SettingsSection>
                 <SettingsSection id="quote-sources" icon="quote-sources" title="行情源">
-                  <MarketSourceSettings ownerId={user.id} enabled={isAdminUser && foreground && activeAnchor === "quote-sources"} order={site.quoteSourceOrder} onSave={order => saveBlock("quote-source-order", {quoteSourceOrder:order}, "行情源顺序已保存")} />
+                  <MarketSourceSettings ownerId={user.id} enabled={isAdminUser && foreground && activeAnchor === "quote-sources"} order={site.quoteSourceOrder} futuMarkets={normalizeFutuMarkets(site.futuMarkets)} onSave={order => saveBlock("quote-source-order", {quoteSourceOrder:order}, "行情源顺序已保存")} />
                 </SettingsSection>
                 <SettingsSection id="hithink" icon="hithink" title="同花顺金融数据" desc="配置同花顺扶摇 API Key，提供 A 股财务报表、估值与日 K 行情。">
                   <HithinkSettings ownerId={user.id} enabled={isAdminUser && foreground && activeAnchor === "hithink"} />

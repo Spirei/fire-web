@@ -507,23 +507,26 @@ class PrivateRuntimeSettings:
                 groups.setdefault('sources',{})['fx_provider_targets']=targets
                 fx_setup=(custom,targets,fx_revision)
                 unhandled=[key for key in unhandled if key not in {'currencyApproved','currencyApiUrl','currencyRevision'}]
-            futu_keys=set(raw)&{'futuHost','futuPort'}
+            futu_keys=set(raw)&{'futuHost','futuPort','futuMarkets'}
             opend_policy = None
             approved_opend = raw.get('futuApproved') is True
             if 'futuApproved' in raw:
-                if not approved_opend or futu_keys != {'futuHost','futuPort'}:
+                if not approved_opend or not ({'futuHost','futuPort'} <= futu_keys):
                     raise HTTPException(422,'请明确确认本次 OpenD 地址及用途')
                 unhandled=[key for key in unhandled if key!='futuApproved']
             if futu_keys:
                 from .dividend_sources import Target
+                from .opend_settings import configured_opend, normalize_futu_markets
                 targets=copy.deepcopy(private.get('dividend_source_targets',[]));policies=copy.deepcopy(private.get('market_data_policies',[]))
                 if approved_opend:
                     if not password or verifier is None:
                         raise HTTPException(403,'保存 OpenD 连接需要管理员验证')
                     checked=await verifier.step_up(conn,who,password,code)
                     verified_factor=(conn,who.id,who.token_hash,checked)
-                    from .opend_settings import configured_opend
-                    selected,opend_policy=configured_opend(who,raw['futuHost'],raw['futuPort'])
+                    existing_futu=[p for p in policies if p.get('source')=='futu' and p.get('owner_id')==who.id]
+                    existing_policy=existing_futu[0] if len(existing_futu)==1 else None
+                    requested_markets=raw['futuMarkets'] if 'futuMarkets' in raw else (existing_policy.get('markets') if existing_policy else None)
+                    selected,opend_policy=configured_opend(who,raw['futuHost'],raw['futuPort'],requested_markets,purposes=existing_policy.get('purposes') if existing_policy else None)
                     targets=[target for target in targets if target.get('id')!=selected['id']]+[selected]
                     policies=[policy for policy in policies if policy.get('id')!=opend_policy['id']]+[opend_policy]
                 available=[target for target in targets if target.get('source')=='futu' and (not approved_opend or target['id']==opend_policy['target_id'])]
@@ -535,10 +538,14 @@ class PrivateRuntimeSettings:
                     except (ValueError,TypeError):raise HTTPException(422,'富途端口无效') from None
                 try:target=Target(**selected).validate(self.db.settings.environment)
                 except (ValueError,TypeError):raise HTTPException(422,'富途固定目标或明文许可无效') from None
+                normalized_markets = list(normalize_futu_markets(raw['futuMarkets'])) if 'futuMarkets' in raw and not approved_opend else None
                 for policy in policies:
                     if policy.get('target_id')==target.id:
                         if policy.get('owner_id')!=who.id:raise HTTPException(403,'不能用旧字段改写其他本人来源')
                         policy['target_fingerprint']=target.fingerprint
+                        if normalized_markets is not None:
+                            policy['markets']=normalized_markets
+                            opend_policy=policy
                 groups.setdefault('sources',{}).update(dividend_source_targets=targets,market_data_policies=policies)
                 unhandled=[key for key in unhandled if key not in futu_keys]
             url_groups={'currencyApiUrl':'fx_provider_targets','earningsApiUrl':'earnings_targets','cnEarningsApiUrl':'earnings_targets','hkEarningsApiUrl':'earnings_targets','quoteApiUrl':'dividend_source_targets','chartApiUrl':'dividend_source_targets','searchApiUrl':'market_discovery_targets','usLogoApiUrl':'asset_source_targets','cnLogoApiUrl':'asset_source_targets','trumpArchiveApiUrl':'feed_targets'}
@@ -577,6 +584,24 @@ class PrivateRuntimeSettings:
                     ORDER BY c.created_at DESC LIMIT 1""", (who.id,policy.id,policy.fingerprint,self.db.settings.instance_id))).fetchone()
                 if not current:
                     configured = await Authority(Bound(conn,self.db.settings), (policy,)).configure(who,uuid5(UUID(str(request_id)),'opend-source'),policy.id)
+                    new_revision = configured['revision']
+                    # Revoke superseded client demands on older OpenD revisions so removed
+                    # markets stop polling Futu immediately and do not count toward quota.
+                    stale = await (await conn.execute(
+                        """UPDATE market_demands d SET revoked_at=clock_timestamp(),revision=d.revision+1
+                           FROM market_streams s JOIN market_source_configs c
+                             ON c.owner_id=s.owner_id AND c.revision=s.source_revision
+                           WHERE d.owner_id=%s AND d.owner_id=s.owner_id AND d.stream_id=s.id
+                             AND d.origin='client' AND d.revoked_at IS NULL
+                             AND c.policy_id=%s AND s.source_revision<>%s
+                           RETURNING d.stream_id""",
+                        (who.id, policy.id, new_revision),
+                    )).fetchall()
+                    if stale:
+                        await conn.execute(
+                            'UPDATE market_streams SET demand_generation=demand_generation+1 WHERE owner_id=%s AND id=ANY(%s)',
+                            (who.id, [row['stream_id'] for row in stale]),
+                        )
                     outputs.append({'authority':'opend-source',**configured})
             if fx_setup:
                 from .fx_settings_bridge import apply

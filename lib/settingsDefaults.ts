@@ -76,6 +76,7 @@ export const DEFAULT_SETTINGS: SiteSettings = {
   quoteSource: "auto",
   futuHost: "127.0.0.1",
   futuPort: "11111",
+  futuMarkets: ["US", "HK", "CN"],
   footerDesc: "一个轻量、免费的股票记录网站，帮你管理自选与持仓。",
   quoteApiUrl: "https://qt.gtimg.cn/q=",
   searchApiUrl: "https://smartbox.gtimg.cn/s3/?v=2&q={q}&t=all",

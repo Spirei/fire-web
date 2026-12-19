@@ -1111,3 +1111,41 @@ async def test_native_quote_entry_and_transaction_scope(quoted, monkeypatch, cha
         assert tracking['tracked'] is expected_tracking, tracking
         if not expected_tracking:
             assert tracking['status'] == 403
+
+
+async def test_narrowing_reconfirmed_futu_markets_routes_cn_to_alternate_without_403(quoted, monkeypatch):
+    from alcor_api.market_contract import Query
+    from test_f15_intent import token
+
+    client, app, authority, _transport, _revision, _headers, _source = quoted
+    write_headers = await token(app, 'portfolio.read portfolio.write')
+    base = authority.policies[0]
+    futu_all = replace(base, id='opend-narrow-test', source='futu', source_version='futu-sdk-records-v1', markets=('US', 'HK', 'CN'))
+    backup_cn = replace(base, id='backup-cn-live', source='controlled_backup', markets=('US', 'HK', 'CN'), license_revision='backup-cn-v1')
+    authority.policies = (futu_all, backup_cn)
+    futu_old = await client.post('/api/market/sources', json={'request_id': str(uuid4()), 'policy_id': futu_all.id})
+    backup_cfg = await client.post('/api/market/sources', json={'request_id': str(uuid4()), 'policy_id': backup_cn.id})
+    assert futu_old.status_code == 200 and backup_cfg.status_code == 200
+    # Create an old Futu CN stream (no backup fact yet).
+    await demand(client, futu_old.json()['revision'], Query('latest', 'CN', '600519'))
+    # Reconfirm Futu with CN unchecked (US + HK only).
+    futu_narrow = replace(futu_all, markets=('US', 'HK'))
+    authority.policies = (futu_narrow, backup_cn)
+    futu_new = await client.post('/api/market/sources', json={'request_id': str(uuid4()), 'policy_id': futu_narrow.id})
+    assert futu_new.status_code == 200, futu_new.text
+    app.state.db.settings._legacy_quote_source = 'auto'
+    app.state.db.settings._legacy_quote_order = ['futu', 'controlled_backup']
+    monkeypatch.setattr('alcor_api.legacy_quote_api.requested_session', lambda: 'REGULAR')
+    cn_body = body({'id': 'cn-1', 'market': 'CN', 'code': '600519'})
+    reply = await client.post('/api/v2/quotes', json=cn_body, headers={**write_headers, 'x-alcor-register-demand': 'true'})
+    assert reply.status_code == 200, reply.text
+    assert reply.json()['data']['tracking']['tracked'] is True
+    async with app.state.db.connection() as conn:
+        active_sources = await (await conn.execute(
+            """SELECT DISTINCT s.source_revision FROM market_streams s
+               JOIN market_demands d ON d.owner_id=s.owner_id AND d.stream_id=s.id
+               WHERE s.query->>'market'='CN' AND s.query->>'code'='600519'
+                 AND d.revoked_at IS NULL AND s.source_revision=%s""",
+            (backup_cfg.json()['revision'],),
+        )).fetchall()
+    assert len(active_sources) == 1

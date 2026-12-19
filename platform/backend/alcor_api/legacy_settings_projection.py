@@ -22,6 +22,9 @@ def project(groups):
             futu=[target for target in values.get('dividend_source_targets',[]) if target.get('source')=='futu']
             if len(futu)==1:
                 result.update(futuHost=futu[0]['host'],futuPort=str(futu[0]['port']))
+                futu_policies=[policy for policy in values.get('market_data_policies',[]) if policy.get('target_id')==futu[0]['id']]
+                if len(futu_policies)==1 and isinstance(futu_policies[0].get('markets'),(list,tuple)):
+                    result['futuMarkets']=[market for market in ('US','HK','CN') if market in futu_policies[0]['markets']]
             for person,field in (('trump','tradingSquareTrumpRefreshMinutes'),('duan','tradingSquareDuanRefreshMinutes')):
                 declared=values.get('peopleRefreshIntervals',{}).get(person)
                 if declared is not None:result[field]=declared
