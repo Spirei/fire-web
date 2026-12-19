@@ -322,6 +322,7 @@ def mount_legacy_identity(app,settings,db,factors,passkeys,management,rate_limit
         from .account_sync_api import discovery as account_sync_discovery
         value['account_sync'] = account_sync_discovery()
         if version == 2:
+            value['feedback_version'] = 1
             from .native_qr_login import qr_login_discovery
             from .personal_ledger_archive import native_files_discovery
             from .native_portfolio_analysis import discovery as portfolio_analysis_discovery

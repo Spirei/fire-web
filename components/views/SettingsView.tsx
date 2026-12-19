@@ -3,6 +3,7 @@
 import { sourceSettingsPatch } from "@/lib/sourceSettingsPatch";
 import { useWorkspaceForeground } from "@/lib/useWorkspaceForeground";
 import MarketSourceSettings from "@/components/MarketSourceSettings";
+import FeedbackInbox from "@/components/FeedbackInbox";
 import HithinkSettings from "@/components/HithinkSettings";
 import Avatar from "@/components/Avatar";
 import { SESSION_PROOF, requestAdminProof } from "@/lib/adminProof";
@@ -172,7 +173,7 @@ const SETTINGS_CATEGORIES = [
   { key: "services", label: "功能与模型", icon: "model", desc: "配置模型服务与内容更新。", anchors: ["translation", "trading-square"] },
   { key: "social", label: "通知与配置", icon: "social", desc: "配置企业微信、Telegram、飞书、QQ、Discord、WebPush 和邮件。", anchors: ["wechat", "telegram", "feishu", "qq", "discord", "webpush", "mail", "mail-templates"] },
   { key: "system", label: "数据与系统", icon: "data", desc: "管理备份、定时任务和账户数据。", anchors: ["cron", "backups", "danger", "delete-account"] },
-  { key: "developer", label: "开发与关于", icon: "api", desc: "查看接口文档、版本与技术信息。", anchors: ["api", "about"] }
+  { key: "developer", label: "开发与关于", icon: "api", desc: "查看接口文档、版本与技术信息。", anchors: ["api", "feedback", "about"] }
 ];
 const SETTINGS_ANCHORS = SETTINGS_SEARCH_INDEX.map((item) => item.anchor);
 const SOURCE_DETAIL_ANCHORS = new Set(["sources", "source-reports", "source-content"]);
@@ -745,7 +746,8 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
     const origin = searchParams.get("from");
     return origin === "home" || SETTINGS_CATEGORIES.some(item => item.key === origin) ? origin : null;
   });
-  const homeIsBackground = categoryPage === "home" || (!categoryPage && detailOrigin === "home");
+  const feedbackPage = !categoryPage && sub === "site" && activeAnchor === "feedback" && isAdminUser;
+  const homeIsBackground = categoryPage === "home" || (!categoryPage && detailOrigin === "home" && !feedbackPage);
   const allowedItems = SETTINGS_SEARCH_INDEX.filter((item) => isAdminUser || (!ADMIN_SUB_KEYS.has(item.sub) && !item.adminOnly));
   const categories = SETTINGS_CATEGORIES.map((category) => ({ ...category, items: category.anchors.flatMap((anchor) => allowedItems.filter((item) => item.anchor === anchor)) })).filter((category) => category.items.length > 0);
   const currentCategory = categories.find((category) => category.key === categoryPage || (!categoryPage && category.anchors.includes(activeAnchor)));
@@ -1982,17 +1984,17 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
 
       <div className="sw-content flex min-w-0 flex-1 flex-col">
         {/* 内容头部 */}
-        <div className="sw-page-head flex flex-none items-center justify-between gap-3" data-detail-open={!categoryPage}>
+        <div className="sw-page-head flex flex-none items-center justify-between gap-3" data-detail-open={!categoryPage && !feedbackPage}>
           <div className="min-w-0">
             {homeIsBackground && <span className="sc-mobile-brand">Alcor</span>}
             {!homeIsBackground && <button type="button" className="sc-back sc-category-back" onClick={() => openCategory(categoryPage ? "home" : detailOrigin || currentCategory?.key || "home")}><span aria-hidden="true">←</span> {categoryPage ? "设置首页" : currentCategory?.label || "设置首页"}</button>}
-            <h2>{homeIsBackground ? <><span className="hidden md:inline">首页</span><span className="md:hidden">账户设置</span></> : currentCategory?.label || "账户设置"}</h2>
-            <p>{homeIsBackground ? "管理个人信息与账户安全。" : currentCategory?.desc}</p>
+            <h2>{homeIsBackground ? <><span className="hidden md:inline">首页</span><span className="md:hidden">账户设置</span></> : feedbackPage ? "App 反馈工单" : currentCategory?.label || "账户设置"}</h2>
+            <p>{homeIsBackground ? "管理个人信息与账户安全。" : feedbackPage ? "查看问题和建议，回复用户或标记已解决。" : currentCategory?.desc}</p>
           </div>
         </div>
 
         <div ref={contentScrollRef} className="sw-content-scroll min-h-0 flex-1 overflow-y-auto">
-          {categoryPage ? categoryPage === "home" ? homeLanding : <div className="sc-landing">{categoryList}</div> : sub === "passkeys" ? <>
+          {categoryPage ? categoryPage === "home" ? homeLanding : <div className="sc-landing">{categoryList}</div> : feedbackPage ? <FeedbackInbox key={user.id} account={user.id} /> : sub === "passkeys" ? <>
             {detailBackground}
             <PasskeySettings admin={user.role === "admin"} dataSource={passkeyData} mode={activeAnchor === "passkey-config" ? "config" : "keys"} onClose={() => openCategory(detailOrigin || "account")} />
           </> : <>

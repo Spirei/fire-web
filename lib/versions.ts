@@ -8691,7 +8691,7 @@ export const V0_1_106_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+const V0_1_107_ENTRY: VersionEntry = {
   ...V0_1_106_ENTRY,
   version: "v0.1.107", date: "2026-12-19", summary: "接入同花顺金融数据并对齐 OpenAPI 3.1 规范",
   software: V0_1_106_ENTRY.software.map(item => ({ ...item, version: "v0.1.107" })),
@@ -8702,10 +8702,18 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_107_ENTRY,
+  version: "v0.1.108", date: "2026-12-20", summary: "App 反馈工单",
+  software: V0_1_107_ENTRY.software.map(item => ({ ...item, version: "v0.1.108" })),
+  changes: [{title: "App 反馈工单", desc: "在「设置 → 开发与关于」新增 App 反馈工单，支持管理员查看用户主动附上的设备信息与附件、回复及标记已解决。用户可查看本人反馈并继续追问。", kind: "feature"}],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_107_ENTRY,
   V0_1_106_ENTRY,
   V0_1_105_ENTRY,
   V0_1_104_ENTRY,

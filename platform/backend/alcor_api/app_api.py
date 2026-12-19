@@ -14,7 +14,7 @@ NATIVE_FAMILIES = frozenset({
     "upload", "watch-groups",
 })
 AUTH_FAMILIES = frozenset({
-    "avatar", "config", "consent", "device-proof", "email", "email-change", "email-verification",
+    "avatar", "config", "consent", "feedback", "device-proof", "email", "email-change", "email-verification",
     "login", "me", "passkeys", "password", "password-change", "password-reset",
     "permissions", "profile", "qr-login", "revoke", "security-devices", "token", "totp",
 })

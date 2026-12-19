@@ -526,6 +526,8 @@ async def retire_account(conn, who, user_id, data, request_id, *, self_close=Fal
     await conn.execute("DELETE FROM watch_group_icon_versions WHERE owner_id=%s", (user_id,))
     await conn.execute("DELETE FROM resource_media_objects WHERE owner_id=%s", (user_id,))
     await conn.execute("DELETE FROM account_preferences WHERE user_id=%s", (user_id,))
+    # A closed account must not leave its private support content or uploads behind.
+    await conn.execute("DELETE FROM feedback_tickets WHERE owner_id=%s", (user_id,))
     history_installed = (await (await conn.execute(
         "SELECT EXISTS(SELECT 1 FROM public.schema_migrations WHERE name='0150_fire_web_preferences.sql') AS installed"
     )).fetchone())["installed"]

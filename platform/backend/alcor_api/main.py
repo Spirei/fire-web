@@ -533,6 +533,8 @@ def create_app(settings: Settings | None = None):
     from .trading_api import mount_trading
     mount_trading(app, db)
     from .price_alert_runtime import from_settings as price_alerts_from_settings
+    from .feedback import mount as mount_feedback
+    mount_feedback(app, db)
     from .price_alert_api import mount as mount_price_alerts
     app.state.price_alerts = price_alerts_from_settings(db)
     mount_price_alerts(app, app.state.price_alerts)

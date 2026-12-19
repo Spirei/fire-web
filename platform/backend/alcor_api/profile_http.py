@@ -18,6 +18,8 @@ async def bounded_body(request, limit):
 
 
 def body_budget(path):
+    if path in {"/api/v2/auth/feedback", "/api/app/auth/feedback"}:
+        return 17 * 1024 * 1024
     if path == "/api/v2/account-assets/native-ledger/transactions":
         return 512 * 1024
     if path == "/api/auth/personal-home":

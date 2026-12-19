@@ -122,6 +122,7 @@ const ICON_PATHS: Record<string, React.ReactNode> = {
     </>
   ),
   "app-nav": (<><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></>),
+  "feedback": (<><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-5 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M8 9h8m-8 4h5"/></>),
   "mobile-nav": (<><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M9 17h6M10 7l2-2 2 2M10 11l2 2 2-2"/></>),
   tag: (
     <>
