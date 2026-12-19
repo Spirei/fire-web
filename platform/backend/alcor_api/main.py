@@ -347,9 +347,13 @@ def create_app(settings: Settings | None = None):
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request, exc):
+        if request.url.path.startswith("/api/hithink/"):
+            from .api_envelope import envelope_error
+            code_map = {400: 1002, 401: 2001, 403: 2003, 404: 3001, 405: 1002, 409: 1004, 422: 1002, 429: 4001}
+            return envelope_error(request, exc.status_code, code_map.get(exc.status_code, 5001), str(exc.detail), headers=exc.headers)
         if version := native_wire_version(request.url.path):
             code=getattr(exc,'business_code',{400:40002,401:40101 if '需要有效的 App 连接' in str(exc.detail) else 40102,403:40301,404:40401,405:40501,408:40801,409:40901,413:41301,415:41501,422:40003,429:42901}.get(exc.status_code,50001))
-            return JSONResponse(status_code=exc.status_code,content={'code':code,'message':str(exc.detail)},headers={**(exc.headers or {}),'Cache-Control':'no-store','X-Alcor-API-Version':version})
+            return JSONResponse(status_code=exc.status_code,content={'code':code,'message':str(exc.detail)},headers={**(exc.headers or {}),'Cache-Control':'no-store','X-Alcor-API-Version':version,'X-Request-ID':getattr(request.state,'request_id','')})
         if request.url.path in LEGACY_WEB_PATHS:
             payload = {'error': str(exc.detail)}
             if exc.headers and exc.headers.get('X-Alcor-Reauthentication') == 'required':
@@ -361,8 +365,11 @@ def create_app(settings: Settings | None = None):
 
     @app.exception_handler(RequestValidationError)
     async def input_error(request, exc):
+        if request.url.path.startswith("/api/hithink/"):
+            from .api_envelope import envelope_error
+            return envelope_error(request, 400, 1002, "请求参数格式或范围无效", reason="invalid_input")
         if version := native_wire_version(request.url.path):
-            return JSONResponse(status_code=400,content={'code':40002,'message':'请求参数无效'},headers={'Cache-Control':'no-store','X-Alcor-API-Version':version})
+            return JSONResponse(status_code=400,content={'code':40002,'message':'请求参数无效'},headers={'Cache-Control':'no-store','X-Alcor-API-Version':version,'X-Request-ID':getattr(request.state,'request_id','')})
         return error(request, 422, "invalid_input", "输入格式或范围不符合要求")
 
     @app.exception_handler(PoolTimeout)

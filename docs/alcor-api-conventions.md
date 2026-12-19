@@ -1,18 +1,19 @@
 # Alcor API 规范与同花顺金融数据接入契约
 
-本文档对照结构化金融 API（OpenAPI 3.1.0 / 同花顺扶摇 Financial-API 规范）明确 Alcor 服务端新增接口的统一契约，同时保持既有 App v1/v2 入口与字段完全兼容。
+本文档对照结构化金融 API（OpenAPI 3.1.0 / 同花顺扶摇 Financial-API 规范）明确 Alcor 服务端新增接口的统一契约、全量接入范围与故障兜底机制，同时完整保持既有 App v1/v2 契约兼容。
 
 ## 1. 机器可读契约与文档索引
 
 | 入口 | 格式 | 说明 |
 | --- | --- | --- |
-| `GET /api/docs/openapi.json` | OpenAPI 3.1.0 JSON | 面向开发者与工具链的结构化契约（含鉴权、信封、错误码、Hithink 与 App v2 入口） |
+| `GET /api/docs/openapi.json` | OpenAPI 3.1.0 JSON | 结合精细化契约与实时挂载路由生成的全站 OpenAPI 3.1 规范（含 `servers`） |
 | `GET /api/v2/openapi.json` | OpenAPI 3.1.0 JSON | 同构 OpenAPI 3.1 契约，附带 `X-Alcor-API-Version: 2` |
-| `GET /api/docs/llms.txt` | `text/plain; charset=utf-8` | 面向 AI Agent 与代码助手的精简接口与规范索引 |
+| `GET /api/docs/llms.txt` | `text/plain; charset=utf-8` | 面向 AI Agent 与代码助手的精简索引 |
+| `GET /api/docs/llms-full.txt` | `text/plain; charset=utf-8` | 完整规范全文、错误码表、白名单枚举与全站端点清单 |
 
-## 2. 统一响应信封与追踪
+## 2. 统一响应信封、严格校验与追踪
 
-新规范端点（`/api/hithink/*` 及后续新增规范端点）统一采用固定四字段信封：
+新规范端点（`/api/hithink/*`）统一采用固定信封，绝不泄出框架默认 422 结构：
 
 ```json
 {
@@ -24,47 +25,38 @@
 ```
 
 - **成功判断**：同时满足 HTTP `200` 且 `code == 0`。
-- **错误响应**：`code != 0`，`data` 恒为 `null`，同时附带与 `request_id` 一致的 `X-Request-ID` 响应头与 `Cache-Control: private, no-store`。
-- **旧客户端兼容**：既有 `/api/v1/*`、`/api/v2/*` 保持原有 `{code, message, data}` 业务码与响应结构，所有响应均继续携带 `X-Request-ID` 与 `X-Alcor-API-Version`。
+- **错误响应**：`code != 0`，`data` 恒为 `null`，附带机读 `reason` 字段（及 `X-Alcor-Error-Reason` 响应头）、`X-Request-ID` 与 `Cache-Control: private, no-store`。
+- **严格参数校验**：拒绝未知或重复 query 参数；整数/布尔/日期解析失败统一返回 `code=1002`；互斥参数冲突（如同时传 `limit` 与 `start`/`end` 或半开区间）返回 `code=1004`。
+- **批量接口局部空组**：批量快照、批量财报、批量估值按首次出现顺序去重；有效但上游无记录的标的保留显式空组（`empty: true` 或 `timestamp: null, item: []`），局部非法代码收入 `skipped` 而不整批失败，全部无效才返回 `3001`。
+- **既有客户端兼容**：`/api/v1/*`、`/api/v2/*`、`/api/app/*` 完整保持原 `{code, message, data}` 业务码与结构，并确保错误与校验响应均附带 `X-Request-ID` 与 `X-Alcor-API-Version`。
 
-## 3. 错误码分类与退避规则
+## 3. 复权口径与空值规则
 
-| `code` | HTTP 状态 | 语义 | 调用方处理 |
-| --- | --- | --- | --- |
-| `0` | 200 | 成功 | 读取 `data` |
-| `1001` | 400 | 缺少必填参数 | 补齐参数，不重试原请求 |
-| `1002` | 400 | 参数格式或 JSON 无效 | 规范化代码、日期、枚举或结构 |
-| `1003` | 400 | 参数超出允许范围 | 缩小分页、批量数量或时间窗口 |
-| `1004` | 409 | 参数互斥或配置修订冲突（CAS） | 重新读取最新版本后再提交 |
-| `2001` | 401 / 400 | 未认证或缺少有效凭据 | 重新认证或配置 API Key |
-| `2003` | 403 | 无权限或上游 API Key 无效 | 核对管理员权限或检查 API Key 有效性 |
-| `2004` | 503 / 403 | 能力未开启或当前 Key 未获授权 | 在设置页启用对应能力或核对账号权限 |
-| `3001` | 404 | 标的或资源不存在 | 先经标的检索消歧，不猜测交易所后缀 |
-| `3002` | 503 | 上游数据尚未就绪 | 保留 `request_id`，稍后再查，不补零 |
-| `3004` | 400 | 资产类型或市场不支持 | 切换至适用市场的接口 |
-| `4001` | 429 | 触发频率限流或日限额 | 读取 `Retry-After`；秒限退避重试，日限停止自动重试 |
-| `5001` | 500 / 502 | 内部或上游响应协议异常 | 有界退避重试，保留 `request_id` 排查 |
-| `5002` | 504 | 上游响应超时 | 有界退避重试 |
-| `5003` | 503 / 502 | 上游网络或服务暂不可用 | 退避重试，不伪造默认值 |
+- **完整复权支持**：A 股历史 K 线支持 `none`（不复权）、`qfq`（前复权 → 上游 `forward`）、`hfq`（后复权 → 上游 `backward`），响应同时回显标准 `adjust` 与 `providerAdjust`，并配套提供 `/api/hithink/a-share/corporate-actions` 除复权事件流。
+- **空值不补零**：上游未披露、停牌缺项或不存在的财务/行情/估值字段保持 `null` 或省略，绝不填充为 `0`。
 
-## 4. 空值、币种、时区与幂等约定
+## 4. API Key 失效 / 限流熔断与多层兜底方案
 
-- **空值不补零**：上游未披露、停牌缺项或不存在的财务/行情字段保留 `null` 或省略，绝不填充为 `0`。
-- **原始币种与精度**：A 股价格与财报金额以 `CNY` 原币元计价，每股指标为 `元/股`，解码阶段采用十进制 `Decimal` 校验有限性。
-- **时区与时间戳**：服务端观测时间采用带时区的 UTC ISO-8601 字符串；A 股交易日、报告期与毫秒时间戳按 `Asia/Shanghai` 解释。
-- **写操作幂等与 CAS**：管理配置写入（如 `PUT /api/hithink/config`）须提供客户端 UUID `requestId` 与当前 `expectedRevision`；未确认超时时复用原编号核对，不静默换号重放。
+当同花顺 API Key 失效（`2001`/`2003`）、触发今日限额（`4001 daily_limited`）、秒级限流（`4001 rate_limited`）或连续上游故障（`5002`/`5003`）时，服务端自动启动熔断与兜底：
 
-## 5. 同花顺金融数据（扶摇 API）接入端点
+1. **熔断冷却状态机**：
+   - `key_invalid`：触发后熔断冷却 30 分钟，避免反复发出无效认证请求；管理员在设置页保存新 Key 或通过连接测试后立即解除。
+   - `daily_limited`：严格停止自动重试，按 `Asia/Shanghai` 冷却至次日 `00:00`，响应头附带 `X-RateLimit-Kind: daily_limited` 与 `Retry-After`。
+   - `rate_limited`：短暂退避 30 秒，响应头附带 `X-RateLimit-Kind: rate_limited`。
+   - `upstream_unavailable`：连续 3 次上游失败触发 60 秒熔断。
+2. **A 股行情与 K 线自动回退备用行情源**：熔断开启时 `market_transport` 立即短路同花顺采集，Alcor 现有多源行情池自动无缝切换至已授权的 **富途、腾讯、东方财富、Yahoo**（行情与日 K 零中断）。
+3. **A 股财务报表 7 天长效降级缓存**：`/api/financials?market=CN` 与 `/api/hithink/a-share/financials` 在熔断期间优先返回最近 7 天内已核实的真实财报缓存，并显式标注 `stale: true`、`degraded: true` 与 `fallbackReason`；从未拉取过的标的诚实提示更新 Key 或明日再试，绝不造数。
+4. **设置页实时可见**：`GET /api/hithink/config` 与「设置 → 投资与行情 → 同花顺金融数据」实时展示熔断与兜底状态及冷却截止时间。
 
-站点统一通过服务端管理 `fuyao.aicubes.cn` 连接与凭据（管理员在「设置 → 股票设置 → 同花顺金融数据」配置），API Key 经实例 Vault 密钥加密保存于 PostgreSQL，绝不向前端或 App 回显明文。
+## 5. 全量已接入端点清单（53 项 A 股/指数/资讯/港股新股/元数据）
 
-| 方法 | 路径 | 权限 | 说明 |
-| --- | --- | --- | --- |
-| `GET` | `/api/hithink/config` | 网页管理员 | 读取启用状态、能力开关、是否已配置 Key 与上次测试结果 |
-| `PUT` | `/api/hithink/config` | 网页管理员（同源） | 加密保存/保留/清除 API Key，启用后同步 A 股行情源策略 |
-| `POST` | `/api/hithink/test` | 网页管理员（同源） | 探测 `600519.SH` 快照，返回延迟与上游追踪号 |
-| `GET` | `/api/financials?market=CN&code=600519` | 登录用户 / Web | 个股详情页「财务」标签自动读取 A 股三张财报与估值快照 |
-| `GET` | `/api/hithink/a-share/financials` | 登录用户 / App | 规范信封查询 A 股三表、五类指标与估值（服务端 10 分钟缓存） |
-| `GET` | `/api/hithink/a-share/snapshot` | 登录用户 / App | 批量查询 A 股实时行情快照（单次最多 20 只，15 秒缓存） |
-| `GET` | `/api/hithink/a-share/history` | 登录用户 / App | 查询 A 股日/周/月 K 线与前/后/不复权（5 分钟缓存） |
-| `GET` | `/api/hithink/tickers/search` | 登录用户 / App | 按代码或名称检索 A 股及基金标的（5 分钟缓存） |
+| 分组 | 路径 | 说明 |
+| --- | --- | --- |
+| 配置与诊断 | `GET/PUT /api/hithink/config`、`GET /api/hithink/config/operations/{request_id}`、`POST /api/hithink/test` | 管理员加密管理 API Key（支持 `X-Alcor-Expected-Account` 账号核对、UUID 幂等回执与连通测试） |
+| 财务与估值 | `GET /api/financials?market=CN`、`GET /api/hithink/a-share/financials`、`/financials/batch`、`/financials/indicators`、`/valuations` | 三张财报（支持季度/年度、区间与 `limit` 互斥）、批量财报、五类能力指标与批量估值 |
+| 行情与复权 | `GET /api/hithink/a-share/snapshot`、`/history`、`/corporate-actions`、`/calendar`、`/ipo` | A 股快照（自动补齐中文名）、日/周/月前/后/不复权 K 线、除复权因子、交易日历与新股日历 |
+| 指数与板块 | `GET /api/hithink/a-share/indices/{catalog\|constituents\|by-stock\|snapshot\|history}` | 同花顺指数/概念目录、成分股、个股所属板块反查、指数快照与单只/批量历史 K 线 |
+| 特色与竞价 | `GET /api/hithink/a-share/special/{kind}` | 热榜/飙升榜/涨跌停池/连板天梯/龙虎榜/营业部/异动监控/集合竞价等 20 项 |
+| 资讯与公告 | `GET /api/hithink/news/{kind}` | 快讯/刷新、个股公告列表与详情解读、个股分时新闻、异动解读、热门专题、资讯正文共 8 项 |
+| 港股新股 | `GET /api/hithink/hk-share/ipo/{applications\|calendar\|detail}` | 港股递表记录、认购与待上市日历、发行详情共 3 项 |
+| 标的元数据 | `GET /api/hithink/tickers/search`、`/tickers/list` | 标的检索与代码表分页浏览 |

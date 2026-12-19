@@ -20,6 +20,18 @@ type TestResult = {
   code?: number;
 };
 
+type HealthSnapshot = {
+  state: string;
+  degraded: boolean;
+  reason?: string | null;
+  message?: string;
+  cooldownUntil?: string | null;
+  fallbackPolicy?: {
+    quotesAndHistory?: string;
+    financials?: string;
+  };
+};
+
 type HithinkConfig = {
   provider: string;
   providerName: string;
@@ -30,11 +42,17 @@ type HithinkConfig = {
   enableQuotes: boolean;
   apiKeyConfigured: boolean;
   quoteSourceConfigured: boolean;
+  health?: HealthSnapshot;
   lastTest: TestResult | null;
   capabilities: {
     aShareFinancials: boolean;
     aShareQuotes: boolean;
     aShareHistory: boolean;
+    adjustments?: string[];
+    aShareIndices?: boolean;
+    aShareSpecialData?: boolean;
+    newsAndNotices?: boolean;
+    hkShareIpo?: boolean;
     tickerSearch: boolean;
   };
   warning?: string | null;
@@ -369,8 +387,8 @@ export default function HithinkSettings({
           <b>A 股行情与日 / 周 / 月 K 线</b>
           <span>
             {config?.quoteSourceConfigured
-              ? "已同步到服务端 A 股数据源池"
-              : "开启并保存后自动接入服务端 A 股行情与历史 K 线"}
+              ? "已同步至服务端 A 股数据源池 · 支持不复权 / 前复权 / 后复权"
+              : "开启并保存后自动接入服务端 A 股行情与前/后/不复权 K 线"}
           </span>
         </div>
         <Toggle
@@ -380,6 +398,28 @@ export default function HithinkSettings({
           onChange={() => setEnableQuotes((value) => !value)}
         />
       </div>
+
+      {config?.health && (
+        <div className="sw-row">
+          <div className="sw-row-label">
+            <b>熔断与兜底状态</b>
+            <span className={config.health.degraded ? (config.health.state === "key_invalid" ? "text-up" : "text-[#e5a13b]") : "text-[#0fa07b]"}>
+              {config.health.degraded
+                ? `${config.health.message || "已降级回退备用源"}${config.health.cooldownUntil ? `（冷却至 ${new Date(config.health.cooldownUntil).toLocaleString("zh-CN", { hour12: false })}）` : ""}`
+                : "正常 · 失效或限流时自动回退备用行情源并保留财报缓存"}
+            </span>
+          </div>
+          <span
+            className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ring-2 ring-white dark:ring-[#151b26] ${
+              !config.health.degraded
+                ? "bg-emerald-500"
+                : config.health.state === "key_invalid"
+                  ? "bg-red-500"
+                  : "bg-amber-400"
+            }`}
+          />
+        </div>
+      )}
 
       {testResult && (
         <div className="sw-row">

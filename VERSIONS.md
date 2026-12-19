@@ -2,8 +2,8 @@
 
 ## v0.1.107 · 2026-12-19
 
-- 在「设置 → 投资与行情」新增同花顺金融数据配置区块，支持管理员加密保存或清除 API Key、在线测试连接并控制能力开关；打通个股详情页 A 股三张财报与估值快照，同时接入服务端 A 股行情与日/周/月 K 线数据源。
-- 对照同花顺 OpenAPI 3.1 规范优化站点 API，新增 `/api/docs/openapi.json`、`/api/v2/openapi.json` 与 `/api/docs/llms.txt` 机器可读契约，为新接口统一 `{code, message, request_id, data}` 响应信封、语义错误码与空值不补零规则，并保持既有 App v1/v2 完全兼容。
+- 在「设置 → 投资与行情」新增同花顺金融数据配置区块，支持管理员加密保存或清除 API Key、在线测试连接、查看熔断与兜底状态；打通个股详情页 A 股三张财报、五类财务指标、估值快照与季度/年度切换，全量接入前/后/不复权 K 线、除复权、交易日历、指数板块、特色数据、资讯公告与港股新股接口；当 API Key 失效或限流时自动熔断回退备用行情源并启用 7 天财报降级缓存。
+- 对照同花顺 OpenAPI 3.1 规范优化站点 API，新增动态全路由 `/api/docs/openapi.json`、`/api/v2/openapi.json` 与 `/api/docs/llms.txt`、`/api/docs/llms-full.txt`；新接口统一 `{code, message, request_id, data}` 信封、严格校验参数与互斥规则（`1002`/`1004`）、透出 `rate_limited`/`daily_limited` 限流区分与批量局部空组，完整保持既有 App v1/v2 兼容。
 
 ## v0.1.106 · 2026-12-16
 

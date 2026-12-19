@@ -96,11 +96,19 @@ def mount_sec_financial_statements(app, settings, authority):
                         period = 'quarterly'
                     return JSONResponse(await hithink.get_a_share_financials(raw_code, period=period), headers=HEADERS)
                 except HithinkError as exc:
-                    if exc.code == 2004:
+                    if exc.code in (2001, 2003, 2004, 4001):
+                        extra = {'Retry-After': str(exc.retry_after)} if exc.retry_after else {}
+                        if exc.reason:
+                            extra['X-Alcor-Error-Reason'] = exc.reason
                         return JSONResponse({'market': market, 'code': raw_code, 'supported': False,
-                                             'error': exc.message}, headers=HEADERS)
+                                             'errorCode': exc.code, 'reason': exc.reason,
+                                             'request_id': getattr(request.state, 'request_id', ''),
+                                             'error': exc.message}, headers={**HEADERS, **extra})
                     extra = {'Retry-After': str(exc.retry_after)} if exc.retry_after else {}
-                    return JSONResponse({'error': exc.message, 'code': exc.code}, status_code=exc.http_status,
+                    return JSONResponse({'error': exc.message, 'code': exc.code,
+                                         'reason': exc.reason,
+                                         'request_id': getattr(request.state, 'request_id', '')},
+                                        status_code=exc.http_status,
                                         headers={**HEADERS, **extra})
             if market != 'US':
                 return JSONResponse({'market': market, 'code': raw_code, 'supported': False,

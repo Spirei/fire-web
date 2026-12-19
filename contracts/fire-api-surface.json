@@ -508,6 +508,11 @@
     },
     {
       "method": "GET",
+      "path": "/api/docs/llms-full.txt",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
       "path": "/api/docs/llms.txt",
       "owner": "platform"
     },
@@ -698,7 +703,27 @@
     },
     {
       "method": "GET",
+      "path": "/api/hithink/a-share/calendar",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/corporate-actions",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
       "path": "/api/hithink/a-share/financials",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/financials/batch",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/financials/indicators",
       "owner": "platform"
     },
     {
@@ -708,7 +733,47 @@
     },
     {
       "method": "GET",
+      "path": "/api/hithink/a-share/indices/by-stock",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/indices/catalog",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/indices/constituents",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/indices/history",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/indices/snapshot",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/ipo",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
       "path": "/api/hithink/a-share/snapshot",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/special/[kind]",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/valuations",
       "owner": "platform"
     },
     {
@@ -722,8 +787,28 @@
       "owner": "platform"
     },
     {
+      "method": "GET",
+      "path": "/api/hithink/config/operations/[request_id]",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/hk-share/ipo/[kind]",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/news/[kind]",
+      "owner": "platform"
+    },
+    {
       "method": "POST",
       "path": "/api/hithink/test",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/tickers/list",
       "owner": "platform"
     },
     {

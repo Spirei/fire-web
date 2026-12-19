@@ -151,8 +151,9 @@ class Transport:
             api_key = secret.get_secret_value() if secret is not None else ''
             if not getattr(self.db.settings, 'hithink_enabled', False) or not getattr(self.db.settings, 'hithink_enable_quotes', True) or not api_key:
                 raise ValueError('hithink_api_key_unavailable')
+            breaker = getattr(self.db.settings, '_hithink_breaker', None)
             async with self.http_limit:
-                return await fetch(target, query, cursor, api_key)
+                return await fetch(target, query, cursor, api_key, breaker=breaker)
         if target.source != 'futu':
             raise ValueError('source_target_unavailable')
         latest = installed_latest_semantics(query)

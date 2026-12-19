@@ -1,4 +1,4 @@
-"""Hithink (Fuyao / 同花顺金融数据) read-only protocol adapter and bounded transport.
+"""Hithink (Fuyao / 同花顺金融数据) read-only protocol adapter, circuit breaker, and bounded transport.
 
 All network calls target the fixed official HTTPS origin https://fuyao.aicubes.cn
 with public DNS verification (rejecting private/loopback/link-local addresses),
@@ -28,30 +28,92 @@ VERSION = "hithink-fuyao-v1"
 HOST = "fuyao.aicubes.cn"
 BASE_URL = "https://fuyao.aicubes.cn"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
-MAX_RESPONSE_BYTES = 512 * 1024
+MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_HISTORY_SPAN_DAYS = 3650
 
+# Complete allowlist of public stock, index, news, hk-ipo, and meta endpoints from Fuyao OpenAPI 3.1.
 ALLOWED_PATHS = frozenset({
+    # Meta
     "/api/meta/tickers/search",
     "/api/meta/tickers/list",
+    # A-share core prices, calendar, corporate actions, IPO, valuations
     "/api/a-share/prices/snapshot",
     "/api/a-share/prices/historical",
     "/api/a-share/prices/historical-batch",
-    "/api/a-share/financials/income-statements",
-    "/api/a-share/financials/balance-sheets",
-    "/api/a-share/financials/cash-flow-statements",
-    "/api/a-share/financials/indicators",
-    "/api/a-share/valuations/snapshot",
-    "/api/a-share/corporate-actions/adjustment-factors",
     "/api/a-share/calendar/trading-days",
+    "/api/a-share/corporate-actions/adjustment-factors",
+    "/api/a-share/ipo/calendar-list",
+    "/api/a-share/valuations/snapshot",
+    # A-share financials (single + batch + indicators)
+    "/api/a-share/financials/income-statements",
+    "/api/a-share/financials/income-statements-batch",
+    "/api/a-share/financials/balance-sheets",
+    "/api/a-share/financials/balance-sheets-batch",
+    "/api/a-share/financials/cash-flow-statements",
+    "/api/a-share/financials/cash-flow-statements-batch",
+    "/api/a-share/financials/indicators",
+    # A-share auction & special data
+    "/api/a-share/auction/snapshot",
+    "/api/a-share/auction/short-term-benchmark",
+    "/api/a-share/special-data/abnormal-monitor-list",
+    "/api/a-share/special-data/anomaly-analysis-list",
+    "/api/a-share/special-data/anomaly-analysis-stock",
+    "/api/a-share/special-data/auction-opportunity-dates",
+    "/api/a-share/special-data/auction-stock-opportunities",
+    "/api/a-share/special-data/dragon-tiger-department-classic-record",
+    "/api/a-share/special-data/dragon-tiger-department-history",
+    "/api/a-share/special-data/dragon-tiger-list",
+    "/api/a-share/special-data/dragon-tiger-stock-institution",
+    "/api/a-share/special-data/hot-stock-list",
+    "/api/a-share/special-data/hot-stock-list-history",
+    "/api/a-share/special-data/hot-stock-rank-trend",
+    "/api/a-share/special-data/limit-break-pool",
+    "/api/a-share/special-data/limit-down-pool",
+    "/api/a-share/special-data/limit-up-ladder",
+    "/api/a-share/special-data/limit-up-pool",
+    "/api/a-share/special-data/limit-up-statistics",
+    "/api/a-share/special-data/skyrocket-list",
+    # A-share indices & sectors
+    "/api/a-share-index/catalog/ths-index-list",
+    "/api/a-share-index/constituents/ths-index-list-by-stock",
+    "/api/a-share-index/constituents/ths-stock-list",
+    "/api/a-share-index/prices/snapshot",
+    "/api/a-share-index/prices/historical",
+    "/api/a-share-index/prices/historical-batch",
+    # HK IPO
+    "/api/hk-share/ipo/application-list",
+    "/api/hk-share/ipo/calendar-list",
+    "/api/hk-share/ipo/issue-detail",
+    # Public news, flashes, notices, topics, anomalies
+    "/api/news/anomaly/analysis",
+    "/api/news/article/detail",
+    "/api/news/flash/list",
+    "/api/news/flash/refresh",
+    "/api/news/notice/detail",
+    "/api/news/notice/list",
+    "/api/news/stock/timeline-list",
+    "/api/news/topic/hot-list",
 })
 
-ADJUST_TO_FUYAO = {"none": "none", "qfq": "forward", "hfq": "backward"}
+ADJUST_TO_FUYAO = {
+    "none": "none",
+    "qfq": "forward",
+    "hfq": "backward",
+    "forward": "forward",
+    "backward": "backward",
+}
+ADJUST_CANONICAL = {
+    "none": "none",
+    "qfq": "qfq",
+    "forward": "qfq",
+    "hfq": "hfq",
+    "backward": "hfq",
+}
 FRAME_TO_INTERVAL = {"day": "1d", "week": "1w", "month": "1mo"}
 
 
 class HithinkError(Exception):
-    """Sanitized upstream error carrying business code and optional request_id."""
+    """Sanitized upstream error carrying business code, reason, and optional request_id."""
 
     def __init__(
         self,
@@ -62,6 +124,7 @@ class HithinkError(Exception):
         upstream_request_id: str | None = None,
         retry_after: int | None = None,
         rate_limit_kind: str | None = None,
+        reason: str | None = None,
     ):
         super().__init__(message)
         self.code = code
@@ -70,6 +133,138 @@ class HithinkError(Exception):
         self.upstream_request_id = upstream_request_id
         self.retry_after = retry_after
         self.rate_limit_kind = rate_limit_kind
+        self.reason = reason or rate_limit_kind
+
+
+class CircuitBreaker:
+    """Protects upstream quota and triggers automatic fallback when API key fails or hits limits.
+
+    States:
+    - healthy: normal upstream calls allowed.
+    - key_invalid: triggered by 2001/2003; cools down 30 minutes (or reset on config save / test pass).
+    - daily_limited: triggered by 4001 daily_limited; cools down until next Asia/Shanghai midnight.
+    - rate_limited: triggered by 4001 rate_limited; 30s backoff.
+    - upstream_unavailable: triggered by 3 consecutive 5002/5003 errors; 60s cooldown.
+    """
+
+    def __init__(self, *, clock=None):
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self.state: str = "healthy"
+        self.reason: str | None = None
+        self.message: str | None = None
+        self.cooldown_until: datetime | None = None
+        self.consecutive_failures: int = 0
+        self.last_error_at: datetime | None = None
+        self.last_success_at: datetime | None = None
+
+    def _now(self) -> datetime:
+        return self._clock()
+
+    def reset(self):
+        self.state = "healthy"
+        self.reason = None
+        self.message = None
+        self.cooldown_until = None
+        self.consecutive_failures = 0
+
+    def record_success(self):
+        self.reset()
+        self.last_success_at = self._now()
+
+    def record_error(self, exc: HithinkError):
+        now = self._now()
+        self.last_error_at = now
+        if exc.code in (2001, 2003):
+            self.state = "key_invalid"
+            self.reason = "key_invalid"
+            self.message = "同花顺 API Key 已失效或被撤销，A 股行情已自动回退备用源，请前往设置页更新 Key"
+            self.cooldown_until = now + timedelta(minutes=30)
+            self.consecutive_failures += 1
+            return
+        if exc.code == 4001:
+            if exc.rate_limit_kind == "daily_limited":
+                sh_now = now.astimezone(SHANGHAI)
+                next_midnight = datetime.combine(sh_now.date() + timedelta(days=1), time.min, SHANGHAI).astimezone(UTC)
+                self.state = "daily_limited"
+                self.reason = "daily_limited"
+                self.message = "同花顺今日调用额度已用尽，已停止自动重试并回退备用源，次日 00:00 自动恢复"
+                self.cooldown_until = next_midnight
+            else:
+                self.state = "rate_limited"
+                self.reason = "rate_limited"
+                self.message = "同花顺触发秒级限流，短暂退避 30 秒，期间优先使用缓存与备用源"
+                self.cooldown_until = now + timedelta(seconds=30)
+            self.consecutive_failures += 1
+            return
+        if exc.code in (5002, 5003):
+            self.consecutive_failures += 1
+            if self.consecutive_failures >= 3:
+                self.state = "upstream_unavailable"
+                self.reason = "upstream_unavailable"
+                self.message = "同花顺上游连续异常，熔断冷却 60 秒并自动切换备用行情源"
+                self.cooldown_until = now + timedelta(seconds=60)
+
+    def is_open(self) -> bool:
+        if self.state == "healthy":
+            return False
+        if self.cooldown_until is not None and self._now() >= self.cooldown_until:
+            self.reset()
+            return False
+        return True
+
+    def check_or_raise(self):
+        if not self.is_open():
+            return
+        now = self._now()
+        remaining = max(1, int((self.cooldown_until - now).total_seconds())) if self.cooldown_until else 60
+        if self.state == "key_invalid":
+            raise HithinkError(
+                2003,
+                self.message or "同花顺 API Key 已失效，请前往设置页更新",
+                http_status=403,
+                reason="key_invalid",
+            )
+        if self.state in ("daily_limited", "rate_limited"):
+            raise HithinkError(
+                4001,
+                self.message or "同花顺处于限流冷却期，请稍后再试",
+                http_status=429,
+                retry_after=remaining,
+                rate_limit_kind=self.state,
+                reason=self.state,
+            )
+        raise HithinkError(
+            5003,
+            self.message or "同花顺上游熔断冷却中，请稍后再试",
+            http_status=503,
+            retry_after=remaining,
+            reason="upstream_unavailable",
+        )
+
+    def snapshot(self) -> dict:
+        degraded = self.is_open()
+        return {
+            "state": self.state if degraded else "healthy",
+            "degraded": degraded,
+            "reason": self.reason if degraded else None,
+            "message": self.message if degraded else "运行正常",
+            "cooldownUntil": self.cooldown_until.isoformat() if degraded and self.cooldown_until else None,
+            "consecutiveFailures": self.consecutive_failures if degraded else 0,
+            "lastErrorAt": self.last_error_at.isoformat() if self.last_error_at else None,
+            "lastSuccessAt": self.last_success_at.isoformat() if self.last_success_at else None,
+            "fallbackPolicy": {
+                "quotesAndHistory": "自动回退至富途、腾讯、东方财富、Yahoo 等已授权备用行情源",
+                "financials": "优先展示最近 7 天内已核实的本地缓存财报并标注降级状态，绝不造数或补零",
+            },
+        }
+
+
+def normalize_adjust(raw: str | None) -> tuple[str, str]:
+    """Return (canonical_alcor_adjust, fuyao_adjust) for qfq/hfq/none."""
+    key = (raw or "qfq").strip().lower()
+    if key not in ADJUST_TO_FUYAO:
+        raise ValueError("hithink_adjust_invalid")
+    return ADJUST_CANONICAL[key], ADJUST_TO_FUYAO[key]
 
 
 def thscode(market: str, raw_code: str) -> str:
@@ -107,7 +302,7 @@ def installed(query) -> bool:
     if query.kind == "bars":
         return (
             query.frame in FRAME_TO_INTERVAL
-            and query.adjust in ADJUST_TO_FUYAO
+            and query.adjust in ("none", "qfq", "hfq")
             and query.session == "REGULAR"
         )
     return False
@@ -151,9 +346,9 @@ async def fetch_raw(
 ) -> bytes:
     """Fetch bounded UTF-8 bytes from the fixed Fuyao HTTPS origin with X-api-key."""
     if path not in ALLOWED_PATHS:
-        raise HithinkError(1002, "不支持的同花顺接口路径", http_status=400)
+        raise HithinkError(1002, "不支持的同花顺接口路径", http_status=400, reason="unsupported_path")
     if not isinstance(api_key, str) or not api_key.strip() or any(c in api_key for c in "\r\n"):
-        raise HithinkError(2001, "同花顺 API Key 尚未配置或格式无效", http_status=503)
+        raise HithinkError(2001, "同花顺 API Key 尚未配置或格式无效", http_status=503, reason="api_key_missing")
     clean_params = {k: v for k, v in params.items() if v is not None and v != ""}
     query_string = urlencode(clean_params)
     url = f"{BASE_URL}{path}?{query_string}" if query_string else f"{BASE_URL}{path}"
@@ -202,13 +397,13 @@ async def fetch_raw(
     except ResponseFailure as exc:
         _raise_envelope_or_http_error(exc.raw, exc.status)
     except (TimeoutError, httpcore.TimeoutException) as exc:
-        raise HithinkError(5002, "同花顺数据接口响应超时", http_status=504) from exc
+        raise HithinkError(5002, "同花顺数据接口响应超时", http_status=504, reason="upstream_timeout") from exc
     except httpcore.NetworkError as exc:
-        raise HithinkError(5003, "同花顺数据接口网络连接失败", http_status=503) from exc
+        raise HithinkError(5003, "同花顺数据接口网络连接失败", http_status=503, reason="upstream_network_error") from exc
     except ValueError as exc:
         if str(exc) == "address_not_approved":
-            raise HithinkError(5003, "同花顺目标公网地址校验未通过", http_status=503) from exc
-        raise HithinkError(5003, "同花顺数据接口访问受限", http_status=503) from exc
+            raise HithinkError(5003, "同花顺目标公网地址校验未通过", http_status=503, reason="address_not_approved") from exc
+        raise HithinkError(5003, "同花顺数据接口访问受限", http_status=503, reason="upstream_unavailable") from exc
 
 
 def _raise_envelope_or_http_error(raw: bytes, status: int):
@@ -227,13 +422,15 @@ def _raise_envelope_or_http_error(raw: bytes, status: int):
         pass
     if status == 429 or upstream_code == 4001:
         is_daily = "daily" in upstream_msg.lower()
+        kind = "daily_limited" if is_daily else "rate_limited"
         raise HithinkError(
             4001,
             "同花顺今日调用额度已达上限，请明日再试" if is_daily else "同花顺请求过于频繁，请稍后再试",
             http_status=429,
             upstream_request_id=upstream_rid,
             retry_after=3600 if is_daily else 10,
-            rate_limit_kind="daily_limited" if is_daily else "rate_limited",
+            rate_limit_kind=kind,
+            reason=kind,
         )
     if status in (401, 403) or upstream_code in (2001, 2003, 2004):
         if upstream_code == 2004:
@@ -242,25 +439,28 @@ def _raise_envelope_or_http_error(raw: bytes, status: int):
                 "当前同花顺 API Key 未获该接口能力授权",
                 http_status=403,
                 upstream_request_id=upstream_rid,
+                reason="capability_unauthorized",
             )
         raise HithinkError(
             2003,
             "同花顺 API Key 无效或已失效，请检查配置",
             http_status=403,
             upstream_request_id=upstream_rid,
+            reason="key_invalid",
         )
     raise HithinkError(
         5003,
         f"同花顺接口返回异常状态（HTTP {status}）",
         http_status=502,
         upstream_request_id=upstream_rid,
+        reason="upstream_http_error",
     )
 
 
-def decode_envelope(raw: bytes) -> tuple[dict, str | None]:
+def decode_envelope(raw: bytes) -> tuple[object, str | None]:
     """Decode and validate Fuyao's standard {code, message, request_id, data} envelope."""
     if not isinstance(raw, bytes) or not 1 <= len(raw) <= MAX_RESPONSE_BYTES:
-        raise HithinkError(5001, "同花顺响应大小无效", http_status=502)
+        raise HithinkError(5001, "同花顺响应大小无效", http_status=502, reason="response_size_invalid")
     try:
         payload = json.loads(
             raw,
@@ -269,34 +469,35 @@ def decode_envelope(raw: bytes) -> tuple[dict, str | None]:
             parse_constant=lambda _: (_ for _ in ()).throw(ValueError("non_finite")),
         )
     except (ValueError, UnicodeDecodeError) as exc:
-        raise HithinkError(5001, "同花顺返回非有效 JSON", http_status=502) from exc
+        raise HithinkError(5001, "同花顺返回非有效 JSON", http_status=502, reason="invalid_json") from exc
     if not isinstance(payload, dict) or type(payload.get("code")) is not int:
-        raise HithinkError(5001, "同花顺响应信封格式无效", http_status=502)
+        raise HithinkError(5001, "同花顺响应信封格式无效", http_status=502, reason="invalid_envelope")
     rid = payload.get("request_id") if isinstance(payload.get("request_id"), str) else None
     code = payload["code"]
     msg = payload.get("message") if isinstance(payload.get("message"), str) else ""
     if code == 0:
         data = payload.get("data")
         if data is None:
-            raise HithinkError(3002, "同花顺数据尚未准备", http_status=503, upstream_request_id=rid)
+            raise HithinkError(3002, "同花顺数据尚未准备", http_status=503, upstream_request_id=rid, reason="data_not_ready")
         return data, rid
     if code == 4001:
         _raise_envelope_or_http_error(raw, 429)
     if code in (2001, 2003, 2004):
         _raise_envelope_or_http_error(raw, 403)
     if code in (1001, 1002, 1003, 1004):
-        raise HithinkError(code, f"同花顺请求参数错误（code={code}）", http_status=400, upstream_request_id=rid)
+        raise HithinkError(code, f"同花顺请求参数错误（code={code}）", http_status=400, upstream_request_id=rid, reason="upstream_param_error")
     if code == 3001:
-        raise HithinkError(3001, "未找到对应的 A 股标的", http_status=404, upstream_request_id=rid)
+        raise HithinkError(3001, "未找到对应的 A 股标的", http_status=404, upstream_request_id=rid, reason="symbol_not_found")
     if code == 3002:
-        raise HithinkError(3002, "同花顺数据暂未就绪，请稍后再查", http_status=503, upstream_request_id=rid)
+        raise HithinkError(3002, "同花顺数据暂未就绪，请稍后再查", http_status=503, upstream_request_id=rid, reason="data_not_ready")
     if code == 3004:
-        raise HithinkError(3004, "该标的类型不支持当前同花顺接口", http_status=400, upstream_request_id=rid)
+        raise HithinkError(3004, "该标的类型不支持当前同花顺接口", http_status=400, upstream_request_id=rid, reason="unsupported_asset_type")
     raise HithinkError(
         5002 if code == 5002 else 5003,
         f"同花顺上游暂不可用（{msg or f'code={code}'}）",
         http_status=502,
         upstream_request_id=rid,
+        reason="upstream_unavailable",
     )
 
 
@@ -307,13 +508,40 @@ async def fetch_json(
     *,
     timeout: float = 15.0,
     transport_override=None,
-) -> tuple[dict, str | None]:
-    raw = await fetch_raw(path, params, api_key, timeout=timeout, transport_override=transport_override)
-    return decode_envelope(raw)
+    breaker: CircuitBreaker | None = None,
+) -> tuple[object, str | None]:
+    if breaker is not None:
+        breaker.check_or_raise()
+    try:
+        raw = await fetch_raw(path, params, api_key, timeout=timeout, transport_override=transport_override)
+        result = decode_envelope(raw)
+        if breaker is not None:
+            breaker.record_success()
+        return result
+    except HithinkError as exc:
+        if breaker is not None:
+            breaker.record_error(exc)
+        raise
 
 
-async def fetch(target, query, cursor, api_key: str, *, transport_override=None):
-    """Market transport entrypoint for licensed hithink latest & bars queries."""
+def to_json_safe(value):
+    """Convert Decimal values from strict JSON decode into finite floats/primitives without losing nulls."""
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            return None
+        if value == value.to_integral_value():
+            return int(value)
+        val = float(value)
+        return val if math.isfinite(val) else None
+    if isinstance(value, dict):
+        return {k: to_json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [to_json_safe(v) for v in value]
+    return value
+
+
+async def fetch(target, query, cursor, api_key: str, *, transport_override=None, breaker: CircuitBreaker | None = None):
+    """Market transport entrypoint for licensed hithink latest & bars queries (none/qfq/hfq)."""
     if (
         not installed(query)
         or target.source != SOURCE
@@ -325,6 +553,8 @@ async def fetch(target, query, cursor, api_key: str, *, transport_override=None)
         raise ValueError("hithink_fixed_target_required")
     symbol = thscode(query.market, query.code)
     try:
+        if breaker is not None:
+            breaker.check_or_raise()
         if query.kind == "latest":
             if cursor is not None:
                 raise ValueError("hithink_latest_no_cursor")
@@ -334,10 +564,13 @@ async def fetch(target, query, cursor, api_key: str, *, transport_override=None)
                 api_key,
                 transport_override=transport_override,
             )
+            decode_envelope(raw)
+            if breaker is not None:
+                breaker.record_success()
             return raw, "http_response_body"
         start, end, _ = page_window(query, cursor)
         interval = FRAME_TO_INTERVAL[query.frame]
-        adjust = ADJUST_TO_FUYAO[query.adjust]
+        _, fuyao_adjust = normalize_adjust(query.adjust)
         if query.frame == "day":
             raw = await fetch_raw(
                 "/api/a-share/prices/historical",
@@ -346,7 +579,7 @@ async def fetch(target, query, cursor, api_key: str, *, transport_override=None)
                     "interval": interval,
                     "start": _date_to_ms(start, end_of_day=False),
                     "end": _date_to_ms(end, end_of_day=True),
-                    "adjust": adjust,
+                    "adjust": fuyao_adjust,
                 },
                 api_key,
                 transport_override=transport_override,
@@ -359,23 +592,28 @@ async def fetch(target, query, cursor, api_key: str, *, transport_override=None)
                     "interval": interval,
                     "start": _date_to_ms(start, end_of_day=False),
                     "end": _date_to_ms(end, end_of_day=True),
-                    "adjust": adjust,
+                    "adjust": fuyao_adjust,
                 },
                 api_key,
                 transport_override=transport_override,
             )
+        decode_envelope(raw)
+        if breaker is not None:
+            breaker.record_success()
         return raw, "http_response_body"
     except HithinkError as exc:
+        if breaker is not None:
+            breaker.record_error(exc)
         if exc.http_status in (401, 403, 429, 502, 503, 504):
             raise ResponseFailure(
-                json.dumps({"code": exc.code, "message": exc.message}, ensure_ascii=False).encode(),
+                json.dumps({"code": exc.code, "message": exc.message, "reason": exc.reason}, ensure_ascii=False).encode(),
                 exc.http_status,
             ) from exc
         raise ValueError("hithink_fetch_failed") from exc
 
 
 def parse(raw: bytes, query, *, cursor_in: str | None = None):
-    """Parse Fuyao snapshot or historical bar bytes into canonical Alcor facts."""
+    """Parse Fuyao snapshot or historical bar bytes (none/qfq/hfq) into canonical Alcor facts."""
     if not installed(query):
         raise ValueError("hithink_query_not_installed")
     try:
@@ -429,8 +667,9 @@ def parse(raw: bytes, query, *, cursor_in: str | None = None):
                     pass
         return [fact], [], None
 
-    # Historical bars (day / week / month)
+    # Historical bars (day / week / month, none / qfq / hfq)
     start, end, next_cursor = page_window(query, cursor_in)
+    canonical_adjust, provider_adjust = normalize_adjust(query.adjust)
     if query.frame == "day":
         bars = data.get("item") if isinstance(data, dict) else None
     else:
@@ -466,7 +705,8 @@ def parse(raw: bytes, query, *, cursor_in: str | None = None):
                 "sourceVersion": VERSION,
                 "sourceSymbol": expected_symbol,
                 "session": "REGULAR",
-                "adjust": query.adjust,
+                "adjust": canonical_adjust,
+                "providerAdjust": provider_adjust,
                 "o": str(o),
                 "h": str(h),
                 "l": str(l),
@@ -655,6 +895,9 @@ def map_financials_to_panel(
         "period": period,
         "source": "同花顺金融数据",
         "sourceId": SOURCE,
+        "stale": False,
+        "degraded": False,
+        "cachedAt": datetime.now(UTC).isoformat(),
         "metrics": metrics if has_any else None,
         "valuation": valuation_out,
         "indicators": indicators_out,
@@ -663,30 +906,65 @@ def map_financials_to_panel(
     }
 
 
+def build_financial_window_params(
+    *,
+    period: str,
+    limit: int | None = None,
+    start: str | None = None,
+    end: str | None = None,
+) -> dict[str, object]:
+    """Enforce Fuyao's mutually exclusive limit vs [start, end] contract (code=1004 on conflict)."""
+    if period not in ("quarterly", "annual"):
+        raise HithinkError(1002, "period 仅支持 quarterly 或 annual", http_status=400, reason="invalid_period")
+    has_start = bool(start)
+    has_end = bool(end)
+    if has_start != has_end:
+        raise HithinkError(1004, "start 与 end 必须同时传入（不支持半开区间）", http_status=400, reason="parameter_conflict")
+    if (has_start or has_end) and limit is not None:
+        raise HithinkError(1004, "limit 与 start/end 时间区间模式互斥，请二选一", http_status=400, reason="parameter_conflict")
+    if has_start and has_end:
+        try:
+            start_day = date.fromisoformat(start)  # type: ignore[arg-type]
+            end_day = date.fromisoformat(end)  # type: ignore[arg-type]
+        except ValueError as exc:
+            raise HithinkError(1002, "start/end 日期格式无效（须为 YYYY-MM-DD）", http_status=400, reason="invalid_date") from exc
+        if end_day < start_day or (end_day - start_day).days > MAX_HISTORY_SPAN_DAYS:
+            raise HithinkError(1003, "起止时间区间无效或超过 10 年上限", http_status=400, reason="out_of_range")
+        return {
+            "period": period,
+            "start": _date_to_ms(start_day, end_of_day=False),
+            "end": _date_to_ms(end_day, end_of_day=True),
+        }
+    effective_limit = 8 if limit is None else limit
+    if type(effective_limit) is not int or not 1 <= effective_limit <= 20:
+        raise HithinkError(1003, "limit 须在 1 到 20 之间", http_status=400, reason="out_of_range")
+    return {"period": period, "limit": effective_limit}
+
+
 async def fetch_a_share_financials(
     raw_code: str,
     api_key: str,
     *,
     period: str = "quarterly",
-    limit: int = 8,
+    limit: int | None = None,
+    start: str | None = None,
+    end: str | None = None,
     transport_override=None,
+    breaker: CircuitBreaker | None = None,
 ) -> dict:
     """Fetch income, balance, cashflow, valuation and latest indicators concurrently."""
     symbol = thscode("CN", raw_code)
-    if period not in ("quarterly", "annual"):
-        raise HithinkError(1002, "period 仅支持 quarterly 或 annual", http_status=400)
-    if type(limit) is not int or not 1 <= limit <= 20:
-        raise HithinkError(1003, "limit 须在 1 到 20 之间", http_status=400)
+    window = build_financial_window_params(period=period, limit=limit, start=start, end=end)
 
     async def safe_fetch(path, params):
         try:
-            return await fetch_json(path, params, api_key, transport_override=transport_override)
+            return await fetch_json(path, params, api_key, transport_override=transport_override, breaker=breaker)
         except HithinkError as exc:
             if exc.code in (3001, 3002):
                 return {"item": []}, exc.upstream_request_id
             raise
 
-    params = {"thscode": symbol, "period": period, "limit": limit}
+    params = {"thscode": symbol, **window}
     income_res, balance_res, cash_res, val_res = await asyncio.gather(
         safe_fetch("/api/a-share/financials/income-statements", params),
         safe_fetch("/api/a-share/financials/balance-sheets", params),
@@ -698,14 +976,14 @@ async def fetch_a_share_financials(
     cash_data, cash_rid = cash_res
     val_data, val_rid = val_res
 
-    income_rows = income_data.get("item") if isinstance(income_data.get("item"), list) else []
-    balance_rows = balance_data.get("item") if isinstance(balance_data.get("item"), list) else []
-    cash_rows = cash_data.get("item") if isinstance(cash_data.get("item"), list) else []
+    income_rows = income_data.get("item") if isinstance(income_data, dict) and isinstance(income_data.get("item"), list) else []
+    balance_rows = balance_data.get("item") if isinstance(balance_data, dict) and isinstance(balance_data.get("item"), list) else []
+    cash_rows = cash_data.get("item") if isinstance(cash_data, dict) and isinstance(cash_data.get("item"), list) else []
     used_period = period
 
     # Fallback to annual statements if quarterly returned no records.
     if period == "quarterly" and not (income_rows or balance_rows or cash_rows):
-        annual_params = {"thscode": symbol, "period": "annual", "limit": limit}
+        annual_params = {"thscode": symbol, **window, "period": "annual"}
         income_res, balance_res, cash_res = await asyncio.gather(
             safe_fetch("/api/a-share/financials/income-statements", annual_params),
             safe_fetch("/api/a-share/financials/balance-sheets", annual_params),
@@ -714,12 +992,12 @@ async def fetch_a_share_financials(
         income_data, income_rid = income_res
         balance_data, balance_rid = balance_res
         cash_data, cash_rid = cash_res
-        income_rows = income_data.get("item") if isinstance(income_data.get("item"), list) else []
-        balance_rows = balance_data.get("item") if isinstance(balance_data.get("item"), list) else []
-        cash_rows = cash_data.get("item") if isinstance(cash_data.get("item"), list) else []
+        income_rows = income_data.get("item") if isinstance(income_data, dict) and isinstance(income_data.get("item"), list) else []
+        balance_rows = balance_data.get("item") if isinstance(balance_data, dict) and isinstance(balance_data.get("item"), list) else []
+        cash_rows = cash_data.get("item") if isinstance(cash_data, dict) and isinstance(cash_data.get("item"), list) else []
         used_period = "annual"
 
-    val_items = val_data.get("item") if isinstance(val_data.get("item"), list) else []
+    val_items = val_data.get("item") if isinstance(val_data, dict) and isinstance(val_data.get("item"), list) else []
     valuation = val_items[0] if val_items and isinstance(val_items[0], dict) else None
 
     indicators = None
@@ -737,6 +1015,7 @@ async def fetch_a_share_financials(
                 {"thscode": symbol, "report": report_key},
                 api_key,
                 transport_override=transport_override,
+                breaker=breaker,
             )
             indicators = ind_data
         except HithinkError:
