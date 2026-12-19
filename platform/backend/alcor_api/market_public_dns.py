@@ -10,6 +10,7 @@ HOSTS = {
     'tencent': ('qt.gtimg.cn', 'web.ifzq.gtimg.cn'),
     'eastmoney': ('push2delay.eastmoney.com', 'push2.eastmoney.com', 'push2his.eastmoney.com'),
     'yahoo': ('query1.finance.yahoo.com', 'query2.finance.yahoo.com'),
+    'hithink': ('fuyao.aicubes.cn',),
 }
 
 
@@ -49,7 +50,18 @@ def fixed_quote_url(parsed):
         or host in ('push2.eastmoney.com','push2delay.eastmoney.com') and path=='/api/qt/ulist.np/get'
         or host in HOSTS['yahoo'] and path.startswith('/v8/finance/chart/')
         and unquote(path.removeprefix('/v8/finance/chart/')) not in ('','.','..')
-        and not any(c in unquote(path.removeprefix('/v8/finance/chart/')) for c in '/\\'))
+        and not any(c in unquote(path.removeprefix('/v8/finance/chart/')) for c in '/\\')
+        or host == 'fuyao.aicubes.cn' and path in (
+            '/api/a-share/prices/snapshot',
+            '/api/a-share/prices/historical',
+            '/api/a-share/prices/historical-batch',
+            '/api/a-share/financials/income-statements',
+            '/api/a-share/financials/balance-sheets',
+            '/api/a-share/financials/cash-flow-statements',
+            '/api/a-share/financials/indicators',
+            '/api/a-share/valuations/snapshot',
+            '/api/meta/tickers/search',
+        ))
 
 
 def local_public_quote_pins(url,approval):

@@ -68,7 +68,8 @@ class Subscriptions:
                 if len(items) == 1:
                     sessions[revision] = query.session
         if source_preference=="auto"and approved:
-            order = getattr(self.db.settings, "_legacy_quote_order", None) or ["futu", "tencent", "eastmoney", "yahoo"]
+            base_order = getattr(self.db.settings, "_legacy_quote_order", None) or ["futu", "tencent", "eastmoney", "yahoo"]
+            order = [*base_order, *([] if "hithink" in base_order else ["hithink"])]
             # A refused or failed security must not permanently pin an entire
             # market to that provider. Retry the preferred source after 60s;
             # other currently approved sources may serve that security now.
@@ -92,7 +93,7 @@ class Subscriptions:
 
     async def fastest_plan(self, conn, who, items, configs, session, instrument):
         from .market_source_failures import cooldowns_for_demands
-        from .market_source_speed import PROVIDERS, read_samples, score
+        from .market_source_speed import RANKED_PROVIDERS, read_samples, score
 
         samples = await read_samples(conn, who.id)
         futu_revisions = [revision for revision, policy in configs if policy.source == "futu"]
@@ -132,7 +133,7 @@ class Subscriptions:
             choices = {}
             ambiguous = set()
             for revision, policy in configs:
-                if policy.source not in PROVIDERS or market not in policy.markets or "latest" not in policy.purposes:
+                if policy.source not in RANKED_PROVIDERS or market not in policy.markets or "latest" not in policy.purposes:
                     continue
                 try:
                     query = self.query(item, instrument, session, policy)

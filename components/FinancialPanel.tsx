@@ -5,7 +5,8 @@ import echarts from "@/lib/echarts";
 
 type Point = { period: string; fiscalYear?: number; fiscalPeriod?: string; value: number };
 type Metric = "revenue" | "grossProfit" | "operatingIncome" | "netIncome" | "eps" | "assets" | "liabilities" | "cash" | "operatingCashFlow" | "capex" | "freeCashFlow" | "dividendsPerShare" | "productRevenue" | "serviceRevenue" | "costOfRevenue" | "rdExpense" | "sgaExpense" | "incomeTax";
-type Payload = { supported?: boolean; company?: string; currency?: string; source?: string; error?: string; metrics?: Record<Metric, Point[]> };
+type Valuation = { peTtm?: number | null; peMrq?: number | null; pbMrq?: number | null; psTtm?: number | null; pcfTtm?: number | null };
+type Payload = { supported?: boolean; company?: string; currency?: string; source?: string; error?: string; metrics?: Record<Metric, Point[]>; valuation?: Valuation | null };
 const SECTIONS = ["财报", "财务评分", "关键指标", "利润表", "资产负债表", "现金流表", "股东回报"] as const;
 type Section = typeof SECTIONS[number];
 type ReportView = "摘要" | "收入明细";
@@ -214,6 +215,22 @@ export default function FinancialPanel({ market, code }: { market: string; code:
       {section === "财报" && <div className="financial-report-tabs">{(["摘要", "收入明细"] as ReportView[]).map((item) => <button key={item} className={reportView === item ? "is-active" : ""} onClick={() => setReportView(item)}>{item}</button>)}</div>}
       {section === "财报" && reportView === "收入明细" ? <RevenueBreakdown metrics={metrics} currency={payload?.currency} /> : <>
       {section === "财报" && <div className="financial-summary">{rows.slice(0, 4).map((row) => <div key={row.label}><span>{row.label}</span><b>{compact(row.point?.value, row.perShare)}</b><em className={(row.growth || 0) >= 0 ? "up" : "down"}>{row.growth == null ? "—" : `${row.growth >= 0 ? "▲" : "▼"} ${Math.abs(row.growth).toFixed(2)}%`}</em></div>)}</div>}
+      {section === "关键指标" && payload?.valuation && Object.values(payload.valuation).some((v) => typeof v === "number" && Number.isFinite(v)) && (
+        <div className="financial-summary">
+          {([
+            ["PE (TTM)", payload.valuation.peTtm],
+            ["PB (MRQ)", payload.valuation.pbMrq],
+            ["PS (TTM)", payload.valuation.psTtm],
+            ["PCF (TTM)", payload.valuation.pcfTtm],
+          ] as const).map(([label, val]) => (
+            <div key={label}>
+              <span>{label}</span>
+              <b>{typeof val === "number" && Number.isFinite(val) ? val.toFixed(2) : "—"}</b>
+              <em>估值快照</em>
+            </div>
+          ))}
+        </div>
+      )}
       {section === "财务评分" && <div className="financial-score-grid">{scoreRows.map((row) => <article key={row.label} className={row.tone.className}><header><div><b>{row.label}</b><span>{row.description}</span></div><em>{row.tone.label}</em></header><div className="financial-score-value"><strong>{row.score ?? "—"}</strong><small>/ 100</small><span>{compact(row.value)}</span></div><div className="financial-score-track"><i style={{ width: `${row.score ?? 0}%` }}/></div><footer><span>最近变化</span><b className={(row.rate || 0) >= 0 ? "up" : "down"}>{row.rate == null ? "数据不足" : `${row.rate >= 0 ? "+" : ""}${row.rate.toFixed(2)}%`}</b></footer></article>)}</div>}
       {(section === "财报" || section === "关键指标") && <div className="financial-chart-card"><TrendChart metrics={metrics} /></div>}
       {section !== "财务评分" && <div className="financial-table-card"><table><thead><tr><th>指标</th><th>最新值</th><th>同比/环比</th><th>报告期</th></tr></thead><tbody>{rows.map((row) => <tr key={row.label}><td data-label="指标">{row.label}</td><td data-label="最新值">{compact(row.point?.value, row.perShare)}</td><td data-label="同比/环比" className={(row.growth || 0) >= 0 ? "up" : "down"}>{row.growth == null ? "—" : `${row.growth >= 0 ? "+" : ""}${row.growth.toFixed(2)}%`}</td><td data-label="报告期">{row.point ? `${row.point.fiscalYear || ""} ${row.point.fiscalPeriod || ""}`.trim() : "—"}</td></tr>)}</tbody></table></div>}</>}

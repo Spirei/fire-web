@@ -8681,7 +8681,7 @@ export const V0_1_105_ENTRY: VersionEntry = {
   ],
 };
 
-export const CURRENT_VERSION_ENTRY: VersionEntry = {
+export const V0_1_106_ENTRY: VersionEntry = {
   ...V0_1_105_ENTRY,
   version: "v0.1.106", date: "2026-12-16", summary: "恢复中断的 App 登录续期",
   software: V0_1_105_ENTRY.software.map(item => ({ ...item, version: "v0.1.106" })),
@@ -8691,10 +8691,21 @@ export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ],
 };
 
+export const CURRENT_VERSION_ENTRY: VersionEntry = {
+  ...V0_1_106_ENTRY,
+  version: "v0.1.107", date: "2026-12-19", summary: "接入同花顺金融数据并对齐 OpenAPI 3.1 规范",
+  software: V0_1_106_ENTRY.software.map(item => ({ ...item, version: "v0.1.107" })),
+  changes: [
+    { title: "接入同花顺金融数据与 API Key 设置", desc: "在「设置 → 投资与行情」新增同花顺金融数据区块，支持管理员加密保存或清除 API Key、在线测试连接并控制能力开关；打通个股详情页 A 股财务报表与估值，同时接入 A 股行情快照与日/周/月 K 线数据源。", kind: "feature" },
+    { title: "对齐 OpenAPI 3.1 与统一 API 规范", desc: "新增 `/api/docs/openapi.json`、`/api/v2/openapi.json` 与 `/api/docs/llms.txt` 机器可读契约；新接口采用 `{code, message, request_id, data}` 统一信封、语义错误码分类与空值不补零规则，并完整保持既有 App v1/v2 兼容。", kind: "feature" },
+  ],
+};
+
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
 
 export const VERSIONS: VersionEntry[] = [
   CURRENT_VERSION,
+  V0_1_106_ENTRY,
   V0_1_105_ENTRY,
   V0_1_104_ENTRY,
   V0_1_103_ENTRY,

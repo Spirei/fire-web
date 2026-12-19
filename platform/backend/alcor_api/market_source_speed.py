@@ -5,6 +5,7 @@ from datetime import timedelta
 from statistics import median
 
 PROVIDERS = ("futu", "tencent", "eastmoney", "yahoo")
+RANKED_PROVIDERS = (*PROVIDERS, "hithink")
 MAX_QUOTE_AGE = timedelta(seconds=90)
 
 
@@ -65,7 +66,7 @@ def choose_manual_quote(candidates, order, now):
 
 def choose_quote(candidates, samples, market, now, existing=None):
     """Choose a valid source without waiting for an absent competitor."""
-    eligible = [item for item in candidates if item[1].source in PROVIDERS]
+    eligible = [item for item in candidates if item[1].source in RANKED_PROVIDERS]
     if not eligible:
         return None
     fresh = [item for item in eligible if -timedelta(seconds=5) <= now - item[0]["source_time"] <= MAX_QUOTE_AGE

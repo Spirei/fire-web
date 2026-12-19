@@ -286,6 +286,12 @@ def decode(policy, query, raw, *, cursor_in=None, observed_at=None):
             raise ValueError('yahoo_history_version_not_installed')
         facts, issues, cursor = parse(raw, query, cursor_in=cursor_in, policy=policy)
         return [{**fact, 'fixture': policy.fixture} for fact in facts], issues, cursor
+    if policy.source == 'hithink' and not policy.fixture:
+        from .market_hithink import VERSION, parse
+        if policy.source_version != VERSION:
+            raise ValueError('hithink_version_not_installed')
+        facts, issues, cursor = parse(raw, query, cursor_in=cursor_in)
+        return [{**fact, 'fixture': False} for fact in facts], issues, cursor
     if policy.source == 'eastmoney' and not policy.fixture:
         from . import market_eastmoney_minute as minutes
         if policy.source_version == minutes.VERSION:

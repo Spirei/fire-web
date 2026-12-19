@@ -80,7 +80,7 @@ class Target:
     def validate(self, environment):
         import ipaddress
 
-        if self.source not in {"futu", "eastmoney", "yahoo", "coingecko", "tencent"} or not self.approved_access:
+        if self.source not in {"futu", "eastmoney", "yahoo", "coingecko", "tencent", "hithink"} or not self.approved_access:
             raise ValueError("source_access_unapproved")
         if self.dns_policy not in ('pinned','public_dns'):
             raise ValueError('target_dns_policy_invalid')
@@ -101,11 +101,14 @@ class Target:
         if self.source == 'coingecko' and (self.scheme!='https' or self.host.lower()!='api.coingecko.com'
                                           or self.port!=443 or self.fixture):
             raise ValueError('crypto_fixed_target_required')
+        if self.source == 'hithink' and (self.scheme != 'https' or self.host.lower() != 'fuyao.aicubes.cn'
+                                         or self.port != 443 or self.fixture):
+            raise ValueError('hithink_fixed_target_required')
         if not self.host or any(c in self.host for c in "/?#@"):
             raise ValueError("target_invalid")
         for address in self.addresses:
             parsed = ipaddress.ip_address(address)
-            if self.source in {'coingecko','tencent'} and (not parsed.is_global or parsed.is_multicast or parsed.is_reserved):
+            if self.source in {'coingecko','tencent','hithink'} and (not parsed.is_global or parsed.is_multicast or parsed.is_reserved):
                 raise ValueError('crypto_public_target_required')
         return self
 
@@ -132,6 +135,8 @@ class Target:
             return "/securities/api/data/v1/get"
         if self.source == "yahoo":
             return "/v8/finance/chart/" + quote(symbol, safe="")
+        if self.source == "hithink":
+            return "/api/a-share/prices/snapshot"
         return "/sdk/get_corporate_actions_dividends"
 
     def approval(self, symbol):

@@ -215,7 +215,7 @@ class LicensedHistory:
         if self.automatic and adjust is None:
             raw={key:value for key,value in choices.items() if value[1].adjust=='none'}
             if raw:choices=raw
-        if self.automatic and revision is None and len(choices)>1 and all(p.source in ('futu','yahoo','eastmoney','tencent') for p,q in choices.values()):
+        if self.automatic and revision is None and len(choices)>1 and all(p.source in ('futu','yahoo','eastmoney','tencent','hithink') for p,q in choices.values()):
             revisions, fingerprints = zip(*choices)
             # One indexed endpoint lookup per series inside one PG round trip.
             endpoints = await (await conn.execute("""
@@ -254,7 +254,8 @@ class LicensedHistory:
                     counts = {key: counts.get(key, 0) for key in choices}
                     fullest = max(counts.values())
                     choices = {key: value for key, value in choices.items() if counts[key] == fullest}
-            order=getattr(self.db.settings,'_legacy_quote_order',None) or ['futu','tencent','eastmoney','yahoo']
+            base_order=getattr(self.db.settings,'_legacy_quote_order',None) or ['futu','tencent','eastmoney','yahoo']
+            order=[*base_order,*([] if 'hithink' in base_order else ['hithink'])]
             for provider in order:
                 selected={key:value for key,value in choices.items() if value[0].source==provider}
                 if selected:choices=selected;break

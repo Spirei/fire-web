@@ -102,6 +102,10 @@ class Settings(BaseSettings):
     mail_delivery_policy: dict = {}
     mail_tls: Literal["starttls", "tls"] = "starttls"
     mail_timeout: float = Field(default=10, ge=1, le=30)
+    hithink_enabled: bool = False
+    hithink_api_key: SecretStr | None = None
+    hithink_enable_financials: bool = True
+    hithink_enable_quotes: bool = True
     deployment_config_revision: UUID | None = None
     deployment_checks_workflow: str = Field(default='docker-publish.yml', pattern=r'^[A-Za-z0-9_.-]+\.yml$')
     deployment_repository: str = Field(default='', pattern=r'^(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?$')

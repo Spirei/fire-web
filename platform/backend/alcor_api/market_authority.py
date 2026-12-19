@@ -276,8 +276,10 @@ class Authority:
         tencent_minute=policy.source=='tencent'and policy.source_version==TENCENT_MINUTE_VERSION and tencent_minute_installed(query)
         from .market_eastmoney_latest import VERSION as EASTMONEY_VERSION, installed as eastmoney_installed
         from .market_eastmoney_minute import VERSION as EM_MINUTE, installed as em_minute_installed
+        from .market_hithink import VERSION as HITHINK_VERSION, installed as hithink_installed
         eastmoney_minute = policy.source == 'eastmoney' and policy.source_version == EM_MINUTE and em_minute_installed(query)
         eastmoney = policy.source == 'eastmoney' and policy.source_version == EASTMONEY_VERSION and eastmoney_installed(query)
+        hithink = policy.source == 'hithink' and policy.source_version == HITHINK_VERSION and hithink_installed(query)
         crypto = False
         if policy.source == 'coingecko':
             from .market_crypto_latest import VERSION as CRYPTO_VERSION
@@ -286,14 +288,16 @@ class Authority:
             if not crypto:
                 raise HTTPException(503, '此加密资产来源尚未安装该证券或行情口径')
         if query.kind == 'latest' and not (
-            yahoo or crypto or tencent or eastmoney or policy.source == 'futu' and policy.source_version == 'futu-sdk-records-v1' and installed_latest_semantics(query)
+            yahoo or crypto or tencent or eastmoney or hithink or policy.source == 'futu' and policy.source_version == 'futu-sdk-records-v1' and installed_latest_semantics(query)
             or policy.fixture and policy.source != 'futu'
         ):
             raise HTTPException(503, '此来源尚未安装该最新报价口径')
         if policy.source == 'yahoo' and not yahoo:
             raise HTTPException(503, '此来源尚未安装该证券或行情口径')
+        if policy.source == 'hithink' and not hithink:
+            raise HTTPException(503, '同花顺来源当前仅支持 A 股常规盘报价与日/周/月 K 线')
         if query.kind != "latest" and not (
-            yahoo or tencent_minute or eastmoney_minute or
+            yahoo or tencent_minute or eastmoney_minute or hithink or
             (installed_bar_semantics(query) or installed_price_series_semantics(query))
             and (
                 policy.source == "futu"

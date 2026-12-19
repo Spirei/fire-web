@@ -142,6 +142,17 @@ class Transport:
                 raise ValueError('source_protocol_not_installed')
             async with self.http_limit:
                 return await fetch(target, query, cursor, policy)
+        if policy.source == 'hithink':
+            from .market_hithink import VERSION, fetch, installed
+            if (policy.source_version != VERSION or not installed(query)
+                    or collection_purpose(query) not in policy.purposes or query.market not in policy.markets):
+                raise ValueError('hithink_source_protocol_not_installed')
+            secret = getattr(self.db.settings, 'hithink_api_key', None)
+            api_key = secret.get_secret_value() if secret is not None else ''
+            if not getattr(self.db.settings, 'hithink_enabled', False) or not getattr(self.db.settings, 'hithink_enable_quotes', True) or not api_key:
+                raise ValueError('hithink_api_key_unavailable')
+            async with self.http_limit:
+                return await fetch(target, query, cursor, api_key)
         if target.source != 'futu':
             raise ValueError('source_target_unavailable')
         latest = installed_latest_semantics(query)

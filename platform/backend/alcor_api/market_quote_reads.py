@@ -661,7 +661,8 @@ class BatchQuotes:
                                 if non_stale:
                                     usable = non_stale
                             candidates = usable
-                        order = getattr(self.db.settings, "_legacy_quote_order", None) or ["futu", "tencent", "eastmoney", "yahoo"]
+                        base_order = getattr(self.db.settings, "_legacy_quote_order", None) or ["futu", "tencent", "eastmoney", "yahoo"]
+                        order = [*base_order, *([] if "hithink" in base_order else ["hithink"])]
                         if fresh_futu_quotes(candidates, now):
                             order = ("futu", *(provider for provider in order if provider != "futu"))
                         for provider in order:

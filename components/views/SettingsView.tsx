@@ -3,6 +3,7 @@
 import { sourceSettingsPatch } from "@/lib/sourceSettingsPatch";
 import { useWorkspaceForeground } from "@/lib/useWorkspaceForeground";
 import MarketSourceSettings from "@/components/MarketSourceSettings";
+import HithinkSettings from "@/components/HithinkSettings";
 import Avatar from "@/components/Avatar";
 import { SESSION_PROOF, requestAdminProof } from "@/lib/adminProof";
 import { Capsule, IconButton, IconLink } from "@/components/Capsule";
@@ -167,7 +168,7 @@ function defaultAnchorFor(sub: SubKey): string {
 const SETTINGS_CATEGORIES = [
   { key: "account", label: "账号与安全", icon: "account", desc: "管理个人资料、密码和登录方式。", anchors: ["profile", "password", "totp", "passkeys", "authorizations", "passkey-config"] },
   { key: "website", label: "外观与网站", icon: "website", desc: "设置网站形象、配色与首页内容。", anchors: ["palette", "info", "appearance", "ticker", "nav", "app-nav", "mobile-nav"] },
-  { key: "investing", label: "投资与行情", icon: "stocks", desc: "管理券商、行情来源与金额显示。", anchors: ["groups", "market-badges", "currency-display", "trade", "quote-sources", "sources", "source-reports", "source-content"] },
+  { key: "investing", label: "投资与行情", icon: "stocks", desc: "管理券商、行情来源与金额显示。", anchors: ["groups", "market-badges", "currency-display", "trade", "quote-sources", "hithink", "sources", "source-reports", "source-content"] },
   { key: "services", label: "功能与模型", icon: "model", desc: "配置模型服务与内容更新。", anchors: ["translation", "trading-square"] },
   { key: "social", label: "通知与配置", icon: "social", desc: "配置企业微信、Telegram、飞书、QQ、Discord、WebPush 和邮件。", anchors: ["wechat", "telegram", "feishu", "qq", "discord", "webpush", "mail", "mail-templates"] },
   { key: "system", label: "数据与系统", icon: "data", desc: "管理备份、定时任务和账户数据。", anchors: ["cron", "backups", "danger", "delete-account"] },
@@ -2995,6 +2996,9 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
                 </SettingsSection>
                 <SettingsSection id="quote-sources" icon="quote-sources" title="行情源">
                   <MarketSourceSettings ownerId={user.id} enabled={isAdminUser && foreground && activeAnchor === "quote-sources"} order={site.quoteSourceOrder} onSave={order => saveBlock("quote-source-order", {quoteSourceOrder:order}, "行情源顺序已保存")} />
+                </SettingsSection>
+                <SettingsSection id="hithink" icon="hithink" title="同花顺金融数据" desc="配置同花顺扶摇 API Key，提供 A 股财务报表、估值与日 K 行情。">
+                  <HithinkSettings ownerId={user.id} enabled={isAdminUser && foreground && activeAnchor === "hithink"} />
                 </SettingsSection>
                 <SettingsSection id="currency-display" icon="stocks" title="货币金额显示" desc="大额金额显示方式">
                   <div className="sw-row">

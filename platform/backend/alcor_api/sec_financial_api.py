@@ -84,9 +84,27 @@ def mount_sec_financial_statements(app, settings, authority):
             raw_code = request.query_params.get('code', '').upper()
             credentials=credentials_present(request)
             who = await history_member(request, authority.db) if credentials else None
+            if market == 'CN':
+                hithink = getattr(app.state, 'hithink_service', None)
+                if hithink is None:
+                    return JSONResponse({'market': market, 'code': raw_code, 'supported': False,
+                                         'error': 'A 股财务数据源尚未初始化'}, headers=HEADERS)
+                from .market_hithink import HithinkError
+                try:
+                    period = request.query_params.get('period', 'quarterly')
+                    if period not in ('quarterly', 'annual'):
+                        period = 'quarterly'
+                    return JSONResponse(await hithink.get_a_share_financials(raw_code, period=period), headers=HEADERS)
+                except HithinkError as exc:
+                    if exc.code == 2004:
+                        return JSONResponse({'market': market, 'code': raw_code, 'supported': False,
+                                             'error': exc.message}, headers=HEADERS)
+                    extra = {'Retry-After': str(exc.retry_after)} if exc.retry_after else {}
+                    return JSONResponse({'error': exc.message, 'code': exc.code}, status_code=exc.http_status,
+                                        headers={**HEADERS, **extra})
             if market != 'US':
                 return JSONResponse({'market': market, 'code': raw_code, 'supported': False,
-                                     'error': '当前首版仅支持美股 SEC 财报数据'}, headers=HEADERS)
+                                     'error': '当前仅支持美股（SEC）与 A 股（同花顺金融数据）财报数据'}, headers=HEADERS)
             symbol = code(raw_code)
             if 'sourceRevision' not in request.query_params:
                 public=getattr(app.state,'public_reference',None)

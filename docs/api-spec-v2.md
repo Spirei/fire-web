@@ -2,6 +2,12 @@
 
 # Alcor · API 规范（v2）
 
+## 机器可读 OpenAPI 3.1 与同花顺 A 股数据
+
+- `GET /api/v2/openapi.json`、`GET /api/docs/openapi.json` 提供 OpenAPI 3.1.0 结构化契约；`GET /api/docs/llms.txt` 提供 AI 友好精简索引。
+- 新增 `/api/hithink/*` 端点统一采用 `{code, message, request_id, data}` 规范信封（错误时 `data: null`，明确 `1xxx/2xxx/3xxx/4001/5xxx` 错误码与空值不补零）；既有 App v1/v2 接口与 4 元 `marketSourceOrder` 契约完全保持不变。详见 [API 规范与同花顺接入契约](alcor-api-conventions.md)。
+- `GET /api/financials?market=CN&code=600519` 在站点启用同花顺金融数据后返回 A 股合并利润表、资产负债表、现金流量表、财务指标与估值快照；未配置时明确提示前往设置页配置 API Key。
+
 ## App 行情源检测
 
 | 方法 | 路径 | 权限 |

@@ -11,11 +11,12 @@ def public_policy(policy):
     controlled = policy.fixture and policy.source not in ('futu', 'yahoo')
     tencent=policy.source=='tencent'and policy.source_version=='tencent-quotes-v1'
     eastmoney = (policy.source, policy.source_version) == ('eastmoney', 'eastmoney-quotes-v1')
+    hithink = policy.source == 'hithink' and policy.source_version == 'hithink-fuyao-v1'
     crypto = policy.source=='coingecko' and policy.source_version=='coingecko-latest-v1'
     minute_prices = (policy.source,policy.source_version) in (('tencent','tencent-minute-v1'),('eastmoney','eastmoney-us-minute-v1'))
     purposes = set(policy.purposes)
     equity_markets = [market for market in policy.markets if market in ('US','HK','CN','JP','KR')]
-    markets = [market for market in policy.markets if (market in ('US','HK','CN') if futu else yahoo or controlled or minute_prices)]
+    markets = [market for market in policy.markets if (market in ('US','HK','CN') if futu else market == 'CN' if hithink else yahoo or controlled or minute_prices)]
     minute_sessions = [session for session in ('REGULAR','ALL')
                        if (futu or controlled) and markets and 'bars.minute.'+session in purposes
                        and (session!='ALL' or 'US' in markets)]
@@ -23,7 +24,7 @@ def public_policy(policy):
                    if (futu or minute_prices) and markets and 'price_series.minute.'+session in purposes
                    and (session!='ALL' or 'US' in markets)]
     frames = [frame for frame in ('minute','day','week','month','quarter','year')
-              if (futu or controlled) and markets and (bool(minute_sessions) if frame=='minute' else 'bars.'+frame in purposes)]
+              if (futu or controlled or hithink and frame in ('day','week','month')) and markets and (bool(minute_sessions) if frame=='minute' else 'bars.'+frame in purposes)]
     capabilities, symbols = [], None
     if frames:
         capabilities.append({'instrument':'equity','markets':markets,'frames':frames,
@@ -61,7 +62,7 @@ def public_policy(policy):
     if eastmoney:
         latest_markets = [market for market in policy.markets if market in ('HK', 'CN')]
     else:
-        latest_markets = ['ASSET'] if crypto and 'ASSET' in policy.markets else equity_markets if yahoo or tencent else markets if futu or controlled else []
+        latest_markets = ['ASSET'] if crypto and 'ASSET' in policy.markets else equity_markets if yahoo or tencent else markets if futu or controlled or hithink else []
     latest = 'latest' in purposes and bool(latest_markets)
     latest_capabilities = [
         {'market':market,'sessions':['REGULAR','PRE','AFTER','OVERNIGHT'] if futu and market=='US' else ['REGULAR','PRE','AFTER'] if yahoo and market=='US' else ['REGULAR'],

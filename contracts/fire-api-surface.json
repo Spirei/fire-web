@@ -157,6 +157,11 @@
       "owner": "platform"
     },
     {
+      "method": "GET",
+      "path": "/api/auth/passkeys/verification",
+      "owner": "platform"
+    },
+    {
       "method": "POST",
       "path": "/api/auth/password",
       "owner": "platform"
@@ -413,6 +418,51 @@
     },
     {
       "method": "GET",
+      "path": "/api/database-migration/connections",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/database-migration/preparations",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/database-migration/preparations",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/database-migration/preparations/cancel",
+      "owner": "platform"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/database-migration/source",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/database-migration/source/operations/[request_id]",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/database-migration/source/operations/[request_id]/cancel",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/database-migration/source/test",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/database-migration/target/test",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
       "path": "/api/deploy-status",
       "owner": "platform"
     },
@@ -458,6 +508,16 @@
     },
     {
       "method": "GET",
+      "path": "/api/docs/llms.txt",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/docs/openapi.json",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
       "path": "/api/earnings",
       "owner": "platform"
     },
@@ -493,6 +553,51 @@
     },
     {
       "method": "GET",
+      "path": "/api/fire/database-migration/connections",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/fire/database-migration/preparations",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/fire/database-migration/preparations",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/fire/database-migration/preparations/cancel",
+      "owner": "platform"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/fire/database-migration/source",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/fire/database-migration/source/operations/[request_id]",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/fire/database-migration/source/operations/[request_id]/cancel",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/fire/database-migration/source/test",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/fire/database-migration/target/test",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
       "path": "/api/fire/funds",
       "owner": "platform"
     },
@@ -524,6 +629,16 @@
     {
       "path": "/api/fire/system/api-migration",
       "method": "GET",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/fire/system/interface-checks",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/fire/system/interface-checks/receipts/[identifier]",
       "owner": "platform"
     },
     {
@@ -579,6 +694,41 @@
     {
       "method": "GET",
       "path": "/api/health",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/financials",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/history",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/a-share/snapshot",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/config",
+      "owner": "platform"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/hithink/config",
+      "owner": "platform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/hithink/test",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hithink/tickers/search",
       "owner": "platform"
     },
     {
@@ -2213,6 +2363,11 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/openapi.json",
+      "owner": "platform"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/orders",
       "owner": "platform"
     },
@@ -2424,111 +2579,6 @@
     {
       "method": "POST",
       "path": "/api/v2/watch-groups/reorder",
-      "owner": "platform"
-    },
-    {
-      "method": "GET",
-      "path": "/api/fire/system/interface-checks",
-      "owner": "platform"
-    },
-    {
-      "method": "GET",
-      "path": "/api/fire/system/interface-checks/receipts/[identifier]",
-      "owner": "platform"
-    },
-    {
-      "method": "GET",
-      "path": "/api/auth/passkeys/verification",
-      "owner": "platform"
-    },
-    {
-      "method": "GET",
-      "path": "/api/database-migration/connections",
-      "owner": "platform"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/database-migration/source",
-      "owner": "platform"
-    },
-    {
-      "method": "GET",
-      "path": "/api/database-migration/source/operations/[request_id]",
-      "owner": "platform"
-    },
-    {
-      "method": "POST",
-      "path": "/api/database-migration/source/test",
-      "owner": "platform"
-    },
-    {
-      "method": "POST",
-      "path": "/api/database-migration/target/test",
-      "owner": "platform"
-    },
-    {
-      "method": "POST",
-      "path": "/api/database-migration/preparations",
-      "owner": "platform"
-    },
-    {
-      "method": "GET",
-      "path": "/api/fire/database-migration/connections",
-      "owner": "platform"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/fire/database-migration/source",
-      "owner": "platform"
-    },
-    {
-      "method": "GET",
-      "path": "/api/fire/database-migration/source/operations/[request_id]",
-      "owner": "platform"
-    },
-    {
-      "method": "POST",
-      "path": "/api/fire/database-migration/source/test",
-      "owner": "platform"
-    },
-    {
-      "method": "POST",
-      "path": "/api/fire/database-migration/target/test",
-      "owner": "platform"
-    },
-    {
-      "method": "POST",
-      "path": "/api/fire/database-migration/preparations",
-      "owner": "platform"
-    },
-    {
-      "method": "GET",
-      "path": "/api/database-migration/preparations",
-      "owner": "platform"
-    },
-    {
-      "method": "GET",
-      "path": "/api/fire/database-migration/preparations",
-      "owner": "platform"
-    },
-    {
-      "method": "POST",
-      "path": "/api/database-migration/source/operations/[request_id]/cancel",
-      "owner": "platform"
-    },
-    {
-      "method": "POST",
-      "path": "/api/database-migration/preparations/cancel",
-      "owner": "platform"
-    },
-    {
-      "method": "POST",
-      "path": "/api/fire/database-migration/source/operations/[request_id]/cancel",
-      "owner": "platform"
-    },
-    {
-      "method": "POST",
-      "path": "/api/fire/database-migration/preparations/cancel",
       "owner": "platform"
     }
   ],

@@ -22,7 +22,8 @@ from .security import lock_mutation_identity
 SOURCE_FIELDS=('public_market_data_policies','public_market_source_targets','public_discovery_policies','public_discovery_targets','public_earnings_targets','public_reference_policies','public_sec_targets','market_data_policies','dividend_source_targets','fx_provider_targets','market_discovery_targets','earnings_targets','sec_company_targets','sec_financial_targets','broker_statement_targets','record_ocr_targets','card_ocr_targets','feed_targets','feed_model_targets','celeb_source_targets','asset_source_targets','public_ticker')
 SMTP_FIELDS=('smtpEnabled','smtpHost','smtpPort','smtpSecure','smtpFromName','smtpFromEmail','emailLinkOrigin','smtpApproval','mailTimeout','smtpUser','smtpPassword')
 MODEL_FIELDS=('modelServices','activeModelServiceId')
-GROUP_FIELDS={'smtp':SMTP_FIELDS,'models':MODEL_FIELDS,'sources':SOURCE_FIELDS+('quoteSource','quoteSourceOrder','peopleRefreshIntervals','translationEnabled','translationProvider','translationApiUrl','translationApproval'),
+HITHINK_FIELDS=('hithinkEnabled','hithinkApiKey','hithinkEnableFinancials','hithinkEnableQuotes')
+GROUP_FIELDS={'smtp':SMTP_FIELDS,'models':MODEL_FIELDS,'hithink':HITHINK_FIELDS,'sources':SOURCE_FIELDS+('quoteSource','quoteSourceOrder','peopleRefreshIntervals','translationEnabled','translationProvider','translationApiUrl','translationApproval'),
               'notifications':('business_notification_targets','legacyChannelSettings'),'scheduling':('worker_poll_seconds','lease_seconds'),
               'cookies':('xueqiuCookieTargetId','xueqiuCookie','_xueqiuCredentialCiphertext')}
 SECRET_WORDS=re.compile(r'password|secret|token|credential|cookie|api_?key|aeskey|encryptkey|webhook',re.IGNORECASE)
@@ -47,7 +48,8 @@ def base_snapshot(settings):
     smtp['smtpSecure']=getattr(settings,'mail_tls','starttls')=='tls'
     smtp['smtpFromName']=smtp.get('smtpFromName') or '';smtp['emailLinkOrigin']=smtp.get('emailLinkOrigin') or '';smtp['smtpApproval']=smtp.get('smtpApproval') or {}
     models={'modelServices':primitive(getattr(settings,'provider_model_targets',[])),'activeModelServiceId':getattr(settings,'active_model_service_id','')}
-    result={'smtp':smtp,'models':models,'sources':{key:primitive(getattr(settings,key,{} if key=='public_ticker' else [])) for key in SOURCE_FIELDS},
+    hithink={'hithinkEnabled':bool(getattr(settings,'hithink_enabled',False)),'hithinkApiKey':primitive(getattr(settings,'hithink_api_key',None)) or '','hithinkEnableFinancials':bool(getattr(settings,'hithink_enable_financials',True)),'hithinkEnableQuotes':bool(getattr(settings,'hithink_enable_quotes',True))}
+    result={'smtp':smtp,'models':models,'hithink':hithink,'sources':{key:primitive(getattr(settings,key,{} if key=='public_ticker' else [])) for key in SOURCE_FIELDS},
             'notifications':{'business_notification_targets':primitive(settings.business_notification_targets),'legacyChannelSettings':{}},'scheduling':{'worker_poll_seconds':settings.worker_poll_seconds,'lease_seconds':settings.lease_seconds},
             'cookies':{'xueqiuCookieTargetId':'','xueqiuCookie':''}}
     object.__setattr__(settings,'_private_runtime_installation_base',copy.deepcopy(result))
@@ -168,6 +170,11 @@ def validate_group(group,values,who,settings):
         timeout=values.get('mailTimeout',10)
         if type(timeout) not in (int,float) or not 1<=timeout<=30:raise HTTPException(422,'邮件超时预算无效')
     elif group=='models':validate_models(values,who,settings)
+    elif group=='hithink':
+        for flag in ('hithinkEnabled','hithinkEnableFinancials','hithinkEnableQuotes'):
+            if flag in values and type(values[flag]) is not bool:raise HTTPException(422,'同花顺配置开关无效')
+        key=values.get('hithinkApiKey','')
+        if not isinstance(key,str) or len(key.encode())>1024 or any(ord(char)<32 or ord(char)==127 for char in key):raise HTTPException(422,'同花顺 API Key 格式无效')
     elif group in ('sources','notifications'):
         from .dividend_sources import Target
         from .market_authority import Policy, valid_source_symbols
@@ -287,7 +294,7 @@ class PrivateRuntimeSettings:
         groups={}
         for group,data in values.items():
             states={};visible=redact(data,states=states)
-            groups[group]={'values':visible,'secretState':states,'state':'unavailable' if group in failures else 'saved' if group in saved else 'installation','schema':[{'key':key,'type':'list' if key in SOURCE_FIELDS and key!='public_ticker' or key in ('modelServices','business_notification_targets') else 'object' if key.endswith('Approval') or key in ('public_ticker','legacyChannelSettings','peopleRefreshIntervals') else 'boolean' if key in ('smtpEnabled','smtpSecure','translationEnabled') else 'number' if key in ('smtpPort','mailTimeout','worker_poll_seconds','lease_seconds') else 'string'} for key in GROUP_FIELDS[group] if not key.startswith('_') and not is_secret(key)]}
+            groups[group]={'values':visible,'secretState':states,'state':'unavailable' if group in failures else 'saved' if group in saved else 'installation','schema':[{'key':key,'type':'list' if key in SOURCE_FIELDS and key!='public_ticker' or key in ('modelServices','business_notification_targets') else 'object' if key.endswith('Approval') or key in ('public_ticker','legacyChannelSettings','peopleRefreshIntervals') else 'boolean' if key in ('smtpEnabled','smtpSecure','translationEnabled','hithinkEnabled','hithinkEnableFinancials','hithinkEnableQuotes') else 'number' if key in ('smtpPort','mailTimeout','worker_poll_seconds','lease_seconds') else 'string'} for key in GROUP_FIELDS[group] if not key.startswith('_') and not is_secret(key)]}
         return {'revision':revision,'groups':groups,'unavailable':failures,'consumerState':'configuration_only_not_delivery_health'}
 
     async def save(self,who,raw,*,connection=None,verified_factor=None):
@@ -601,6 +608,12 @@ def apply_group(settings,group,values):
     elif group=='models':
         assign(settings,'provider_model_targets',seal_runtime_values(copy.deepcopy(values.get('modelServices',[]))))
         assign(settings,'active_model_service_id',values.get('activeModelServiceId',''))
+    elif group=='hithink':
+        raw_key=values.get('hithinkApiKey') or ''
+        assign(settings,'hithink_enabled',bool(values.get('hithinkEnabled',False)))
+        assign(settings,'hithink_api_key',SecretStr(raw_key) if raw_key else None)
+        assign(settings,'hithink_enable_financials',bool(values.get('hithinkEnableFinancials',True)))
+        assign(settings,'hithink_enable_quotes',bool(values.get('hithinkEnableQuotes',True)))
     elif group in ('sources','notifications','scheduling'):
         for key,value in values.items():
             if key in SOURCE_FIELDS or key in ('business_notification_targets','worker_poll_seconds','lease_seconds'):assign(settings,key,copy.deepcopy(value))
@@ -630,6 +643,7 @@ def apply_group(settings,group,values):
 def disable_group(settings,group,fields=(),targets=()):
     if group=='smtp':assign(settings,'mail_enabled',False);assign(settings,'mail_delivery_policy',{'state':'sealed_unavailable'})
     elif group=='models':assign(settings,'provider_model_targets',[]);assign(settings,'active_model_service_id','')
+    elif group=='hithink':assign(settings,'hithink_enabled',False);assign(settings,'hithink_api_key',None)
     elif group=='cookies':assign(settings,'feed_targets',[row for row in settings.feed_targets if row.get('id') not in targets and (targets or row.get('provider')!='xueqiu-status-json')])
     elif group in ('sources','notifications'):
         for field in fields:
@@ -725,6 +739,7 @@ async def _load_runtime_full(conn,settings):
     attributes=set(SOURCE_FIELDS)|set(SMTP_MAP.values())|{
         'provider_model_targets','active_model_service_id','_legacy_quote_source','_legacy_quote_order',
         'business_notification_targets','worker_poll_seconds','lease_seconds',
+        'hithink_enabled','hithink_api_key','hithink_enable_financials','hithink_enable_quotes',
     }
     for attribute in attributes:
         assign(settings,attribute,getattr(candidate,attribute,None))
