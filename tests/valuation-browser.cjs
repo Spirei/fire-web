@@ -28,7 +28,7 @@ const root=path.resolve(__dirname,'..');
    }
    if(url.startsWith('/api/fire-settings/operations/')){window.receiptReads++;return Response.json(window.receipt);}
    if(url==='/api/fire-settings')return Response.json({revision:window.planRevision,fire:editingFixture?(saved?.fire??seededEditPlan):{baseCurrency:'CNY',fireTargetBase:12000,additionalField:'retained',tableRows:location.search.includes('oldRows')?[{year:2022,current:25000,target:'40000'}]:undefined}});
-   return Response.json(url==='/api/fire/ticker'?{items:[{key:'index',market:'US',secid:'100.DJIA',price:100,source:'controlled',sourceRevision:'fixture',observedAt:'2026-11-12T00:00:00Z'}]}:url==='/api/rates'?{base:'USD',rates:window.fixtureRates,quoted:[],updatedAt:null}:url.includes('/funds')?{data:{balances:{USD:0,CNY:0}}}:url.includes('/assets')?{assets:[]}:{settings:{}});
+   return Response.json(url==='/api/fire/ticker'?{items:[{key:'index',market:'US',secid:'100.DJIA',price:100,source:'controlled',sourceRevision:'fixture',observedAt:'2026-11-12T00:00:00Z'}]}:url==='/api/rates'?{base:'USD',rates:window.fixtureRates,quoted:Object.keys(window.fixtureRates),updatedAt:null}:url.includes('/funds')?{data:{balances:{USD:0,CNY:0}}}:url.includes('/assets')?{assets:[]}:{settings:{}});
  };
  function Harness(){const[collapsed,setCollapsed]=useState(false);return <><header className="app-shell-header"><div className="app-shell-header-inner flex"><div className="app-shell-ticker"><IndexTicker configuration={{items:[{key:'index',label:'示例指数',secid:'100.DJIA',market:'US'}],interval:5}}/></div></div></header><div className="records-app" data-sidebar-collapsed={collapsed}><button onClick={()=>setCollapsed(v=>!v)}>Toggle sidebar</button>{location.search.includes('fire=1')?<FireView csrf="test-binding" ownerId="test-owner" records={records} quotes={{}} livePrice={r=>accountHoldingPrice(r,{})}/>:<HoldingsView records={records} quotes={{}} livePrice={r=>accountHoldingPrice(r,{})} onAddMatch={async()=>{}} onUpdate={async()=>true} onRemove={async()=>{}} groups={[]} markets={['US','CN']} marketLabels={[]} marketOptions={[]} initialFundBalances={{USD:0,CNY:0}} valuationReady={true}/>}</div></>;}createRoot(document.getElementById('root')).render(<Harness/>);`;
  const workspace=`export const useWorkspaceActive=()=>true;export const useWorkspaceSearchParams=()=>new URLSearchParams(location.search);export const useWorkspaceLocationGuard=()=>()=>true;export const useWorkspaceScrollRef=()=>({current:null});export const useWorkspaceState=()=>null;`;
@@ -67,6 +67,11 @@ const root=path.resolve(__dirname,'..');
    assert(!(await page.locator('body').innerText()).includes('NaN'));
    if(process.env.UI_CAPTURE_DIR){fs.mkdirSync(process.env.UI_CAPTURE_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.UI_CAPTURE_DIR,`valuation-${width}-${dark?'dark':'light'}.png`),fullPage:true});}
   }
+  assert.equal(await page.locator('.holdings-sankey-module').count(),0,'incomplete FX keeps the chart unmounted');
+  await page.setViewportSize({width:1280,height:900});
+  await page.evaluate(()=>{window.fixtureRates={USD:1,CNY:7};window.dispatchEvent(new Event('fire:rates-updated'));});
+  await page.locator('.holdings-pnl-sankey-canvas canvas').first().waitFor({timeout:12000});
+  console.log('PASS lazy holdings chart appears after complete FX');
   await page.goto(base+'/?market=CN&missing=1');await page.getByText('Synthetic CNY',{exact:true}).waitFor();assert(!/NaN|Infinity|[+−]—/.test(await page.locator('body').innerText()),'missing mark cells do not render invalid rates or signed placeholders');
   await page.evaluate(()=>{localStorage.setItem('fire:fire-current-ovr','987654');localStorage.setItem('fire:fire-asset-history','[{"amountBase":25,"amountUsd":5,"currency":"CNY","recordedAt":"2020-09-01T00:00:00Z"}]');});
   await page.goto(base+'/?fire=1');await page.getByText('当前资产',{exact:true}).first().waitFor();

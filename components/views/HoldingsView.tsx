@@ -40,7 +40,8 @@ import type { CurrencyCode } from "@/lib/currencyPrefs";
 import { emptyFundBalances } from "@/lib/fundCurrencies";
 import { showToast } from "@/lib/toast";
 import { useAssetIcons } from "@/lib/useAssetIcons";
-import HoldingsPnlSankey, { type PnlSankeyItem } from "@/components/HoldingsPnlSankey";
+import dynamic from "next/dynamic";
+import type { PnlSankeyItem } from "@/components/HoldingsPnlSankey";
 import { marketSessionState } from "@/lib/marketSessions";
 import { useHoldingColumns } from "@/components/HoldingColumnManager";
 import QuoteSourceBadge, { QuoteRowHint } from "@/components/QuoteSourceBadge";
@@ -54,6 +55,9 @@ import { convertAccountAmount, positionFigures, positionWeight } from "@/lib/acc
 import StockConnectBadge from "@/components/StockConnectBadge";
 import MarketCodeBadge from "@/components/MarketCodeBadge";
 import EtfDoubleBadge from "@/components/EtfDoubleBadge";
+
+// Only the aggregate view with complete positions needs the chart runtime.
+const HoldingsPnlSankey = dynamic(() => import("@/components/HoldingsPnlSankey"));
 
 interface Props {
   ownerId?: string;

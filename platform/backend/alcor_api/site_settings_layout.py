@@ -6,7 +6,7 @@ import re
 from fastapi import HTTPException
 
 COLUMNS=('identity','marketValue','cost','price','qty','dayPnl','dayPnlRate','pnl','pnlRate','weight')
-TABS={'holdings':'账户资产','assets':'资产分析','watchlist':'自选股','global':'全球经济','trading':'动态','earnings':'财报日历','celebs':'名人持仓','users':'用户管理','attachments':'附件管理','library':'素材库','cards':'卡面库','activities':'日志','kline-archive':'行情数据库','data-management':'数据管理','settings':'设置'}
+TABS={'holdings':'账户资产','assets':'资产分析','watchlist':'自选股','global':'全球经济','trading':'动态','earnings':'财报日历','celebs':'名人持仓','users':'用户管理','tickets':'工单中心','attachments':'附件管理','library':'素材库','cards':'卡面库','activities':'日志','kline-archive':'行情数据库','data-management':'数据管理','settings':'设置'}
 DEFAULTS={'tabs':[],'markets':[],'marketLabels':[],'assetMarketOrder':[],'assetAnalysisOrder':{'left':[],'right':[]},'indicesOrder':[],
     'holdingColumns':[{'key':key,'visible':key!='dayPnlRate'}for key in COLUMNS],'stockIconCdn':False,'appDisplayName':'','appDisplayIcon':None}
 
@@ -48,6 +48,10 @@ def normalize(key,raw):
         ident=item['key']
         if key=='tabs':
             if ident not in TABS or not isinstance(item.get('label'),str):continue # user-retired FIRE is not restored
+            if ident == 'tickets':
+                seen.add(ident)
+                result.append({'key':ident,'label':TABS[ident],'url':'/tickets'})
+                continue
             seen.add(ident);url=item.get('url');fallback='/asset-analysis'if ident=='assets'else'/'+ident
             if not isinstance(url,str)or not url.startswith('/')or url.startswith('//')or re.search(r'[?#\\\x00-\x20]',url):url=fallback
             if ident=='assets'and url=='/assets':url='/asset-analysis'
@@ -59,6 +63,7 @@ def normalize(key,raw):
             text(ident,100);seen.add(ident);result.append({'key':ident,'label':text(item['label'],100)or ident,'flag':text(item.get('flag')or'🌍',50)or'🌍'})
     if key=='tabs':
         for ident,label in TABS.items():
+            if ident == 'tickets':continue  # supplied by the admin workspace on older layouts
             if ident not in seen:result.append({'key':ident,'label':label,'url':'/asset-analysis'if ident=='assets'else'/'+ident})
         if result and not any(v.get('default')for v in result):result[0]['default']=True
     return result

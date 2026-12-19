@@ -8,7 +8,6 @@ export type SettingsSearchItem = { sub: SubKey; anchor: string; label: string; g
 export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { sub: "palette", anchor: "palette", label: "外观", groupLabel: "配色", keywords: "字体 字重 加粗 苹果 SF Pro Diatype Arial 配色 主题 颜色 模式 浅色 深色 跟随系统 侧栏 快捷导航 Meta Liquid Glass 玻璃 海盐 松林 琥珀 暮光 像素网格背景 鼠标拖尾" },
   { sub: "site", anchor: "info", label: "站点信息", groupLabel: "网站", keywords: "网站 标题 域名 注册 页脚 简介" },
-  { sub: "site", anchor: "feedback", label: "App 反馈工单", groupLabel: "开发与关于", keywords: "问题 反馈 建议 客服 回复 工单", adminOnly: true },
   { sub: "site", anchor: "appearance", label: "网站形象", groupLabel: "网站", keywords: "图标 logo 字体 背景 形象 favicon 图片" },
   { sub: "site", anchor: "ticker", label: "首页指数", groupLabel: "网站", keywords: "指数 轮换 首页 ticker 行情条" },
   { sub: "site", anchor: "nav", label: "首页导航", groupLabel: "网站", keywords: "导航 菜单 首页 入口" },

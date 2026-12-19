@@ -5,6 +5,7 @@ import { createContext, useContext } from "react";
 export const SettingsSectionSelection = createContext<{ active: string; anchors: readonly string[] } | null>(null);
 
 const ICON_PATHS: Record<string, React.ReactNode> = {
+  tickets: (<><path d="M4 5h16a1 1 0 0 1 1 1v3a3 3 0 0 0 0 6v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-3a3 3 0 0 0 0-6V6a1 1 0 0 1 1-1Z"/><path d="M14 5v2m0 4v2m0 4v2"/></>),
   "kline-archive": (<><path d="M5 3v4m0 9v5M12 4v7m0 7v2M19 2v3m0 8v6"/><rect x="3" y="7" width="4" height="9" rx="1"/><rect x="10" y="11" width="4" height="7" rx="1"/><rect x="17" y="5" width="4" height="8" rx="1"/></>),
   "quote-sources": (<><path d="M3 6h7m4 0h7M3 12h3m4 0h11M3 18h11m4 0h3"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></>),
   hithink: (<><path d="M12 2.8 19.5 7v10L12 21.2 4.5 17V7Z"/><path d="M8.5 14.5v-3m3.5 3v-5m3.5 5v-2"/></>),

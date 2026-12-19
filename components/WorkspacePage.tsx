@@ -19,7 +19,7 @@ import {displayCurrencyFlagCode} from '@/lib/flagAssets';
 import {CURRENT_VERSION} from '@/lib/versions';
 import {readStockIcons,stockIconPreloads} from '@/lib/stockIconRequests';
 import {parsePrefsCookie} from '@/lib/prefsCookie';
-import {ACCOUNT_ASSETS_PATH,DATA_MANAGEMENT_TAB,KLINE_ARCHIVE_TAB,legacyInvestmentLedgerDestination} from '@/lib/workspaceRouting';
+import {ACCOUNT_ASSETS_PATH,TICKET_TAB,DATA_MANAGEMENT_TAB,KLINE_ARCHIVE_TAB,legacyInvestmentLedgerDestination} from '@/lib/workspaceRouting';
 export const dynamic='force-dynamic';
 export default async function WorkspacePage({params,searchParams}:{params:Promise<{slug?:string[]}>;searchParams:Promise<Record<string,string|string[]|undefined>>}){
   const path='/'+((await params).slug||[]).join('/');
@@ -42,6 +42,9 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
   const specialTab=system[systemKey]?{key:systemKey}:path==='/asset-pnl-analysis'?{key:'pnl'}:null;
   if(system[systemKey]&&!isAdmin(user))notFound();
   let tab=(path===KLINE_ARCHIVE_TAB.url?KLINE_ARCHIVE_TAB:specialTab)??settings.tabs.find(t=>(t.url||`/${t.key}`)===path);
+  if(path===TICKET_TAB.url)tab=TICKET_TAB;
+  if(tab?.key===TICKET_TAB.key&&!isAdmin(user))notFound();
+  if(tab?.key==='settings'&&query.get('anchor')==='feedback'&&isAdmin(user))redirect(TICKET_TAB.url);
   if(tab?.key==='settings'&&(query.get('sub')==='kline'||query.get('anchor')==='kline-archive'))redirect(KLINE_ARCHIVE_TAB.url);
   if(path==='/global'||tab?.key==='global'){
     const legacyLedger=legacyInvestmentLedgerDestination(query,settings.tabs);
@@ -132,7 +135,7 @@ export default async function WorkspacePage({params,searchParams}:{params:Promis
           <Link href="/" className="inline-flex flex-none items-center gap-2.5 hover:opacity-90">
             <SiteLogo initialLogo={settings.siteLogo} initialText={settings.logoText} initialFont={settings.logoFont} />
           </Link>
-          <WorkspaceTicker hiddenPaths={[...settings.tabs.filter(item => ["activities", "users", "library", "settings", "data-management"].includes(item.key)).map(item => item.url || `/${item.key}`), ...Object.keys(system).map(key => `/${key}`)]} configuration={settings.ticker} ownerId={user.id} />
+          <WorkspaceTicker hiddenPaths={[TICKET_TAB.url,...settings.tabs.filter(item => ["activities", "users", "library", "settings", "data-management"].includes(item.key)).map(item => item.url || `/${item.key}`), ...Object.keys(system).map(key => `/${key}`)]} configuration={settings.ticker} ownerId={user.id} />
           <div className="workspace-header-account ml-auto flex flex-none items-center gap-2.5">
             <GlobalSearchTrigger />
             <UserMenu initialUser={user} initialAvatar={initialAvatar} />

@@ -5,6 +5,15 @@ export type WorkspaceVisit = "tab"|"link"|"history";
 
 export const DATA_MANAGEMENT_TAB = { key: "data-management", label: "数据管理", url: "/data-management" } as const;
 export const KLINE_ARCHIVE_TAB = { key: "kline-archive", label: "行情数据库", url: "/kline-archive" } as const;
+export const TICKET_TAB = { key: "tickets", label: "工单中心", url: "/tickets" } as const;
+
+export function withTicketTab(tabs: TabConfig[]): TabConfig[] {
+  if (tabs.some(tab => tab.key === TICKET_TAB.key))
+    return tabs.map(tab => tab.key === TICKET_TAB.key ? TICKET_TAB : tab);
+  const afterUsers = tabs.findIndex(tab => tab.key === "users") + 1;
+  return [...tabs.slice(0, afterUsers), TICKET_TAB, ...tabs.slice(afterUsers)];
+}
+
 export const ACCOUNT_ASSETS_PATH = "/holdings";
 
 export function legacyInvestmentLedgerDestination(query: URLSearchParams, tabs: readonly WorkspaceRoute[]) {

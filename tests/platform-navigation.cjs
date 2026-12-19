@@ -21,6 +21,18 @@ const ordinary=render(items.filter(item=>!['users','library','activities'].inclu
 assert(!ordinary.includes('用户管理')&&!ordinary.includes('素材库'),'private destinations do not reappear after filtering');
 assert(!ordinary.includes('platform-group-management'),'empty groups are absent');
 const { legacyInvestmentLedgerDestination, withDataManagementTab, withKlineArchiveTab, workspaceDestination, workspaceForPath }=require('../lib/workspaceRouting.ts');
+const {withTicketTab}=require('../lib/workspaceRouting.ts');
+const ticketTabs=withTicketTab(items);
+const {managementNavigation,MANAGEMENT_PRIMARY,mobileWorkspaceGroups}=require('../lib/workspaceNavigation.ts');
+const adminTabs=managementNavigation([...ticketTabs,{key:'system-overview'}]);
+assert.deepEqual(adminTabs.map(t=>t.key),['users','tickets','activities','settings','system-overview']);
+assert.deepEqual(mobileWorkspaceGroups(adminTabs,MANAGEMENT_PRIMARY).primary.map(t=>t.key),MANAGEMENT_PRIMARY);
+assert(ticketTabs.some(t=>t.key==='holdings'),'filtering must preserve the full search directory');
+assert.equal(ticketTabs[ticketTabs.findIndex(tab=>tab.key==='users')+1].key,'tickets');
+assert.equal(withTicketTab(ticketTabs).filter(tab=>tab.key==='tickets').length,1);
+assert.equal(workspaceForPath('/tickets',ticketTabs),'tickets');
+assert.equal(workspaceDestination('tickets',ticketTabs,new Map(),'tab').url,'/tickets');
+assert.match(render(ticketTabs,{},'tickets'),/id="platform-group-management"[^>]*>[^]*?aria-label="工单中心" aria-current="page"/);
 const managementTabs=withDataManagementTab(items.filter(item=>item.key!=='users'&&item.key!=='library'));
 const management=render(managementTabs,{'fire:platform-navigation-expanded':{management:true}});
 assert.match(management, /id="platform-group-management"[^>]*>[^]*?aria-label="日志"/);
@@ -115,3 +127,11 @@ try{
  const settings=fs.readFileSync(path.join(root,'components/views/SettingsView.tsx'),'utf8');assert(!settings.includes('placeholder="搜索设置"')&&!settings.includes('fire:settings-cmd-open'));
  console.log('PASS global search: input first, history delete/clear, completed queries only, exact settings destination and permissions');
 }finally{Module._load=previousLoad;global.document=previousDocument;global.HTMLElement=previousHTMLElement;}
+
+// Entering or staying on a management page must not fetch the investment workspaces.
+const recordsSource=fs.readFileSync(path.join(root,'components/RecordsApp.tsx'),'utf8');
+assert(!recordsSource.includes('await preloadView(keys[index])'));
+assert(recordsSource.includes('preloadedWorkspace("tickets", dynamic('));
+assert(recordsSource.includes('t.key !== "tickets"')&&recordsSource.includes('user.role === "admin" ? <FeedbackInbox'));
+assert(!fs.readFileSync(path.join(root,'components/views/SettingsView.tsx'),'utf8').includes('FeedbackInbox'));
+console.log("PASS tickets: independent lazy workspace, admin-only destination, no idle investment imports");

@@ -20,9 +20,11 @@ const loaders: Record<string, () => Promise<unknown>> = {
   trading: () => import("@/components/views/FeedView"),
   "kline-archive": () => import("@/components/views/KlineArchiveView"),
   settings: () => import("@/components/views/SettingsView"),
+  tickets: () => import("@/components/FeedbackInbox"),
   users: () => import("@/components/views/UsersView"),
   library: () => import("@/components/views/AssetLibraryView"),
   cards: () => import("@/components/views/CardLibraryView"),
+  "system-overview": () => import("@/components/views/SystemView"),
   "backup-recovery": () => import("@/components/views/BackupRecoveryView"),
   global: () => import("@/components/views/GlobalPreviewView"),
   pnl: () => import("@/components/AssetPnlAnalysis")
@@ -30,11 +32,17 @@ const loaders: Record<string, () => Promise<unknown>> = {
 const loaded = new Map<string, Promise<void>>();
 const ready = new Map<string, ComponentType<object>>();
 
+// All three system routes use the same component with different mode props.
+function moduleKey(key:string) {
+  return key === "background-tasks" || key === "api-migration" ? "system-overview" : key;
+}
+
 /** Reuse evaluated page code on its first mount, without another lazy boundary. */
-export function preloadedView(key:string) {return ready.get(key);}
+export function preloadedView(key:string) {return ready.get(moduleKey(key));}
 
 export function preloadView(key: string, options: { required?: boolean } = {}) {
   if (typeof navigator === "undefined") return;
+  key = moduleKey(key);
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
   if (!options.required && (connection?.saveData || ["slow-2g", "2g"].includes(connection?.effectiveType ?? ""))) return;
   if (!Object.prototype.hasOwnProperty.call(loaders, key)) return;

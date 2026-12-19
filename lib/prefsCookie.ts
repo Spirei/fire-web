@@ -31,7 +31,7 @@ function byteLength(value: string): number {
 // These small layout preferences must survive a full preference cookie. Otherwise
 // the server draws closed navigation and hydration restores the local open state.
 const FIRST_FRAME_KEYS = new Set([
-  "fire:platform-navigation-expanded", "fire:platform-sidebar-collapsed",
+  "fire:platform-navigation-expanded", "fire:platform-sidebar-collapsed", "fire:management-view",
   "fire:tablet-sidebar-collapsed", "fire:site-palette", "fire:theme-mode", "fire:appearance-accent"
 ]);
 

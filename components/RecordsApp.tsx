@@ -47,11 +47,12 @@ import { usePersistedState } from "@/lib/usePersistedState";
 import { preloadedView, preloadView } from "@/lib/viewPreload";
 import { openWhenWorkspaceCodeIsReady } from "@/lib/workspaceOpen";
 import { prefetchMaterialCatalog } from "@/lib/materialCatalogCache";
-import { KLINE_ARCHIVE_TAB, withDataManagementTab, withKlineArchiveTab, workspaceForPath, workspaceDestination, type WorkspaceVisit } from "@/lib/workspaceRouting";
+import { TicketQueueProvider } from "@/components/TicketQueue";
+import { withTicketTab, KLINE_ARCHIVE_TAB, withDataManagementTab, withKlineArchiveTab, workspaceForPath, workspaceDestination, type WorkspaceVisit } from "@/lib/workspaceRouting";
 import { observeWorkspaceReady } from "@/lib/workspaceTiming";
 import { animateWorkspaceEntrance } from "@/lib/workspaceMotion";
 import { ownWorkspaceScroll, restoreWorkspaceScroll } from "@/lib/workspaceScroll";
-import { mobileWorkspaceGroups } from "@/lib/workspaceNavigation";
+import { managementNavigation, MANAGEMENT_PRIMARY, MANAGEMENT_VIEW_KEY, mobileWorkspaceGroups } from "@/lib/workspaceNavigation";
 import { createRecordsRefresh, RECORDS_WORKSPACES } from "@/lib/recordsRefresh";
 import { accountReadHeaders } from "@/lib/privateReadContext";
 import { startVisiblePolling } from "@/lib/visiblePolling";
@@ -69,6 +70,7 @@ const CelebsView = preloadedWorkspace("celebs", dynamic(() => import("@/componen
 const FeedView = preloadedWorkspace("trading", dynamic(() => import("@/components/views/FeedView"), { loading: WorkspaceLoading }));
 const KlineArchiveView = preloadedWorkspace(KLINE_ARCHIVE_TAB.key, dynamic(() => import("@/components/views/KlineArchiveView"), { loading: WorkspaceLoading }));
 const SettingsView = preloadedWorkspace("settings", dynamic(() => import("@/components/views/SettingsView"), { loading: WorkspaceLoading }));
+const FeedbackInbox = preloadedWorkspace("tickets", dynamic(() => import("@/components/FeedbackInbox"), { loading: WorkspaceLoading }));
 const UsersView = preloadedWorkspace("users", dynamic(() => import("@/components/views/UsersView"), { loading: WorkspaceLoading }));
 const AssetLibraryView = preloadedWorkspace("library", dynamic(() => import("@/components/views/AssetLibraryView"), { loading: WorkspaceLoading }));
 const CardLibraryView = preloadedWorkspace("cards", dynamic(() => import("@/components/views/CardLibraryView"), { loading: WorkspaceLoading }));
@@ -76,9 +78,9 @@ const BackupRecoveryView = preloadedWorkspace("backup-recovery", dynamic(() => i
 const GlobalPreviewView = preloadedWorkspace("global", dynamic(() => import("@/components/views/GlobalPreviewView"), { loading: WorkspaceLoading }));
 const AssetPnlAnalysisView = preloadedWorkspace("pnl", dynamic(() => import("@/components/AssetPnlAnalysis"), { loading: WorkspaceLoading }));
 
-import SystemView from '@/components/views/SystemView';
+const SystemView = preloadedWorkspace("system-overview", dynamic(() => import("@/components/views/SystemView"), { loading: WorkspaceLoading }));
 
-type TabKey = "system-overview" | "background-tasks" | "backup-recovery" | "api-migration" | "watchlist" | "holdings" | "assets" | "fire" | "activities" | "data-management" | "kline-archive" | "global" | "trading" | "earnings" | "celebs" | "users" | "library" | "cards" | "settings" | "pnl";
+type TabKey = "system-overview" | "background-tasks" | "backup-recovery" | "api-migration" | "watchlist" | "holdings" | "assets" | "fire" | "activities" | "data-management" | "kline-archive" | "global" | "trading" | "earnings" | "celebs" | "tickets" | "users" | "library" | "cards" | "settings" | "pnl";
 
 function NoPermission() {
   return (
@@ -109,6 +111,7 @@ const DEFAULT_TABS: TabConfig[] = [
 // 保证 FIRE 页签始终存在且固定在「资产分析」下方（即使数据库里的导航菜单未包含它）。
 const SYSTEM_TABS:TabConfig[]=[{key:'system-overview',label:'系统总览',url:'/system-overview'},{key:'background-tasks',label:'后台任务',url:'/background-tasks'},{key:'backup-recovery',label:'备份与恢复',url:'/backup-recovery'},{key:'api-migration',label:'API 接口',url:'/api-migration'}];
 function withWorkspaceTabs(tabs: TabConfig[]): TabConfig[] {
+  tabs=withTicketTab(tabs);
   tabs=withKlineArchiveTab(withDataManagementTab([...tabs.filter(tab=>!SYSTEM_TABS.some(item=>item.key===tab.key)),...SYSTEM_TABS]));
   if (tabs.some((t) => t.key === "fire")) return tabs;
   const idx = tabs.findIndex((t) => t.key === "assets");
@@ -279,7 +282,10 @@ export default function RecordsApp({
   const [navTabs, setNavTabs] = useState<TabConfig[]>(() => withWorkspaceTabs(initialSettings.tabs));
   const [mobileNavigationOrder, setMobileNavigationOrder] = useState(initialSettings.mobileNavigationOrder ?? []);
   const settingsReloadGeneration = useRef(0);
-  const mobilePrimaryOrder = useMemo(() => mobileWorkspaceGroups(navTabs, mobileNavigationOrder).primary.map(tab => tab.key), [navTabs, mobileNavigationOrder]);
+  const [managementPreference] = usePersistedState(MANAGEMENT_VIEW_KEY, false);
+  const management = user.role === "admin" && managementPreference === true;
+  const dockOrder = management ? MANAGEMENT_PRIMARY : mobileNavigationOrder;
+  const mobilePrimaryOrder = useMemo(() => mobileWorkspaceGroups(navTabs, dockOrder).primary.map(tab => tab.key), [navTabs, dockOrder]);
   const [navReady, setNavReady] = useState(true);
   const searchParams = useSearchParams();
   useLayoutEffect(() => {
@@ -971,66 +977,14 @@ export default function RecordsApp({
   const sidebarTabs = useMemo(
     () =>
       navTabs
-        .filter((t) => (user?.role === "admin") || (t.key !== "users" && t.key !== "activities" && t.key !== "library" && !SYSTEM_TABS.some(item=>item.key===t.key)))
+        .filter((t) => (user?.role === "admin") || (t.key !== "tickets" && t.key !== "users" && t.key !== "activities" && t.key !== "library" && !SYSTEM_TABS.some(item=>item.key===t.key)))
         .map((t) => {
           return { key: t.key as TabKey, label: t.label, icon: NAV_ICONS[t.key] };
         }),
     [navTabs, user]
   );
-  useEffect(() => {
-    if (activeTab === "activities") return;
-    // Warm only the two likely next destinations. Other views load on hover,
-    // focus or press; importing every page at once competes with button input.
-    const neighbors = ["library", "cards"].includes(activeTab) ? ["library", "cards"] : ["system-overview", "background-tasks", "backup-recovery", "api-migration"].includes(activeTab) ? ["settings"] : [];
-    const keys = [...neighbors, ...mobilePrimaryOrder, "holdings", "watchlist", "assets"]
-      .filter((key, index, all) => key !== activeTab && all.indexOf(key) === index && sidebarTabs.some(tab => tab.key === key))
-      .slice(0, 2);
-    let index = 0;
-    let idle = 0;
-    let timer = 0;
-    let cancelled = false;
-    let running = false;
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    const stop = () => {
-      if (idle) win.cancelIdleCallback?.(idle);
-      window.clearTimeout(timer);
-      idle = timer = 0;
-    };
-    const pump = async () => {
-      idle = timer = 0;
-      if (cancelled || running || document.hidden || index >= keys.length) return;
-      running = true;
-      await preloadView(keys[index]);
-      running = false;
-      index += 1;
-      // Keep imports serial; the next idle slot follows chunk evaluation.
-      if (!cancelled) schedule();
-    };
-    function schedule() {
-      stop();
-      if (cancelled || running || document.hidden || index >= keys.length) return;
-      timer = window.setTimeout(() => {
-        timer = 0;
-        if (win.requestIdleCallback) idle = win.requestIdleCallback(() => { void pump(); });
-        else void pump();
-      }, 1500);
-    }
-    const onVisibility = () => { if (document.hidden) stop(); else schedule(); };
-    schedule();
-    window.addEventListener("pointerdown", schedule, { passive: true });
-    window.addEventListener("keydown", schedule);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      cancelled = true;
-      stop();
-      window.removeEventListener("pointerdown", schedule);
-      window.removeEventListener("keydown", schedule);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [sidebarTabs, mobilePrimaryOrder, activeTab]);
+  const visibleTabs = useMemo(() => management ? managementNavigation(sidebarTabs) : sidebarTabs, [management, sidebarTabs]);
+  // Navigation intent warms the destination. Idle admin pages must not download chart workspaces.
 
   // 行情、持仓等没变时戳保持不变。换页就能沿用上次的节点，不再把整页重算一遍。
   const financialPanelDataStamp = useMemo(() => ({}), [
@@ -1054,7 +1008,7 @@ export default function RecordsApp({
     settings: settingsPanelDataStamp, "data-management": dataManagementPanelDataStamp, global: globalPanelDataStamp,
     [KLINE_ARCHIVE_TAB.key]: managementPanelDataStamp,
     trading: feedPanelDataStamp, celebs: celebsPanelDataStamp, earnings: earningsPanelDataStamp,
-    activities: managementPanelDataStamp, users: managementPanelDataStamp,
+    tickets: managementPanelDataStamp, activities: managementPanelDataStamp, users: managementPanelDataStamp,
     library: managementPanelDataStamp, cards: managementPanelDataStamp
   };
 
@@ -1067,7 +1021,7 @@ export default function RecordsApp({
         </div>
       )}
       <div className={settingsSubReady ? "h-full" : "hidden h-full"} aria-hidden={!settingsSubReady}>
-        {settingsSub === "palette" ? <PlatformAppearance /> : settingsSub === "profile-home" ? <PersonalHome user={user} initial={initialWorkspace.personal} onEdit={() => navigateTo("settings", "profile")} /> : <SettingsView version={initialVersion} changeCount={initialChangeCount}
+        {settingsSub === "palette" ? <PlatformAppearance admin={user.role === "admin"} /> : settingsSub === "profile-home" ? <PersonalHome user={user} initial={initialWorkspace.personal} onEdit={() => navigateTo("settings", "profile")} /> : <SettingsView version={initialVersion} changeCount={initialChangeCount}
           user={{
             id: user.id,
             username: user?.username ?? "",
@@ -1092,13 +1046,13 @@ export default function RecordsApp({
   // 翻译扩展通常按「最近的祖先」判断要不要翻。翻译器会在水合前改写 DOM（连 title 属性都会动：
   // 实测把「繁體」改成了「繁体」），React 一比对就报 Hydration failed。站内的繁简 / 英文切换不受影响。
   return (
-    <>
+    <TicketQueueProvider account={user.role === "admin" ? user.id : null} viewing={activeTab === "tickets"}>
     <div translate="no" data-active-workspace={activeTab} data-sidebar-collapsed={platformSidebarCollapsed ? "true" : "false"} data-tablet-device={tabletDevice ? "true" : "false"} data-tablet-sidebar-collapsed={tabletSidebarCollapsed === true ? "true" : "false"} data-tablet-sidebar-side={tabletSidebarSide === "right" ? "right" : "left"} className={`records-app notranslate flex items-start${activeTab === "settings" ? " is-settings" : ""}`}>
       {/* 桌面侧边导航 */}
       <aside className={`fire-sidebar sticky top-[88px] hidden w-[240px] flex-none lg:flex ${activeTab === "settings" ? "is-settings" : ""}`}>
         <PlatformSidebarHeader key={user?.id || "guest"} collapsed={platformSidebarCollapsed} onToggle={() => tabletDevice ? setTabletSidebarCollapsed(value => !value) : setSidebarCollapsed(value => !value)} items={sidebarTabs} onSelect={key => selectTab(key as TabKey)} admin={user?.role === "admin"} ownerId={user?.id || "guest"} onSettings={(sub, anchor) => anchor ? activateWorkspace("settings", "link", `/settings?${new URLSearchParams({ sub, anchor })}`) : navigateTo("settings", sub)} title={initialSettings.logoText || "Alcor"} />
         <nav id="fire-desktop-nav" ref={desktopNavRef} className="fire-sidebar-panel relative flex min-h-0 flex-col overflow-y-auto rounded-2xl px-2 pb-7">
-          <PlatformNavigation items={sidebarTabs} activeKey={navigationTab} onSelect={key => selectTab(key as TabKey)} onSettings={sub => navigateTo("settings", sub)} onDrop={key => onTabDrop(key as TabKey)} onDragStart={key => { tabDragKeyRef.current = key as TabKey; }} onDragEnd={() => { tabDragKeyRef.current = null; }} onPrepare={key => { if (key === "library" && user.role === "admin") void prefetchMaterialCatalog(user.id, "market"); }} />
+          <PlatformNavigation items={visibleTabs} activeKey={navigationTab} onSelect={key => selectTab(key as TabKey)} onSettings={sub => navigateTo("settings", sub)} onDrop={key => onTabDrop(key as TabKey)} onDragStart={key => { tabDragKeyRef.current = key as TabKey; }} onDragEnd={() => { tabDragKeyRef.current = null; }} onPrepare={key => { if (key === "library" && user.role === "admin") void prefetchMaterialCatalog(user.id, "market"); }} />
         </nav>
         <div className="fire-sidebar-footer">
           <button type="button" className={`platform-appearance ${activeTab === "settings" && settingsSub === "palette" ? "is-active" : ""}`} aria-label="外观" title="外观" onClick={() => navigateTo("settings", "palette")}><PlatformNavigation.AppearanceIcon /><span>外观</span></button>
@@ -1114,14 +1068,14 @@ export default function RecordsApp({
             <span>{tabletSidebarSide === "right" ? "移到左侧" : "移到右侧"}</span>
           </button>
         </div>
-        <SidebarScrollIndicator navRef={desktopNavRef} enabled={desktopViewport} itemCount={sidebarTabs.length} />
+        <SidebarScrollIndicator navRef={desktopNavRef} enabled={desktopViewport} itemCount={visibleTabs.length} />
       </aside>
 
       {/* 内容区 */}
       <div ref={contentRef} className="records-content min-w-0 flex-1">
-        {activeTab !== "settings" && <WorkspaceNavigation items={sidebarTabs} order={mobileNavigationOrder} activeKey={navigationTab} onPrepare={key => preloadView(key as TabKey)} onSelect={key => selectTab(key as TabKey)} />}
+        {activeTab !== "settings" && <WorkspaceNavigation items={visibleTabs} order={dockOrder} activeKey={navigationTab} onPrepare={key => preloadView(key as TabKey)} onSelect={key => selectTab(key as TabKey)} />}
         {/* 设置采用独立的分层页面 */}
-        {activeTab === "settings" && <div className="settings-mobile-toolbar"><button type="button" aria-label="关闭设置" onClick={() => selectTab("holdings")}><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>}
+        {activeTab === "settings" && <div className="settings-mobile-toolbar"><button type="button" aria-label="关闭设置" onClick={() => selectTab(management ? "tickets" : "holdings")}><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>}
 
         {mountedTabs.map((tab) => {
           const active = tab === activeTab;
@@ -1218,6 +1172,7 @@ export default function RecordsApp({
           {activeTab === "trading" && <FeedView initial={initialFeed} initialNow={initialNow} />}
           {activeTab === "earnings" && <EarningsCalendarView records={records} canManage={initialUser.role === "admin"} initialNow={initialNow} />}
           {activeTab === "celebs" && <CelebsView isAdmin={user?.role === "admin"} initialAvatars={initialCelebAvatars} initialData={initialCelebs} />}
+          {activeTab === "tickets" && (user.role === "admin" ? <FeedbackInbox key={user.id} account={user.id} /> : <NoPermission />)}
           {activeTab === "users" && (user?.role === "admin" ? <UsersView ownerId={user.id} initial={initialWorkspace.users} /> : <NoPermission />)}
           {activeTab === "library" && (user?.role === "admin" ? <AssetLibraryView initialListing={initialWorkspace.material} ownerId={user.id} initialCdnEnabled={initialSettings.stockIconCdn} initialAssets={initialAssetLibrary?.assets} initialTotal={initialAssetLibrary?.total} /> : <NoPermission />)}
           {(['system-overview','background-tasks','api-migration'] as string[]).includes(activeTab) && (user?.role==='admin'?<SystemView initial={initialWorkspace.system} ownerId={initialUser.id} mode={activeTab==='system-overview'?'overview':activeTab==='background-tasks'?'tasks':'migration'} onNavigate={navigateWorkspace}/>:<NoPermission/>)}
@@ -1239,6 +1194,6 @@ export default function RecordsApp({
         })}
       </div>
     </div>
-    </>
+    </TicketQueueProvider>
   );
 }

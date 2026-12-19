@@ -1,5 +1,7 @@
 "use client";
 
+import { TicketBadge } from "./TicketQueue";
+
 import type { ReactNode } from "react";
 import { IconWallet, IconNews, IconPhoto, IconDatabase, IconFolder, IconAdjustmentsHorizontal, IconPalette, IconChevronRight } from "@tabler/icons-react";
 import { usePersistedState } from "@/lib/usePersistedState";
@@ -31,11 +33,11 @@ export default function PlatformNavigation({ items, activeKey, onSelect, onSetti
     const open = expanded?.[group.key] ?? current;
     return <section key={group.key}>
       <button type="button" className={current ? "platform-group is-current" : "platform-group"} aria-label={group.label} aria-expanded={open} aria-controls={`platform-group-${group.key}`} onClick={() => setExpanded(previous => ({ ...previous, [group.key]: !open }))}>
-        <CategoryIcon size={21} stroke={1.5} /><span>{group.label}</span><IconChevronRight className={open ? "is-expanded" : ""} size={17} stroke={1.6} />
+        <CategoryIcon size={21} stroke={1.5} /><span>{group.label}</span>{group.key === "management" && !open && <TicketBadge />}<IconChevronRight className={open ? "is-expanded" : ""} size={17} stroke={1.6} />
       </button>
       <div id={`platform-group-${group.key}`} hidden={!open} className="platform-group-children">
         {children.map(item => <button type="button" key={item.key} className={`fire-sidebar-item platform-child ${activeKey === item.key ? "fire-sidebar-item-active" : ""}`} aria-label={item.label} aria-current={activeKey === item.key ? "page" : undefined} onClick={() => onSelect(item.key)} onPointerEnter={event => { if (event.pointerType === "mouse") { preloadView(item.key); onPrepare?.(item.key); } }} onFocus={() => { preloadView(item.key); onPrepare?.(item.key); }} draggable onDragStart={event => { event.stopPropagation(); event.dataTransfer.effectAllowed="move"; event.dataTransfer.setData("text/plain", item.key); onDragStart(item.key); }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); onDrop(item.key); }} onDragEnd={onDragEnd}>
-          {item.icon}<span className="fire-sidebar-label truncate">{item.label}</span>
+          {item.icon}<span className="fire-sidebar-label truncate">{item.label}</span>{item.key === "tickets" && <TicketBadge />}
         </button>)}
 
       </div>

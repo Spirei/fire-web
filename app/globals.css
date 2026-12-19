@@ -7555,3 +7555,12 @@ html:has([data-active-workspace="activities"]) {
 html.dark:has([data-active-workspace="activities"]) {
   --workspace-page-bg: #191b1a;
 }
+
+/* Ticket queue counters also remain visible when the management group is folded. */
+.ticket-count { display:inline-flex; align-items:center; justify-content:center; min-width:19px; height:19px; padding:0 5px; border-radius:99px; font-size:11px; font-weight:600; line-height:1; font-variant-numeric:tabular-nums; color:var(--capsule-ink,#fff); background:var(--capsule-fill,#0866ff); }
+.platform-child .ticket-count { margin-left:auto; }
+.fire-sidebar-item-active .ticket-count { background:rgb(255 255 255 / .23); color:inherit; }
+.workspace-bottom-tabs button:has(.ticket-count),.platform-child:has(.ticket-count),.platform-group:has(.ticket-count) { position:relative; }
+.workspace-bottom-tabs .ticket-count { position:absolute; top:1px; left:55%; }
+.records-app[data-sidebar-collapsed="true"] .fire-sidebar .ticket-count,
+.records-app[data-tablet-sidebar-collapsed="true"] .fire-sidebar .ticket-count { position:absolute; right:0; top:0; font-size:10px; height:16px; min-width:16px; }

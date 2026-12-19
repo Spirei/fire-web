@@ -4,7 +4,11 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
-RUN test -s public/fire-assets/clownfish-family.png && npm run build
+# Keep build-only caches and development packages out of the runtime COPY layers.
+RUN test -s public/fire-assets/clownfish-family.png && npm run build \
+    && npm run clean:caches -- --force \
+    && npm prune --omit=dev --offline --ignore-scripts --no-audit --no-fund \
+    && test ! -d .next/cache && node -e "require('next');require('@next/env')"
 
 FROM ghcr.io/astral-sh/uv:0.12.23 AS uv
 FROM docker:27.5.1-cli@sha256:851f91d241214e7c6db86513b270d58776379aacc5eb9c4a87e5b47115e3065c AS docker-cli

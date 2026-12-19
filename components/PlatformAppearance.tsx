@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useSitePalette } from "@/components/PaletteProvider";
 import { useThemePreference } from "@/components/ThemePreferenceProvider";
 import { usePersistedState } from "@/lib/usePersistedState";
+import { MANAGEMENT_VIEW_KEY } from "@/lib/workspaceNavigation";
 import { SITE_PALETTES } from "@/lib/palettes";
 import { APPEARANCE_ACCENTS } from "@/lib/appearance";
 import { PLATFORM_APPEARANCE_KEY as KEY } from "@/lib/platformAppearance";
@@ -59,7 +60,8 @@ export function PixelBackgroundSwitch() {
     ><i /></button>;
 }
 
-export default function PlatformAppearance() {
+export default function PlatformAppearance({ admin = false }: { admin?: boolean }) {
+    const [management, setManagement] = usePersistedState(MANAGEMENT_VIEW_KEY, false);
     const { palette, choose, accent, chooseAccent } = useSitePalette(), { mode, choose: chooseMode } = useThemePreference();
     const [prefs, set] = usePersistedState(KEY, defaults);
     const [advanced, setAdvanced] = useState(false);
@@ -76,7 +78,14 @@ export default function PlatformAppearance() {
     const toggle = (key: 'reduced' | 'separate' | 'translucent' | 'pointer', label: string) => <button type="button" role="switch" aria-label={label} aria-checked={prefs[key]} data-capsule="off" onClick={() => update(key, !prefs[key])} className="platform-appearance-switch"><i /></button>;
     const fontOptions = [['system', '系统'], ['inter', 'Inter'], ['serif', '衬线'], ['mono', '等宽']] as const;
     const color = (label: string, key: 'bg' | 'ink' | 'lightBg' | 'lightInk' | 'darkBg' | 'darkInk', fallback: string) => <label className="platform-color"><input type="color" aria-label={label} value={prefs[key] || fallback} onChange={e => update(key, e.target.value)}/><span>{(prefs[key] || fallback).toUpperCase()}</span></label>;
-    return <section className="platform-appearance-page" aria-label="外观"><h2>视觉风格</h2><div className="platform-appearance-card">{row('模式', <div className="platform-mode-options">{([['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']] as const).map(([v, label]) => <button key={v} type="button" data-capsule="off" aria-pressed={mode === v} onClick={() => chooseMode(v)}><span className={`platform-mode-preview ${v}`}><i /><b /><em /></span><small>{label}</small></button>)}</div>)}</div>
+    return <section className="platform-appearance-page" aria-label="外观">{admin && <>
+      <h2>导航</h2>
+      <div className="platform-appearance-card">
+        {row("管理视图", <button type="button" role="switch" aria-label="管理视图" aria-checked={management === true}
+          data-capsule="off" className="platform-appearance-switch" onClick={() => setManagement(value => !value)}><i /></button>)}
+        <p className="pb-4 text-sm text-muted">只显示管理和系统入口。其他功能仍可通过搜索打开。</p>
+      </div>
+    </>}<h2>视觉风格</h2><div className="platform-appearance-card">{row('模式', <div className="platform-mode-options">{([['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']] as const).map(([v, label]) => <button key={v} type="button" data-capsule="off" aria-pressed={mode === v} onClick={() => chooseMode(v)}><span className={`platform-mode-preview ${v}`}><i /><b /><em /></span><small>{label}</small></button>)}</div>)}</div>
  <div className="platform-appearance-card">{row('主题', select('主题', palette, SITE_PALETTES.map(p => [p.id, p.name]), v => choose(v as typeof palette)))}{row('强调色', <AppSelect ariaLabel="强调色" value={accent} options={APPEARANCE_ACCENTS.map(a => ({value:a.id,label:a.name,swatch:a.color}))} onChange={v => chooseAccent(v as typeof accent)} className="platform-appearance-select"/>)}{row('背景', color('背景', bgKey, theme[dark ? 'dark' : 'light'][0]))}
  {row('像素网格背景', <PixelBackgroundSwitch />)}
  {row('前景', color('前景', inkKey, theme[dark ? 'dark' : 'light'][2]))}{row('字体', select('字体', prefs.font, fontOptions, v => update('font', v)))}</div>

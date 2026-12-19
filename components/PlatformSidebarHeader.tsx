@@ -24,13 +24,14 @@ export default function PlatformSidebarHeader({ collapsed, onToggle, items, onSe
   const destinations = [
     ...items.map(item => ({
       ...item,
-      keywords: item.key === "data-management" ? "每日盈亏 日终 快照 备份 账本 更正 流水 持仓 导出 导入"
+      keywords: item.key === "tickets" ? "App 反馈 问题 建议 客服 回复 追问 工单 tickets"
+        : item.key === "data-management" ? "每日盈亏 日终 快照 备份 账本 更正 流水 持仓 导出 导入"
         : item.key === "kline-archive" ? "历史 K 线 日线 富途 行情 补采 缺口" : item.key,
       group: workspaceCategory(item.key)?.label || "",
       run: () => onSelect(item.key),
     })),
     { key: "profile-home", label: "个人主页", icon: NAV_ICONS["profile-home"], keywords: "头像 昵称 简介 请求统计 profile", group: "", run: () => onSettings("profile-home") },
-    { key: "palette", label: "外观", icon: NAV_ICONS.palette, keywords: SETTINGS_SEARCH_INDEX.find(item => item.sub === "palette")!.keywords, group: "", run: () => onSettings("palette") },
+    { key: "palette", label: "外观", icon: NAV_ICONS.palette, keywords: SETTINGS_SEARCH_INDEX.find(item => item.sub === "palette")!.keywords + (admin ? " 管理视图 精简导航" : ""), group: "", run: () => onSettings("palette") },
     ...SETTINGS_SEARCH_INDEX.filter(item => item.sub !== "palette" && (admin || (!ADMIN_SUB_KEYS.has(item.sub) && !item.adminOnly))).map(item => ({
       key: `settings:${item.sub}:${item.anchor}`, label: item.label,
       icon: <SubNavIcon name={SETTINGS_ANCHOR_ICONS[item.anchor] || item.sub}/>, keywords: item.keywords, group: item.groupLabel,

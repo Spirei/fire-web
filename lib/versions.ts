@@ -8704,9 +8704,13 @@ const V0_1_107_ENTRY: VersionEntry = {
 
 export const CURRENT_VERSION_ENTRY: VersionEntry = {
   ...V0_1_107_ENTRY,
-  version: "v0.1.108", date: "2026-12-20", summary: "App 反馈工单",
+  version: "v0.1.108", date: "2026-12-20", summary: "工单中心与网页精简",
   software: V0_1_107_ENTRY.software.map(item => ({ ...item, version: "v0.1.108" })),
-  changes: [{title: "App 反馈工单", desc: "在「设置 → 开发与关于」新增 App 反馈工单，支持管理员查看用户主动附上的设备信息与附件、回复及标记已解决。用户可查看本人反馈并继续追问。", kind: "feature"}],
+  changes: [
+    {title: "工单中心", desc: "管理员可在管理菜单按状态、类型、优先级、用户和对话内容查找工单，查看用户附上的设备信息与附件，回复或解决问题。新工单和追问会更新待处理角标，内部备注仅管理员可见。同一账户的设备可同步客服回复的已读状态。", kind: "feature"},
+    {title: "精简管理视图", desc: "管理员可在外观中切换管理视图，保留管理和系统入口，其他功能仍可通过搜索打开。", kind: "feature"},
+    {title: "减少网页与镜像负担", desc: "页面空闲时不再自动下载其他工作区的脚本。系统管理页和持仓盈亏图按需加载。部署镜像排除前端编译缓存和开发依赖。", kind: "fix"},
+  ],
 };
 
 export const CURRENT_VERSION: VersionEntry = CURRENT_VERSION_ENTRY;
