@@ -3,6 +3,7 @@ import base64
 from uuid import uuid4
 
 from alcor_api.cli import create_user
+from test_account_admin import body_for
 from test_app_connection_protocol import connect
 
 
@@ -31,7 +32,7 @@ async def test_feedback(client, admin, settings):
         await client.post(url, headers=first, json={**payload, "media": payload["media"] * 6})
     ).status_code == 400
     assert (await client.get(url, headers=first)).json()["data"]["items"][0]["id"] == item["id"]
-    await create_user(settings, "OtherPerson", "Synthetic9Pass", role="user")
+    other_id = await create_user(settings, "OtherPerson", "Synthetic9Pass", role="user")
     other = await client.post(
         "/api/app/auth/login",
         json={"client_id": "fire-ios", "username": "OtherPerson", "password": "Synthetic9Pass"},
@@ -51,4 +52,14 @@ async def test_feedback(client, admin, settings):
     ).status_code == 409
     thread = (await client.post(url, headers=first, json=reply)).json()["data"]
     assert thread["status"] == "open" and [x["support"] for x in thread["messages"]] == [False, True, False]
+    assert (await client.get(path, headers=first)).json()["data"] == thread
+
+    # Closing an account deletes its threads and media, without removing another owner's history.
+    own = (await client.post(url, headers=second, json=payload)).json()["data"]
+    proof = await body_for(client, other_id)
+    removal = {key: proof[key] for key in ("request_id", "revision", "current_password")}
+    closed = await client.request("DELETE", "/api/users/" + other_id, json=removal)
+    assert closed.status_code == 200, closed.text
+    assert (await client.get(staff + "/" + str(own["id"]))).status_code == 404
+    assert (await client.get(staff + "/attachments/" + str(own["media"][0]["id"]))).status_code == 404
     assert (await client.get(path, headers=first)).json()["data"] == thread

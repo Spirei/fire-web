@@ -527,7 +527,15 @@ async def retire_account(conn, who, user_id, data, request_id, *, self_close=Fal
     await conn.execute("DELETE FROM resource_media_objects WHERE owner_id=%s", (user_id,))
     await conn.execute("DELETE FROM account_preferences WHERE user_id=%s", (user_id,))
     # A closed account must not leave its private support content or uploads behind.
-    await conn.execute("DELETE FROM feedback_tickets WHERE owner_id=%s", (user_id,))
+    # Account closure also runs on historical schemas during upgrades.
+    feedback = await (await conn.execute("""
+        SELECT EXISTS(SELECT 1 FROM public.schema_migrations WHERE name='0188_feedback.sql') AS installed,
+               to_regclass('public.feedback_tickets') AS relation
+    """)).fetchone()
+    if feedback["installed"]:
+        await conn.execute("DELETE FROM public.feedback_tickets WHERE owner_id=%s", (user_id,))
+    elif feedback["relation"] is not None:
+        raise HTTPException(503, "反馈工单结构与迁移记录不一致，请先核对")
     history_installed = (await (await conn.execute(
         "SELECT EXISTS(SELECT 1 FROM public.schema_migrations WHERE name='0150_fire_web_preferences.sql') AS installed"
     )).fetchone())["installed"]
