@@ -25,10 +25,11 @@
 .switches,.search,.pair { display:flex; align-items:center; gap:8px; }
 .switches { gap:2px; background:var(--wash); padding:3px; border-radius:12px; }
 .switches button { flex:auto; border-radius:9px; padding:7px 0; font-size:13px; font-weight:500; color:var(--muted); }
-.switches button[aria-pressed=true] { color:#fff; background:var(--accent); }
+.switches button[aria-pressed=true] { color:var(--site-action-text,#fff); background:var(--accent); }
 .search,.composer textarea { border:1px solid var(--border); border-radius:11px; padding:10px 12px; background:transparent; }
 .search { color:var(--muted); }
 .search input { min-width:0; flex:1; font-size:14px; color:rgb(var(--site-ink)); background:transparent; }
+:global(.dark) .search input,:global(.dark) .search input:focus { color:rgb(var(--site-ink)); background:transparent; }
 .search:focus-within,.composer textarea:focus { border-color:var(--accent); }
 .pair > button { flex:1; min-width:0; font-size:13px; }
 .rows,.history { overflow:auto; min-height:0; flex:1; }
@@ -70,6 +71,7 @@
 .composer { display:grid; gap:12px; padding:16px 24px 20px; border-top:1px solid var(--border); max-height:65%; overflow:auto; flex:none; }
 .composer[data-internal=true] { background:var(--wash); }
 .composer textarea { width:100%; font-size:14px; line-height:1.6; height:100px; min-height:74px; resize:vertical; background:rgb(var(--site-surface)); }
+:global(.dark) .composer textarea,:global(.dark) .composer textarea:focus { background:rgb(var(--site-surface)); color:rgb(var(--site-ink)); }
 .modes { gap:20px; }
 .modes button { font-size:14px; font-weight:550; gap:5px; padding-bottom:6px; border-bottom:2px solid transparent; color:var(--muted); }
 .modes button[aria-pressed=true] { color:rgb(var(--site-ink)); border-color:var(--accent); }

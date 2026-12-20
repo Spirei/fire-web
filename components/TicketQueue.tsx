@@ -6,8 +6,8 @@ import { platformRequest, PlatformRequestError } from "@/lib/platformRequest";
 import { startVisiblePolling } from "@/lib/visiblePolling";
 
 export type Queue = { pending: number; latest: number | null; incoming: number | null };
-const Context = createContext<{ queue?: Queue; refresh: () => void; denied: boolean }>({
-  refresh: () => {}, denied: false,
+const Context = createContext<{ queue?: Queue; refresh: () => void; sync: (queue: Queue) => void; denied: boolean }>({
+  refresh: () => {}, sync: () => {}, denied: false,
 });
 export const useTicketQueue = () => useContext(Context);
 
@@ -20,6 +20,11 @@ export function TicketQueueProvider({ account, viewing, children }: {
   const viewingRef = useRef(viewing);
   viewingRef.current = viewing;
   const refresh = useCallback(() => { void poller.current?.refresh(); }, []);
+  const sync = useCallback((queue: Queue) => {
+    if (!account) return;
+    setState(old => old?.account === account && old.queue?.pending === queue.pending
+      && old.queue.latest === queue.latest && old.queue.incoming === queue.incoming ? old : { account, queue });
+  }, [account]);
   useEffect(() => {
     if (!account) return;
     const poll = startVisiblePolling({
@@ -32,8 +37,10 @@ export function TicketQueueProvider({ account, viewing, children }: {
           if (!signal.aborted) setState(old => old?.account === account && old.queue?.pending === queue.pending
             && old.queue.latest === queue.latest && old.queue.incoming === queue.incoming ? old : { account, queue });
         } catch (error) {
-          if (!signal.aborted && error instanceof PlatformRequestError && [401, 403].includes(error.status ?? 0))
+          if (!signal.aborted && error instanceof PlatformRequestError && [401, 403].includes(error.status ?? 0)) {
+            poll.stop();
             setState({ account });
+          }
         }
       },
     });
@@ -42,8 +49,8 @@ export function TicketQueueProvider({ account, viewing, children }: {
   }, [account]);
   const value = useMemo(() => ({
     queue: state && state.account === account ? state.queue : undefined,
-    denied: state?.account === account && !state?.queue, refresh,
-  }), [account, state, refresh]);
+    denied: state?.account === account && !state?.queue, refresh, sync,
+  }), [account, state, refresh, sync]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 

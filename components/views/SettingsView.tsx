@@ -54,7 +54,7 @@ import DeleteIcon from "@/components/DeleteIcon";
 import { useAssetIcons } from "@/lib/useAssetIcons";
 import { NAV_ICONS } from "@/lib/navIcons";
 import SafeAssetImage from "@/components/SafeAssetImage";
-import { withDataManagementTab, withKlineArchiveTab } from "@/lib/workspaceRouting";
+import { withDataManagementTab, withKlineArchiveTab, withTicketTab } from "@/lib/workspaceRouting";
 import MobileNavigationSettings from "@/components/MobileNavigationSettings";
 import type { BackupConfig } from "@/lib/backup";
 import { DEFAULT_HOLDING_COLUMNS } from "@/lib/holdingColumns";
@@ -760,7 +760,7 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
   function captureSettingsVersion(data: { revision?: number; privateRevision?: number }) {
     settingsVersion.current = Number.isSafeInteger(data.revision) && Number(data.revision) >= 0 ? { revision: data.revision!, ...(Number.isSafeInteger(data.privateRevision) ? {privateRevision:data.privateRevision} : {}) } : null;
   }
-  const [tabs, setTabs] = useState<TabConfig[]>(() => withKlineArchiveTab(withDataManagementTab(initialSettings?.tabs ?? DEFAULT_TABS)));
+  const [tabs, setTabs] = useState<TabConfig[]>(() => withKlineArchiveTab(withDataManagementTab(withTicketTab(initialSettings?.tabs ?? DEFAULT_TABS))));
   const [stockGroups, setStockGroups] = useState<GroupConfig[]>(initialSettings?.groups ?? []);
   const [blockSaving, setBlockSaving] = useState<Record<string, boolean>>({});
   const [blockMsg, setBlockMsg] = useState<Record<string, { type: "ok" | "err"; text: string } | undefined>>({});
@@ -837,7 +837,7 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
           captureSettingsVersion(data);
           setSite({ ...DEFAULT_SETTINGS, ...data.settings, marketBadges: normalizeMarketBadges(data.settings.marketBadges), marketBadgesVisible: data.settings.marketBadgesVisible !== false });
           captureSaved(data.settings);
-          setTabs(withKlineArchiveTab(withDataManagementTab(data.settings.tabs ?? DEFAULT_TABS)));
+          setTabs(withKlineArchiveTab(withDataManagementTab(withTicketTab(data.settings.tabs ?? DEFAULT_TABS))));
           setStockGroups(data.settings.groups ?? []);
           setGroupsLoaded(true);
           applyMarketBadges(data.settings.marketBadges, data.settings.marketBadgesVisible !== false);
@@ -1460,7 +1460,7 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
     const snapshot = lastSavedRef.current;
     if (snapshot) {
       setSite(snapshot.site);
-      setTabs(withKlineArchiveTab(withDataManagementTab(snapshot.tabs)));
+      setTabs(withKlineArchiveTab(withDataManagementTab(withTicketTab(snapshot.tabs))));
       captureSaved(snapshot.site);
     }
     exitActiveEdit();
@@ -2382,11 +2382,11 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
                         </svg>
                         {editingTabs ? <button
                           type="button"
-                          disabled={!editingTabs}
+                          disabled={!editingTabs || t.key === "tickets"}
                           onClick={() => setTabs((prev) => prev.map((x) => ({ ...x, default: x.key === t.key })))}
-                          className="inline-flex h-5 w-5 flex-none items-center justify-center rounded-full border-2 transition-colors hover:bg-brand-light disabled:pointer-events-none"
+                          className="inline-flex h-5 w-5 flex-none items-center justify-center rounded-full border-2 transition-colors hover:bg-brand-light disabled:pointer-events-none disabled:opacity-40"
                           style={{ borderColor: t.default ? "currentColor" : "#c9ced8", background: t.default ? "currentColor" : "transparent" }}
-                          title={t.default ? "当前默认页" : "设为默认打开页"}
+                          title={t.key === "tickets" ? "仅管理员入口，不可设为默认页" : t.default ? "当前默认页" : "设为默认打开页"}
                         >
                           {t.default && (
                             <svg viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3"><path d="m5 13 4 4L19 7" /></svg>
@@ -2396,13 +2396,13 @@ export default function SettingsView({ version, changeCount, user, recordsCount,
                           <span className="flex h-8 w-8 flex-none items-center justify-center text-muted" aria-hidden="true">{NAV_ICONS[t.key]}</span>
                           <input
                             value={t.label}
-                            readOnly={!editingTabs}
+                            readOnly={!editingTabs || t.key === "tickets"}
                             onChange={(e) => setTabs((prev) => prev.map((x, idx) => (idx === i ? { ...x, label: e.target.value } : x)))}
-                            className={`h-[34px] min-w-0 flex-1 rounded-[8px] px-3 text-sm outline-none transition-shadow ${editingTabs ? "border border-edge-strong bg-white focus:shadow-[0_0_0_3px_rgba(107,114,128,.14)]" : "pointer-events-none !border-transparent !bg-transparent !shadow-none font-semibold"}`}
+                            className={`h-[34px] min-w-0 flex-1 rounded-[8px] px-3 text-sm outline-none transition-shadow ${editingTabs && t.key !== "tickets" ? "border border-edge-strong bg-white focus:shadow-[0_0_0_3px_rgba(107,114,128,.14)]" : "pointer-events-none !border-transparent !bg-transparent !shadow-none font-semibold"}`}
                           />
                         </div>
                         <div className={editingTabs ? "col-span-4 flex items-center gap-2 sm:col-span-3 sm:min-w-0" : "flex w-[36%] min-w-0 flex-none items-center gap-2 sm:w-[180px]"}>
-                          {editingTabs ? <input
+                          {editingTabs && t.key !== "tickets" ? <input
                             value={t.url || `/${t.key}`}
                             onChange={(e) => setTabs((prev) => prev.map((x, idx) => (idx === i ? { ...x, url: e.target.value.trim() } : x)))}
                             placeholder={`/${t.key}`}

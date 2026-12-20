@@ -54,8 +54,9 @@ async function cleanDsStore(dir) {
 let totalFreed = 0;
 for (const dist of TARGETS) {
   const cacheDir = path.join(WEB_DIR, dist, "cache");
-  const size = await dirSize(cacheDir);
-  if (size === 0) continue;
+  const exists = await fs.access(cacheDir).then(() => true, () => false);
+  const size = exists ? await dirSize(cacheDir) : 0;
+  if (!exists || (!force && size === 0)) continue;
   if (force || size > THRESHOLD) {
     await fs.rm(cacheDir, { recursive: true, force: true });
     totalFreed += size;

@@ -28,6 +28,10 @@ async def test_feedback(client, admin, settings):
     item = a.json()["data"]
     assert b.json()["data"] == item
     assert (await client.post(url, headers=first, json={**payload, "text": "changed"})).status_code == 409
+    assert (await client.post(url, headers=first, json={**payload, "requestId": 12345})).status_code == 400
+    assert (
+        await client.post(url, headers=first, json={**payload, "requestId": str(uuid4()), "text": " " * 4001 + "a"})
+    ).status_code == 400
     assert (
         await client.post(url, headers=first, json={**payload, "media": payload["media"] * 6})
     ).status_code == 400
@@ -111,7 +115,7 @@ async def test_admin_queue_and_private_notes(client, admin):
         rows = (await client.get(staff + q)).json()["items"]
         assert len(rows) == 1 and rows[0]["id"] == ticket and "note" not in rows[0]
         assert (await client.get(url + q, headers=token)).status_code == 400
-    for q in ("?q=internal-only", "?priority=low", "?kind=issue", "?status=answered"):
+    for q in ("?q=internal-only", "?priority=low", "?kind=issue", "?status=answered", "?q=%230", "?q=%23" + "9" * 25):
         assert not (await client.get(staff + q)).json()["items"]
     for q in ("?q=1&q=2", "?status=bogus", "?priority=invalid", "?q=" + "a" * 81):
         assert (await client.get(staff + q)).status_code == 400

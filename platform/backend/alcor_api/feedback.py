@@ -61,9 +61,9 @@ async def thread(conn, owner, ticket, *, writing=False):
     row = await (
         await conn.execute(
             f"SELECT {SUMMARY},device{ADMIN_DETAIL if owner is None else OWNER_MARKER} FROM feedback_tickets WHERE id=%s"
-            + (" AND owner_id=%s" if owner else "")
+            + (" AND owner_id=%s" if owner is not None else "")
             + (" FOR UPDATE" if writing else " FOR SHARE"),
-            (ticket, owner) if owner else (ticket,),
+            (ticket, owner) if owner is not None else (ticket,),
         )
     ).fetchone()
     if not row:
@@ -140,9 +140,12 @@ async def listing(conn, owner, params):
             q = params["q"].strip()
             require(0 < len(q) <= 80 and "\x00" not in q)
             if q.startswith("#") and q[1:].isascii() and q[1:].isdecimal():
-                require(len(q) <= 20 and positive(int(q[1:])))
-                filters.append("id=%s")
-                args.append(int(q[1:]))
+                number = int(q[1:]) if len(q) <= 20 else 0
+                if positive(number):
+                    filters.append("id=%s")
+                    args.append(number)
+                else:
+                    filters.append("FALSE")
             else:
                 filters.append("""(id::text=%s OR EXISTS
                     (SELECT 1 FROM users WHERE id=owner_id AND strpos(lower(username),lower(%s))>0)
@@ -161,8 +164,10 @@ async def listing(conn, owner, params):
 
 
 async def command(conn, who, admin, data):
+    raw_request_id = data.get("requestId")
+    require(isinstance(raw_request_id, str))
     try:
-        request_id = UUID(str(data.get("requestId")))
+        request_id = UUID(raw_request_id)
     except ValueError:
         raise HTTPException(400, "反馈参数无效") from None
     ticket, text, kind = data.get("ticket"), data.get("text"), data.get("kind")
@@ -173,7 +178,7 @@ async def command(conn, who, admin, data):
         note = data["note"]
         require(isinstance(note, str) and len(note) <= 2000 and "\x00" not in note)
     else:
-        require(isinstance(text, str) and 0 < len(text.strip()) <= 2000 and "\x00" not in text)
+        require(isinstance(text, str) and len(text) <= 4000 and 0 < len(text.strip()) <= 2000 and "\x00" not in text)
         require(
             (ticket is None and not admin and kind in ("issue", "idea"))
             or (positive(ticket) and kind == "reply")

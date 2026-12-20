@@ -11,7 +11,8 @@ export function withTicketTab(tabs: TabConfig[]): TabConfig[] {
   if (tabs.some(tab => tab.key === TICKET_TAB.key))
     return tabs.map(tab => tab.key === TICKET_TAB.key ? TICKET_TAB : tab);
   const afterUsers = tabs.findIndex(tab => tab.key === "users") + 1;
-  return [...tabs.slice(0, afterUsers), TICKET_TAB, ...tabs.slice(afterUsers)];
+  const index = afterUsers || tabs.length;
+  return [...tabs.slice(0, index), TICKET_TAB, ...tabs.slice(index)];
 }
 
 export const ACCOUNT_ASSETS_PATH = "/holdings";
